@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>Account</string>
+	<key>All Mails</key>
+	<string>Tutti i messaggi</string>
+	<key>App language</key>
+	<string>Lingua dell’app</string>
+	<key>Archive</key>
+	<string>Archivio</string>
+	<key>Attachments</key>
+	<string>Allegati</string>
+	<key>Calendar</key>
+	<string>Calendario</string>
+	<key>Cancel</key>
+	<string>Annulla</string>
+	<key>Compose</key>
+	<string>Scrivi</string>
+	<key>Delete</key>
+	<string>Elimina</string>
+	<key>Drafts</key>
+	<string>Bozze</string>
+	<key>Follow System</key>
+	<string>Usa lingua di sistema</string>
+	<key>Forward</key>
+	<string>Inoltra</string>
+	<key>General</key>
+	<string>Generali</string>
+	<key>Home</key>
+	<string>Home</string>
+	<key>Important</key>
+	<string>Importanti</string>
+	<key>Inbox</key>
+	<string>Posta in arrivo</string>
+	<key>Junk</key>
+	<string>Posta indesiderata</string>
+	<key>Language</key>
+	<string>Lingua</string>
+	<key>Other</key>
+	<string>Altro</string>
+	<key>Other folders</key>
+	<string>Altre cartelle</string>
+	<key>Reply</key>
+	<string>Rispondi</string>
+	<key>Reply All</key>
+	<string>Rispondi a tutti</string>
+	<key>Save</key>
+	<string>Salva</string>
+	<key>Scheduled</key>
+	<string>Programmati</string>
+	<key>Search</key>
+	<string>Cerca</string>
+	<key>Send</key>
+	<string>Invia</string>
+	<key>Sent</key>
+	<string>Inviati</string>
+	<key>Settings</key>
+	<string>Impostazioni</string>
+	<key>Snoozed</key>
+	<string>Posticipati</string>
+	<key>Subscriptions</key>
+	<string>Iscrizioni</string>
+	<key>Trash</key>
+	<string>Cestino</string>
+	<key>Unread</key>
+	<string>Da leggere</string>
+	<key>Waiting for Reply</key>
+	<string>In attesa di risposta</string>
+</dict>
+</plist>

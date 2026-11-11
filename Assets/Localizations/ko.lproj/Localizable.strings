@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>계정</string>
+	<key>All Mails</key>
+	<string>모든 메일</string>
+	<key>App language</key>
+	<string>앱 언어</string>
+	<key>Archive</key>
+	<string>보관함</string>
+	<key>Attachments</key>
+	<string>첨부 파일</string>
+	<key>Calendar</key>
+	<string>캘린더</string>
+	<key>Cancel</key>
+	<string>취소</string>
+	<key>Compose</key>
+	<string>편지 쓰기</string>
+	<key>Delete</key>
+	<string>삭제</string>
+	<key>Drafts</key>
+	<string>임시 보관함</string>
+	<key>Follow System</key>
+	<string>시스템 설정 따르기</string>
+	<key>Forward</key>
+	<string>전달</string>
+	<key>General</key>
+	<string>일반</string>
+	<key>Home</key>
+	<string>홈</string>
+	<key>Important</key>
+	<string>중요</string>
+	<key>Inbox</key>
+	<string>받은 편지함</string>
+	<key>Junk</key>
+	<string>스팸</string>
+	<key>Language</key>
+	<string>언어</string>
+	<key>Other</key>
+	<string>기타</string>
+	<key>Other folders</key>
+	<string>다른 폴더</string>
+	<key>Reply</key>
+	<string>답장</string>
+	<key>Reply All</key>
+	<string>전체 답장</string>
+	<key>Save</key>
+	<string>저장</string>
+	<key>Scheduled</key>
+	<string>예약됨</string>
+	<key>Search</key>
+	<string>검색</string>
+	<key>Send</key>
+	<string>보내기</string>
+	<key>Sent</key>
+	<string>보낸 편지함</string>
+	<key>Settings</key>
+	<string>설정</string>
+	<key>Snoozed</key>
+	<string>다시 알림</string>
+	<key>Subscriptions</key>
+	<string>구독</string>
+	<key>Trash</key>
+	<string>휴지통</string>
+	<key>Unread</key>
+	<string>읽지 않음</string>
+	<key>Waiting for Reply</key>
+	<string>답장 대기</string>
+</dict>
+</plist>

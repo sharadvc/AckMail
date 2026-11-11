@@ -1,0 +1,131 @@
+import Foundation
+
+/// Blocking line-oriented TCP/TLS connection (used by IMAP and SMTP). Run on a background thread.
+final class Conn {
+    private let inp: InputStream
+    private let out: OutputStream
+    private let insecure: Bool
+    private var buf = [UInt8]()
+    private var bufOffset = 0
+    private var readTmp = [UInt8](repeating: 0, count: 65536)
+    private(set) var timedOut = false
+    private var closed = false
+
+    init(host: String, port: Int, implicitTLS: Bool, insecure: Bool, deadline: TimeInterval = 45) throws {
+        let purpose = (port == 143 || port == 993) ? "IMAP mail" : ((port == 465 || port == 587 || port == 25) ? "SMTP mail" : "Mail server")
+        let auditID = ConnectionAudit.begin(host: host, port: port, purpose: purpose)
+        let auditStart = Date()
+        var connected = false
+        defer { ConnectionAudit.finish(auditID, succeeded: connected, duration: Date().timeIntervalSince(auditStart)) }
+        var r: Unmanaged<CFReadStream>?
+        var w: Unmanaged<CFWriteStream>?
+        CFStreamCreatePairWithSocketToHost(nil, host as CFString, UInt32(port), &r, &w)
+        guard let r, let w else { throw MailError("Could not open a connection to \(host)") }
+        let cfR = r.takeRetainedValue(), cfW = w.takeRetainedValue()
+        CFReadStreamSetProperty(cfR, CFStreamPropertyKey(rawValue: kCFStreamPropertyShouldCloseNativeSocket), kCFBooleanTrue)
+        CFWriteStreamSetProperty(cfW, CFStreamPropertyKey(rawValue: kCFStreamPropertyShouldCloseNativeSocket), kCFBooleanTrue)
+        inp = cfR as InputStream
+        out = cfW as OutputStream
+        self.insecure = insecure
+        if implicitTLS { enableTLS() }
+        inp.open(); out.open()
+        // Wait for the socket to connect with a tight 1ms poll so connection establishment is instantaneous.
+        let start = Date()
+        while inp.streamStatus == .opening || out.streamStatus == .opening || inp.streamStatus == .notOpen {
+            if Date().timeIntervalSince(start) > 15 { close(); throw MailError("Timed out connecting to \(host):\(port).") }
+            usleep(1_000)
+        }
+        if inp.streamStatus == .error || out.streamStatus == .error || inp.streamStatus == .closed {
+            let why = inp.streamError?.localizedDescription ?? out.streamError?.localizedDescription ?? "connection refused"
+            close()
+            throw MailError("Couldn't connect to \(host):\(port) (\(why)).")
+        }
+        connected = true
+        DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { [weak self] in
+            guard let s = self, !s.closed else { return }
+            s.timedOut = true
+            s.close()
+        }
+    }
+
+    func enableTLS() {
+        let level = StreamSocketSecurityLevel.negotiatedSSL
+        inp.setProperty(level, forKey: .socketSecurityLevelKey)
+        out.setProperty(level, forKey: .socketSecurityLevelKey)
+        if insecure {
+            let s: NSDictionary = [kCFStreamSSLValidatesCertificateChain as String: false]
+            let key = Stream.PropertyKey(kCFStreamPropertySSLSettings as String)
+            inp.setProperty(s, forKey: key)
+            out.setProperty(s, forKey: key)
+        }
+    }
+
+    func close() {
+        closed = true
+        inp.close(); out.close()
+    }
+
+    private func fail(_ fallback: String) -> MailError {
+        if timedOut { return MailError("The server took too long to respond.") }
+        return MailError(inp.streamError?.localizedDescription ?? out.streamError?.localizedDescription ?? fallback)
+    }
+
+    private func fill() throws {
+        let n = readTmp.withUnsafeMutableBufferPointer { ptr in
+            inp.read(ptr.baseAddress!, maxLength: ptr.count)
+        }
+        if n <= 0 { throw fail("Connection closed by the server.") }
+        buf.append(contentsOf: readTmp[0..<n])
+    }
+
+    func readLine() throws -> Data {
+        var scanned = bufOffset
+        while true {
+            let count = buf.count
+            var found: Int? = nil
+            var i = max(bufOffset, scanned > 0 ? scanned - 1 : 0)
+            while i < count - 1 {
+                if buf[i] == 13 && buf[i + 1] == 10 {
+                    found = i
+                    break
+                }
+                i += 1
+            }
+            if let idx = found {
+                let line = Data(buf[bufOffset..<idx])
+                bufOffset = idx + 2
+                if bufOffset >= 32768 {
+                    buf.removeSubrange(0..<bufOffset)
+                    bufOffset = 0
+                }
+                return line
+            }
+            scanned = count
+            try fill()
+        }
+    }
+
+    func readBytes(_ n: Int) throws -> Data {
+        while (buf.count - bufOffset) < n { try fill() }
+        let end = bufOffset + n
+        let d = Data(buf[bufOffset..<end])
+        bufOffset = end
+        if bufOffset >= 32768 {
+            buf.removeSubrange(0..<bufOffset)
+            bufOffset = 0
+        }
+        return d
+    }
+
+    func write(_ s: String) throws { try write(Data(s.utf8)) }
+
+    func write(_ d: Data) throws {
+        let bytes = [UInt8](d)
+        var off = 0
+        while off < bytes.count {
+            let n = bytes[off...].withUnsafeBufferPointer { out.write($0.baseAddress!, maxLength: $0.count) }
+            if n <= 0 { throw fail("Could not send data to the server.") }
+            off += n
+        }
+    }
+}

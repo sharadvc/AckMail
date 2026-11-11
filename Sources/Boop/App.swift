@@ -1,0 +1,323 @@
+import AppKit
+import Carbon.HIToolbox
+import SwiftUI
+import Combine
+
+private final class MenuBarPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    var item: NSStatusItem!
+    var window: NSWindow?
+    var notch: NotchController?
+    private var menuPanel: MenuBarPanel?
+    private var menuGlobalClickMonitor: Any?
+    private var menuLocalClickMonitor: Any?
+    var hotKey: HotKey?
+    var bag = Set<AnyCancellable>()
+    private var accountShortcutMonitor: Any?
+    private var didPrepareForLaunch = false
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        prepareForLaunch()
+        show()
+    }
+
+    func prepareForLaunch() {
+        guard !didPrepareForLaunch else { return }
+        didPrepareForLaunch = true
+        installMainMenu()
+        NotificationCenter.default.publisher(for: AppLanguage.didChange)
+            .sink { [weak self] _ in self?.installMainMenu() }.store(in: &bag)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.target = self
+        item.button?.action = #selector(toggle)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+
+        // A normal resizable window, so every section can be made bigger or smaller.
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                         backing: .buffered, defer: false)
+        w.title = "AckMail"
+        w.minSize = NSSize(width: 900, height: 560)
+        w.isReleasedWhenClosed = false
+        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        w.contentViewController = NSHostingController(rootView: MainView(model: model))
+        if !w.setFrameUsingName("AckMailMain") { w.center() }
+        w.setFrameAutosaveName("AckMailMain")
+        window = w
+
+        model.onOpenMain = { [weak self] in self?.show() }
+        let n = NotchController(model: model)
+        model.onTestNotch = { [weak n] in n?.testNotification() }
+        n.anchor = { [weak self] in self?.item.button?.window?.frame }
+        n.onExpand = { [weak self] in self?.closeMenuPopover() }
+        notch = n
+        // ⌥⌘N: show or hide the notch from anywhere.
+        hotKey = HotKey(keyCode: UInt32(kVK_ANSI_N), modifiers: UInt32(cmdKey | optionKey)) { [weak self] in
+            self?.notch?.toggleFromKeyboard()
+        }
+        accountShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+               event.keyCode == UInt16(kVK_ANSI_K), let self {
+                self.model.commandPaletteOpen = true
+                return nil
+            }
+            guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+                  let self,
+                  !(NSApp.keyWindow?.firstResponder is NSTextView),
+                  !(NSApp.keyWindow?.firstResponder is NSTextField) else { return event }
+            let slotByKeyCode: [UInt16: Int] = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4, 22: 5, 26: 6, 28: 7, 25: 8]
+            guard let slot = slotByKeyCode[event.keyCode], self.model.accounts.indices.contains(slot) else { return event }
+            self.model.filter = self.model.accounts[slot].id
+            self.model.show(.inbox)
+            return nil
+        }
+        model.$unseen.sink { [weak self] _ in DispatchQueue.main.async { self?.updateIcon() } }.store(in: &bag)
+        updateIcon()
+        show()
+    }
+
+    private func installMainMenu() {
+        let localized = AppLanguage.text
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "AckMail")
+        appMenu.addItem(withTitle: localized("Hide AckMail"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: localized("Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: localized("Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: localized("Quit AckMail"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: localized("File"))
+        let compose = fileMenu.addItem(withTitle: localized("New Message"), action: #selector(statusCompose), keyEquivalent: "n")
+        compose.target = self
+        fileMenu.addItem(withTitle: localized("Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = fileMenu
+        main.addItem(fileItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: localized("Edit"))
+        edit.addItem(withTitle: localized("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: localized("Redo"), action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: localized("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: localized("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: localized("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: localized("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let accountShortcutMonitor { NSEvent.removeMonitor(accountShortcutMonitor) }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { show() }
+        return true
+    }
+
+    func updateIcon() {
+        let n = model.totalUnread
+        let img = NSImage(systemSymbolName: n > 0 ? "envelope.badge.fill" : "envelope", accessibilityDescription: "AckMail")
+        img?.isTemplate = true
+        item.button?.image = img
+        item.button?.title = n > 0 ? " \(n)" : ""
+    }
+
+    @objc func toggle() {
+        guard let button = item.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            showStatusMenu(from: button)
+            return
+        }
+        if menuPanel?.isVisible == true { closeMenuPopover() }
+        else { openMenuPopover(from: button) }
+    }
+
+    private func showStatusMenu(from button: NSStatusBarButton) {
+        closeMenuPopover()
+        let menu = NSMenu()
+        menu.addItem(withTitle: AppLanguage.text("Open AckMail"), action: #selector(statusOpen), keyEquivalent: "")
+        menu.addItem(withTitle: AppLanguage.text("Compose…"), action: #selector(statusCompose), keyEquivalent: "n")
+        menu.addItem(withTitle: AppLanguage.text("Sync Now"), action: #selector(statusSync), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: AppLanguage.text(model.notchEnabled ? "Hide Notch" : "Show Notch"), action: #selector(statusToggleNotch), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: AppLanguage.text("Quit AckMail"), action: #selector(statusQuit), keyEquivalent: "q")
+        for item in menu.items { item.target = self }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+    }
+
+    @objc private func statusOpen() { show() }
+    @objc private func statusCompose() { model.compose(); show() }
+    @objc private func statusSync() { Task { await model.refresh() } }
+    @objc private func statusToggleNotch() { notch?.toggleFromKeyboard() }
+    @objc private func statusQuit() { NSApp.terminate(nil) }
+
+    private func openMenuPopover(from button: NSStatusBarButton) {
+        closeMenuPopover()
+        notch?.dismissPeek()
+        let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        let screenHeight = screen.visibleFrame.height
+        let panelSize = CGSize(width: 340, height: MenuPopover.preferredHeight(model: model, screenHeight: screenHeight))
+        let frame = menuPanelFrame(for: button, size: panelSize, screen: screen)
+        let panel = MenuBarPanel(contentRect: frame,
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isFloatingPanel = true
+        // NSPanel defaults to hiding as soon as its app deactivates. This is a
+        // non-activating panel, so opening it from another app can immediately
+        // count as deactivation. Dismiss explicitly on outside clicks instead.
+        panel.hidesOnDeactivate = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isMovable = false
+        panel.contentViewController = NSHostingController(rootView: MenuPopover(
+            model: model,
+            screenHeight: screenHeight,
+            openMain: { [weak self] in
+                self?.closeMenuPopover()
+                self?.show()
+            },
+            dismiss: { [weak self] in self?.closeMenuPopover() },
+            onComposerExpanded: { [weak self] expanded in self?.resizeMenuPopover(composerExpanded: expanded) }
+        ))
+        menuPanel = panel
+        installMenuPopoverClickMonitors()
+        panel.makeKeyAndOrderFront(nil)
+        Task { await model.refresh() }
+    }
+
+    private func installMenuPopoverClickMonitors() {
+        let clickMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        menuGlobalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: clickMask) { [weak self] event in
+            let point = Self.screenPoint(for: event)
+            DispatchQueue.main.async { self?.dismissMenuPopoverIfClickedOutside(at: point) }
+        }
+        menuLocalClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clickMask) { [weak self] event in
+            let point = Self.screenPoint(for: event)
+            DispatchQueue.main.async { self?.dismissMenuPopoverIfClickedOutside(at: point) }
+            return event
+        }
+    }
+
+    private static func screenPoint(for event: NSEvent) -> NSPoint {
+        guard let window = event.window else { return NSEvent.mouseLocation }
+        return window.convertPoint(toScreen: event.locationInWindow)
+    }
+
+    private func dismissMenuPopoverIfClickedOutside(at point: NSPoint) {
+        guard let panel = menuPanel, panel.isVisible, !panel.frame.contains(point) else { return }
+        if let button = item.button, let window = button.window {
+            let buttonRect = button.convert(button.bounds, to: nil)
+            if window.convertToScreen(buttonRect).contains(point) { return }
+        }
+        closeMenuPopover()
+    }
+
+    private func menuPanelFrame(for button: NSStatusBarButton, size: CGSize, screen: NSScreen) -> NSRect {
+        let buttonRect = button.convert(button.bounds, to: nil)
+        let anchor = button.window?.convertToScreen(buttonRect)
+            ?? NSRect(x: screen.frame.midX, y: screen.frame.maxY - 24, width: 24, height: 24)
+        let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        let x = min(max(anchor.midX - size.width / 2, visible.minX), visible.maxX - size.width)
+        let y = min(max(anchor.minY - size.height - 4, visible.minY), visible.maxY - size.height)
+        return NSRect(origin: NSPoint(x: x, y: y), size: size)
+    }
+
+    private func resizeMenuPopover(composerExpanded: Bool) {
+        guard let panel = menuPanel, let button = item.button else { return }
+        let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens[0]
+        let size = CGSize(width: 340, height: MenuPopover.preferredHeight(
+            model: model, screenHeight: screen.visibleFrame.height, composerExpanded: composerExpanded
+        ))
+        panel.setFrame(menuPanelFrame(for: button, size: size, screen: screen), display: true, animate: true)
+    }
+
+    private func closeMenuPopover() {
+        if let menuGlobalClickMonitor { NSEvent.removeMonitor(menuGlobalClickMonitor) }
+        if let menuLocalClickMonitor { NSEvent.removeMonitor(menuLocalClickMonitor) }
+        menuGlobalClickMonitor = nil
+        menuLocalClickMonitor = nil
+        menuPanel?.orderOut(nil)
+        menuPanel = nil
+    }
+
+    func show() {
+        guard let w = window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        w.orderFrontRegardless()
+        w.makeKeyAndOrderFront(nil)
+        Task { await model.refresh() }
+    }
+}
+
+@main
+enum Main {
+    @MainActor private static var mcpServer: MCPServer?
+    // NSApplication.delegate is weak; retain it through the run loop in release builds.
+    @MainActor private static var appDelegate: AppDelegate?
+
+    static func main() {
+        if CommandLine.arguments.contains("--selftest") { SelfTest.run(); return }
+        if CommandLine.arguments.contains("--richreplytest") {
+            do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }
+            return
+        }
+        if CommandLine.arguments.contains("--featuretest") { SelfTest.featureTest(); return }
+        if CommandLine.arguments.contains("--summarytest") {
+            Task { @MainActor in await SelfTest.summaryTest(); exit(0) }
+            dispatchMain()
+        }
+        if CommandLine.arguments.contains("--modeltest") {
+            Task { @MainActor in await SelfTest.modelTest(); exit(0) }
+            dispatchMain()
+        }
+        if CommandLine.arguments.contains("--historytest") { MainActor.assumeIsolated { SelfTest.historyTest() }; return }
+        if CommandLine.arguments.contains("--geminimodeltest") {
+            Task {
+                let result = await Assistant.discoverGeminiModels()
+                print("Gemini models: \(result.models.joined(separator: ", "))")
+                print(result.note)
+                exit(0)
+            }
+            dispatchMain()
+        }
+        if CommandLine.arguments.contains("--idletest") { SelfTest.idleTest(); return }
+        if CommandLine.arguments.contains("--backfilltest") { SelfTest.backfillTest(); return }
+        if CommandLine.arguments.contains("--coretest") { SelfTest.coreTest(); return }
+        if CommandLine.arguments.contains("--synctest") { SelfTest.syncTest(); return }
+        if CommandLine.arguments.contains("--mcp") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            MainActor.assumeIsolated {
+                mcpServer = MCPServer(model: AppModel())
+                mcpServer?.start()
+            }
+            app.run()
+            return
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let d = MainActor.assumeIsolated { AppDelegate() }
+        appDelegate = d
+        app.delegate = d
+        MainActor.assumeIsolated { d.prepareForLaunch() }
+        DispatchQueue.main.async { d.show() }
+        app.run()
+    }
+}

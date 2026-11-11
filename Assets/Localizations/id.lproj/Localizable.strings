@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>Akun</string>
+	<key>Add account</key>
+	<string>Tambah akun</string>
+	<key>All Accounts</key>
+	<string>Semua akun</string>
+	<key>All Mails</key>
+	<string>Semua email</string>
+	<key>All accounts</key>
+	<string>Semua akun</string>
+	<key>App language</key>
+	<string>Bahasa aplikasi</string>
+	<key>Appearance</key>
+	<string>Tampilan</string>
+	<key>Approval needed</key>
+	<string>Persetujuan diperlukan</string>
+	<key>Approve</key>
+	<string>Setujui</string>
+	<key>Archive</key>
+	<string>Arsip</string>
+	<key>Attach files</key>
+	<string>Lampirkan file</string>
+	<key>Attachments</key>
+	<string>Lampiran</string>
+	<key>Calendar</key>
+	<string>Kalender</string>
+	<key>Cancel</key>
+	<string>Batal</string>
+	<key>Choose an email from the list to read it here.</key>
+	<string>Pilih email dari daftar untuk membacanya di sini.</string>
+	<key>Close</key>
+	<string>Tutup</string>
+	<key>Compose</key>
+	<string>Tulis</string>
+	<key>Copy</key>
+	<string>Salin</string>
+	<key>Decline</key>
+	<string>Tolak</string>
+	<key>Delete</key>
+	<string>Hapus</string>
+	<key>Drafts</key>
+	<string>Draf</string>
+	<key>Edit</key>
+	<string>Edit</string>
+	<key>Email signature</key>
+	<string>Tanda tangan email</string>
+	<key>English</key>
+	<string>Inggris</string>
+	<key>Follow System</key>
+	<string>Ikuti sistem</string>
+	<key>Forward</key>
+	<string>Teruskan</string>
+	<key>From</key>
+	<string>Dari</string>
+	<key>General</key>
+	<string>Umum</string>
+	<key>History</key>
+	<string>Riwayat</string>
+	<key>Home</key>
+	<string>Beranda</string>
+	<key>How can I help with your mail?</key>
+	<string>Bagaimana saya dapat membantu email Anda?</string>
+	<key>Important</key>
+	<string>Penting</string>
+	<key>Inbox</key>
+	<string>Kotak masuk</string>
+	<key>Insert emoji</key>
+	<string>Sisipkan emoji</string>
+	<key>Junk</key>
+	<string>Spam</string>
+	<key>Language</key>
+	<string>Bahasa</string>
+	<key>MAIL</key>
+	<string>SURAT</string>
+	<key>MENU</key>
+	<string>MENU</string>
+	<key>Mail</key>
+	<string>Surat</string>
+	<key>Move to Junk</key>
+	<string>Pindahkan ke Spam</string>
+	<key>Move to Trash</key>
+	<string>Pindahkan ke Sampah</string>
+	<key>New Message</key>
+	<string>Pesan baru</string>
+	<key>New chat</key>
+	<string>Obrolan baru</string>
+	<key>No accounts</key>
+	<string>Tidak ada akun</string>
+	<key>Other</key>
+	<string>Lainnya</string>
+	<key>Other folders</key>
+	<string>Folder lain</string>
+	<key>Recipients</key>
+	<string>Penerima</string>
+	<key>Refresh</key>
+	<string>Segarkan</string>
+	<key>Reply</key>
+	<string>Balas</string>
+	<key>Reply All</key>
+	<string>Balas semua</string>
+	<key>Save</key>
+	<string>Simpan</string>
+	<key>Schedule</key>
+	<string>Jadwalkan</string>
+	<key>Scheduled</key>
+	<string>Terjadwal</string>
+	<key>Search</key>
+	<string>Cari</string>
+	<key>Search emoji</key>
+	<string>Cari emoji</string>
+	<key>Search mail</key>
+	<string>Cari email</string>
+	<key>Select a message</key>
+	<string>Pilih pesan</string>
+	<key>Send</key>
+	<string>Kirim</string>
+	<key>Sender photos</key>
+	<string>Foto pengirim</string>
+	<key>Sent</key>
+	<string>Terkirim</string>
+	<key>Settings</key>
+	<string>Pengaturan</string>
+	<key>Snoozed</key>
+	<string>Ditunda</string>
+	<key>Some detailed status and error messages may still be in English.</key>
+	<string>Beberapa status dan pesan kesalahan masih dalam bahasa Inggris.</string>
+	<key>Startup</key>
+	<string>Mulai</string>
+	<key>Subject</key>
+	<string>Subjek</string>
+	<key>Subscriptions</key>
+	<string>Langganan</string>
+	<key>Theme</key>
+	<string>Tema</string>
+	<key>To</key>
+	<string>Kepada</string>
+	<key>Translate on this Mac</key>
+	<string>Terjemahkan di Mac ini</string>
+	<key>Trash</key>
+	<string>Sampah</string>
+	<key>Undo</key>
+	<string>Urungkan</string>
+	<key>Unread</key>
+	<string>Belum dibaca</string>
+	<key>Waiting for Reply</key>
+	<string>Menunggu balasan</string>
+	<key>Write a reply…</key>
+	<string>Tulis balasan…</string>
+	<key>Write your message…</key>
+	<string>Tulis pesan Anda…</string>
+</dict>
+</plist>

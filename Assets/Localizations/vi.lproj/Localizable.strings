@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>Tài khoản</string>
+	<key>All Mails</key>
+	<string>Tất cả thư</string>
+	<key>App language</key>
+	<string>Ngôn ngữ ứng dụng</string>
+	<key>Archive</key>
+	<string>Lưu trữ</string>
+	<key>Attachments</key>
+	<string>Tệp đính kèm</string>
+	<key>Calendar</key>
+	<string>Lịch</string>
+	<key>Cancel</key>
+	<string>Hủy</string>
+	<key>Compose</key>
+	<string>Soạn thư</string>
+	<key>Delete</key>
+	<string>Xóa</string>
+	<key>Drafts</key>
+	<string>Bản nháp</string>
+	<key>Follow System</key>
+	<string>Theo hệ thống</string>
+	<key>Forward</key>
+	<string>Chuyển tiếp</string>
+	<key>General</key>
+	<string>Chung</string>
+	<key>Home</key>
+	<string>Trang chủ</string>
+	<key>Important</key>
+	<string>Quan trọng</string>
+	<key>Inbox</key>
+	<string>Hộp thư đến</string>
+	<key>Junk</key>
+	<string>Thư rác</string>
+	<key>Language</key>
+	<string>Ngôn ngữ</string>
+	<key>Other</key>
+	<string>Khác</string>
+	<key>Other folders</key>
+	<string>Thư mục khác</string>
+	<key>Reply</key>
+	<string>Trả lời</string>
+	<key>Reply All</key>
+	<string>Trả lời tất cả</string>
+	<key>Save</key>
+	<string>Lưu</string>
+	<key>Scheduled</key>
+	<string>Đã lên lịch</string>
+	<key>Search</key>
+	<string>Tìm kiếm</string>
+	<key>Send</key>
+	<string>Gửi</string>
+	<key>Sent</key>
+	<string>Đã gửi</string>
+	<key>Settings</key>
+	<string>Cài đặt</string>
+	<key>Snoozed</key>
+	<string>Đã tạm ẩn</string>
+	<key>Subscriptions</key>
+	<string>Đăng ký</string>
+	<key>Trash</key>
+	<string>Thùng rác</string>
+	<key>Unread</key>
+	<string>Chưa đọc</string>
+	<key>Waiting for Reply</key>
+	<string>Đang chờ trả lời</string>
+</dict>
+</plist>

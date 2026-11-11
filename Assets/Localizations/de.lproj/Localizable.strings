@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>Konten</string>
+	<key>All Mails</key>
+	<string>Alle Nachrichten</string>
+	<key>App language</key>
+	<string>App-Sprache</string>
+	<key>Archive</key>
+	<string>Archiv</string>
+	<key>Attachments</key>
+	<string>Anhänge</string>
+	<key>Calendar</key>
+	<string>Kalender</string>
+	<key>Cancel</key>
+	<string>Abbrechen</string>
+	<key>Compose</key>
+	<string>Verfassen</string>
+	<key>Delete</key>
+	<string>Löschen</string>
+	<key>Drafts</key>
+	<string>Entwürfe</string>
+	<key>Follow System</key>
+	<string>Systemeinstellung verwenden</string>
+	<key>Forward</key>
+	<string>Weiterleiten</string>
+	<key>General</key>
+	<string>Allgemein</string>
+	<key>Home</key>
+	<string>Startseite</string>
+	<key>Important</key>
+	<string>Wichtig</string>
+	<key>Inbox</key>
+	<string>Posteingang</string>
+	<key>Junk</key>
+	<string>Spam</string>
+	<key>Language</key>
+	<string>Sprache</string>
+	<key>Other</key>
+	<string>Andere</string>
+	<key>Other folders</key>
+	<string>Andere Ordner</string>
+	<key>Reply</key>
+	<string>Antworten</string>
+	<key>Reply All</key>
+	<string>Allen antworten</string>
+	<key>Save</key>
+	<string>Sichern</string>
+	<key>Scheduled</key>
+	<string>Geplant</string>
+	<key>Search</key>
+	<string>Suchen</string>
+	<key>Send</key>
+	<string>Senden</string>
+	<key>Sent</key>
+	<string>Gesendet</string>
+	<key>Settings</key>
+	<string>Einstellungen</string>
+	<key>Snoozed</key>
+	<string>Zurückgestellt</string>
+	<key>Subscriptions</key>
+	<string>Abonnements</string>
+	<key>Trash</key>
+	<string>Papierkorb</string>
+	<key>Unread</key>
+	<string>Ungelesen</string>
+	<key>Waiting for Reply</key>
+	<string>Warten auf Antwort</string>
+</dict>
+</plist>

@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>Аккаунты</string>
+	<key>Add account</key>
+	<string>Добавить аккаунт</string>
+	<key>All Accounts</key>
+	<string>Все аккаунты</string>
+	<key>All Mails</key>
+	<string>Все письма</string>
+	<key>All accounts</key>
+	<string>Все аккаунты</string>
+	<key>App language</key>
+	<string>Язык приложения</string>
+	<key>Appearance</key>
+	<string>Внешний вид</string>
+	<key>Approval needed</key>
+	<string>Требуется подтверждение</string>
+	<key>Approve</key>
+	<string>Подтвердить</string>
+	<key>Archive</key>
+	<string>Архив</string>
+	<key>Attach files</key>
+	<string>Прикрепить файлы</string>
+	<key>Attachments</key>
+	<string>Вложения</string>
+	<key>Calendar</key>
+	<string>Календарь</string>
+	<key>Cancel</key>
+	<string>Отмена</string>
+	<key>Choose an email from the list to read it here.</key>
+	<string>Выберите письмо из списка, чтобы прочитать его здесь.</string>
+	<key>Close</key>
+	<string>Закрыть</string>
+	<key>Compose</key>
+	<string>Написать</string>
+	<key>Copy</key>
+	<string>Копировать</string>
+	<key>Decline</key>
+	<string>Отклонить</string>
+	<key>Delete</key>
+	<string>Удалить</string>
+	<key>Drafts</key>
+	<string>Черновики</string>
+	<key>Edit</key>
+	<string>Изменить</string>
+	<key>Email signature</key>
+	<string>Подпись письма</string>
+	<key>English</key>
+	<string>Английский</string>
+	<key>Follow System</key>
+	<string>Как в системе</string>
+	<key>Forward</key>
+	<string>Переслать</string>
+	<key>From</key>
+	<string>От</string>
+	<key>General</key>
+	<string>Основные</string>
+	<key>History</key>
+	<string>История</string>
+	<key>Home</key>
+	<string>Главная</string>
+	<key>How can I help with your mail?</key>
+	<string>Чем помочь с почтой?</string>
+	<key>Important</key>
+	<string>Важное</string>
+	<key>Inbox</key>
+	<string>Входящие</string>
+	<key>Insert emoji</key>
+	<string>Вставить эмодзи</string>
+	<key>Junk</key>
+	<string>Спам</string>
+	<key>Language</key>
+	<string>Язык</string>
+	<key>MAIL</key>
+	<string>ПОЧТА</string>
+	<key>MENU</key>
+	<string>МЕНЮ</string>
+	<key>Mail</key>
+	<string>Почта</string>
+	<key>Move to Junk</key>
+	<string>Переместить в спам</string>
+	<key>Move to Trash</key>
+	<string>Переместить в корзину</string>
+	<key>New Message</key>
+	<string>Новое письмо</string>
+	<key>New chat</key>
+	<string>Новый чат</string>
+	<key>No accounts</key>
+	<string>Нет аккаунтов</string>
+	<key>Other</key>
+	<string>Другое</string>
+	<key>Other folders</key>
+	<string>Другие папки</string>
+	<key>Recipients</key>
+	<string>Получатели</string>
+	<key>Refresh</key>
+	<string>Обновить</string>
+	<key>Reply</key>
+	<string>Ответить</string>
+	<key>Reply All</key>
+	<string>Ответить всем</string>
+	<key>Save</key>
+	<string>Сохранить</string>
+	<key>Schedule</key>
+	<string>Запланировать</string>
+	<key>Scheduled</key>
+	<string>Запланированные</string>
+	<key>Search</key>
+	<string>Поиск</string>
+	<key>Search emoji</key>
+	<string>Поиск эмодзи</string>
+	<key>Search mail</key>
+	<string>Поиск почты</string>
+	<key>Select a message</key>
+	<string>Выберите письмо</string>
+	<key>Send</key>
+	<string>Отправить</string>
+	<key>Sender photos</key>
+	<string>Фото отправителей</string>
+	<key>Sent</key>
+	<string>Отправленные</string>
+	<key>Settings</key>
+	<string>Настройки</string>
+	<key>Snoozed</key>
+	<string>Отложенные</string>
+	<key>Some detailed status and error messages may still be in English.</key>
+	<string>Некоторые подробные сообщения о состоянии и ошибках могут остаться на английском.</string>
+	<key>Startup</key>
+	<string>Запуск</string>
+	<key>Subject</key>
+	<string>Тема</string>
+	<key>Subscriptions</key>
+	<string>Подписки</string>
+	<key>Theme</key>
+	<string>Тема</string>
+	<key>To</key>
+	<string>Кому</string>
+	<key>Translate on this Mac</key>
+	<string>Перевести на этом Mac</string>
+	<key>Trash</key>
+	<string>Корзина</string>
+	<key>Undo</key>
+	<string>Отменить</string>
+	<key>Unread</key>
+	<string>Непрочитанные</string>
+	<key>Waiting for Reply</key>
+	<string>Ожидает ответа</string>
+	<key>Write a reply…</key>
+	<string>Напишите ответ…</string>
+	<key>Write your message…</key>
+	<string>Напишите сообщение…</string>
+</dict>
+</plist>

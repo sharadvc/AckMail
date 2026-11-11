@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AI Assistant</key>
+	<string>Assistant IA</string>
+	<key>About</key>
+	<string>À propos</string>
+	<key>Accounts</key>
+	<string>Comptes</string>
+	<key>All Mails</key>
+	<string>Tous les messages</string>
+	<key>App language</key>
+	<string>Langue de l’application</string>
+	<key>Applies to the window and menu-bar popover.</key>
+	<string>S’applique à la fenêtre et à la fenêtre contextuelle de la barre des menus.</string>
+	<key>Archive</key>
+	<string>Archives</string>
+	<key>Attachments</key>
+	<string>Pièces jointes</string>
+	<key>Calendar</key>
+	<string>Calendrier</string>
+	<key>Cancel</key>
+	<string>Annuler</string>
+	<key>Changes the app interface. Email and AI responses keep their original language.</key>
+	<string>Modifie la langue de l’interface. Les e-mails et les réponses de l’IA conservent leur langue d’origine.</string>
+	<key>Classic Dark</key>
+	<string>Sombre classique</string>
+	<key>Classic Light</key>
+	<string>Clair classique</string>
+	<key>Compose</key>
+	<string>Rédiger</string>
+	<key>Delete</key>
+	<string>Supprimer</string>
+	<key>Drafts</key>
+	<string>Brouillons</string>
+	<key>Email signature</key>
+	<string>Signature d’e-mail</string>
+	<key>Follow System</key>
+	<string>Suivre le système</string>
+	<key>Forward</key>
+	<string>Transférer</string>
+	<key>General</key>
+	<string>Général</string>
+	<key>Home</key>
+	<string>Accueil</string>
+	<key>Important</key>
+	<string>Important</string>
+	<key>Inbox</key>
+	<string>Boîte de réception</string>
+	<key>Junk</key>
+	<string>Indésirables</string>
+	<key>Language</key>
+	<string>Langue</string>
+	<key>MCP Access</key>
+	<string>Accès MCP</string>
+	<key>Notch</key>
+	<string>Encoche</string>
+	<key>Open AckMail at login</key>
+	<string>Ouvrir AckMail à la connexion</string>
+	<key>Other</key>
+	<string>Autres</string>
+	<key>Other folders</key>
+	<string>Autres dossiers</string>
+	<key>Photos are matched first against your local Contacts database, then fetched from Gravatar using a hashed email address. Only public Gravatar images are shown.</key>
+	<string>Les photos sont d’abord recherchées dans vos Contacts locaux, puis sur Gravatar à l’aide d’une adresse e-mail hachée. Seules les images Gravatar publiques sont affichées.</string>
+	<key>Reply</key>
+	<string>Répondre</string>
+	<key>Reply All</key>
+	<string>Répondre à tous</string>
+	<key>Save</key>
+	<string>Enregistrer</string>
+	<key>Saved automatically and added to new messages and replies. You can edit it before sending.</key>
+	<string>Enregistrée automatiquement et ajoutée aux nouveaux messages et aux réponses. Vous pouvez la modifier avant l’envoi.</string>
+	<key>Scheduled</key>
+	<string>Programmés</string>
+	<key>Search</key>
+	<string>Rechercher</string>
+	<key>Send</key>
+	<string>Envoyer</string>
+	<key>Sender photos</key>
+	<string>Photos des expéditeurs</string>
+	<key>Sent</key>
+	<string>Envoyés</string>
+	<key>Settings</key>
+	<string>Réglages</string>
+	<key>Show photos from Contacts</key>
+	<string>Afficher les photos de Contacts</string>
+	<key>Snoozed</key>
+	<string>En attente</string>
+	<key>Startup</key>
+	<string>Démarrage</string>
+	<key>Subscriptions</key>
+	<string>Abonnements</string>
+	<key>Theme</key>
+	<string>Thème</string>
+	<key>To translate an email, open it and choose Translate. Translation runs on this Mac; available languages and downloads are managed by macOS.</key>
+	<string>Pour traduire un e-mail, ouvrez-le puis choisissez Traduire. La traduction est effectuée sur ce Mac ; macOS gère les langues disponibles et leur téléchargement.</string>
+	<key>Translations are previews; some screens and messages may still appear in English.</key>
+	<string>Les traductions sont encore en cours de révision ; certains écrans et messages peuvent rester en anglais.</string>
+	<key>Trash</key>
+	<string>Corbeille</string>
+	<key>Unread</key>
+	<string>Non lus</string>
+	<key>Waiting for Reply</key>
+	<string>En attente de réponse</string>
+</dict>
+</plist>

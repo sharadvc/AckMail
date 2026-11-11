@@ -1,0 +1,596 @@
+import Foundation
+
+struct Resp { var head: String; var lits: [Data] }
+
+final class IMAPSession {
+    private let conn: Conn
+    private var tag = 0
+    private var capabilities: Set<String>?
+
+    init(_ a: Account, _ password: String, deadline: TimeInterval = 45) throws {
+        conn = try Conn(host: a.imapHost, port: a.imapPort, implicitTLS: a.imapSecurity == .ssl, insecure: a.insecureTLS, deadline: deadline)
+        let greeting = String(decoding: try conn.readLine(), as: UTF8.self)
+        guard greeting.hasPrefix("* OK") || greeting.hasPrefix("* PREAUTH") else { throw MailError("Unexpected server greeting: \(greeting)") }
+        if a.imapSecurity == .starttls {
+            _ = try command("STARTTLS")
+            conn.enableTLS()
+        }
+        // Capabilities can change across TLS and authentication.
+        capabilities = nil
+        if a.oauth != nil {
+            let token = try OAuth.accessToken(a)
+            do { _ = try command("AUTHENTICATE XOAUTH2 \(OAuth.xoauth2(user: a.email, token: token))") }
+            catch {
+                conn.close()
+                let reason = error.localizedDescription
+                if a.oauth == .microsoft && reason.localizedCaseInsensitiveContains("user is authenticated but not connected") {
+                    throw MailError("Microsoft signed you in but could not connect to the mailbox. Confirm that the Microsoft account you selected is \(a.email), and that IMAP access is enabled in Outlook.com settings. Server: \(reason)")
+                }
+                throw MailError("The mail server rejected sign-in: \(reason)")
+            }
+        } else {
+            _ = try command("LOGIN \(IMAPSession.q(a.username)) \(IMAPSession.q(password))")
+        }
+    }
+
+    static func q(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    func close() {
+        _ = try? command("LOGOUT")
+        conn.close()
+    }
+
+    @discardableResult
+    func command(_ cmd: String) throws -> [Resp] {
+        tag += 1
+        let t = "A\(tag)"
+        try conn.write("\(t) \(cmd)\r\n")
+        var resps = [Resp]()
+        while true {
+            var head = String(decoding: try conn.readLine(), as: UTF8.self)
+            if head.hasPrefix("+") { try conn.write("\r\n"); continue }   // SASL error continuation: ask server to finish with a tagged NO
+            var lits = [Data]()
+            while head.hasSuffix("}"), let open = head.lastIndex(of: "{"), let n = Int(head[head.index(after: open)..<head.index(before: head.endIndex)]) {
+                head.removeSubrange(open...)
+                lits.append(try conn.readBytes(n))
+                head += "\u{1}\(lits.count - 1)\u{1}" + String(decoding: try conn.readLine(), as: UTF8.self)
+            }
+            recordCapabilities(head)
+            if head.hasPrefix(t + " ") {
+                let rest = head.dropFirst(t.count + 1)
+                if rest.hasPrefix("OK") { return resps }
+                let msg = rest.drop(while: { $0 != " " }).trimmingCharacters(in: .whitespaces)
+                throw MailError(msg.isEmpty ? String(rest) : msg)
+            }
+            resps.append(Resp(head: head, lits: lits))
+        }
+    }
+
+    private func recordCapabilities(_ line: String) {
+        let upper = line.uppercased()
+        let values: Substring
+        if upper.hasPrefix("* CAPABILITY ") {
+            values = upper.dropFirst("* CAPABILITY ".count)[...]
+        } else if let start = upper.range(of: "[CAPABILITY "),
+                  let end = upper[start.upperBound...].firstIndex(of: "]") {
+            values = upper[start.upperBound..<end]
+        } else { return }
+        capabilities = Set(values.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+    }
+
+    // MARK: operations
+    static func test(_ a: Account, _ pw: String) throws {
+        let s = try IMAPSession(a, pw)
+        s.close()
+    }
+
+    enum IdleResult { case changed, timedOut, unsupported }
+
+    static func waitForInboxChange(_ a: Account, _ pw: String, mailbox: String = "INBOX", onReady: () -> Void = {}) throws -> IdleResult {
+        let s = try IMAPSession(a, pw)
+        defer { s.conn.close() }
+        let caps = try s.command("CAPABILITY").flatMap { $0.head.uppercased().split(separator: " ") }
+        guard caps.contains("IDLE") else { return .unsupported }
+        _ = try s.command("SELECT \(q(mailbox))")
+        s.tag += 1
+        let tag = "A\(s.tag)"
+        try s.conn.write("\(tag) IDLE\r\n")
+        var changed = false
+        do {
+            while true {
+                let line = String(decoding: try s.conn.readLine(), as: UTF8.self)
+                if line.hasPrefix("+") { break }
+                if line.hasPrefix(tag + " ") { throw MailError("Server refused IDLE.") }
+                if line.hasPrefix("* BYE") { throw MailError("Mail server disconnected.") }
+                if line.contains(" EXISTS") || line.contains(" EXPUNGE") || line.contains(" FETCH ") { changed = true }
+            }
+            onReady()
+            while !changed {
+                let line = String(decoding: try s.conn.readLine(), as: UTF8.self)
+                if line.hasPrefix("* BYE") { throw MailError("Mail server disconnected.") }
+                if line.hasPrefix(tag + " ") { throw MailError("IDLE ended unexpectedly.") }
+                changed = line.contains(" EXISTS") || line.contains(" EXPUNGE") || line.contains(" FETCH ")
+            }
+            try s.conn.write("DONE\r\n")
+            while true {
+                let line = String(decoding: try s.conn.readLine(), as: UTF8.self)
+                if line.hasPrefix(tag + " OK") { return .changed }
+                if line.hasPrefix(tag + " ") || line.hasPrefix("* BYE") { throw MailError("IDLE could not finish.") }
+            }
+        } catch {
+            if s.conn.timedOut { return .timedOut }
+            throw error
+        }
+    }
+
+    static func inbox(_ a: Account, _ pw: String, limit: Int = 40) throws -> InboxSnapshot {
+        let r = try sync(a, pw, mailbox: "INBOX", role: .inbox, known: nil, limit: limit)
+        return InboxSnapshot(messages: r.fetched, unseen: r.unseen)
+    }
+
+    /// Lists the account's folders and maps them to roles (SPECIAL-USE flags first, then common names).
+    static func folders(_ a: Account, _ pw: String) throws -> [Folder] {
+        let s = try IMAPSession(a, pw)
+        defer { s.close() }
+        var out: [Folder] = []
+        for r in try s.command("LIST \"\" \"*\"") where r.head.hasPrefix("* LIST") {
+            guard let m = r.head.captures(#"^\* LIST \(([^)]*)\) (?:"[^"]*"|NIL) (.+)$"#) else { continue }
+            if m[1].lowercased().contains("\\noselect") { continue }
+            var name = m[2].trimmingCharacters(in: .whitespaces)
+            if name.hasPrefix("\"") && name.hasSuffix("\"") && name.count >= 2 { name = String(name.dropFirst().dropLast()) }
+            out.append(Folder(name: name, role: role(flags: m[1], name: name) ?? .other))
+        }
+        return out
+    }
+
+    static func role(flags: String, name: String) -> FolderRole? {
+        if name.caseInsensitiveCompare("INBOX") == .orderedSame { return .inbox }
+        let f = flags.lowercased()
+        if f.contains("\\sent") { return .sent }
+        if f.contains("\\drafts") { return .drafts }
+        if f.contains("\\trash") { return .trash }
+        if f.contains("\\junk") { return .junk }
+        if f.contains("\\archive") || f.contains("\\all") { return .archive }
+        let n = name.lowercased()
+        if n.contains("sent") { return .sent }
+        if n.contains("draft") { return .drafts }
+        if n.contains("trash") || n.contains("deleted") { return .trash }
+        if n.contains("junk") || n.contains("spam") { return .junk }
+        if n.contains("archive") { return .archive }
+        return nil
+    }
+
+    /// Result of one sync pass over a mailbox.
+    struct SyncResult: Sendable {
+        var fetched: [MailMessage]     // full headers for messages newer than the caller's last UID
+        var read: [UInt32: Bool]       // read state of every message in the synced window (newest `limit`)
+        var unseen: Int
+    }
+
+    /// Incremental sync. With `known` nil, fetches the newest `limit` messages in full. With a known UID,
+    /// it downloads headers only for messages newer than that UID, and read state for the whole window.
+    static func sync(_ a: Account, _ pw: String, mailbox: String, role: FolderRole, known: UInt32?, limit: Int = 40) throws -> SyncResult {
+        let s = try IMAPSession(a, pw)
+        defer { s.close() }
+        var exists = 0
+        for r in try s.command("SELECT \(q(mailbox))") {
+            if let m = r.head.captures(#"^\* (\d+) EXISTS"#) { exists = Int(m[1]) ?? 0 }
+        }
+        var unseen = 0
+        for r in try s.command("SEARCH UNSEEN") where r.head.hasPrefix("* SEARCH") {
+            unseen = r.head.split(separator: " ").dropFirst(2).count
+        }
+        guard exists > 0 else { return SyncResult(fetched: [], read: [:], unseen: unseen) }
+        // Cheap pass first: UIDs and read flags for the window. This tells us what is new without downloading headers.
+        let start = max(1, exists - limit + 1)
+        var read = [UInt32: Bool]()
+        for r in try s.command("FETCH \(start):\(exists) (UID FLAGS)") where r.head.contains(" FETCH ") {
+            guard let uid = r.head.captures(#"UID (\d+)"#).flatMap({ UInt32($0[1]) }) else { continue }
+            read[uid] = (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Seen")
+        }
+        let wanted = RustCore.newUIDs(Array(read.keys), known: known)
+        guard !wanted.isEmpty else { return SyncResult(fetched: [], read: read, unseen: unseen) }
+        let set = wanted.sorted().map(String.init).joined(separator: ",")
+        let resps = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+        let fetched = parse(resps, a, mailbox: mailbox, role: role).filter { wanted.contains($0.uid) }
+        return SyncResult(fetched: fetched, read: read, unseen: unseen)
+    }
+
+    /// Fetches only list identity and unsubscribe headers for every message in a mailbox.
+    static func subscriptionMessages(_ a: Account, _ pw: String, mailbox: String) throws -> [MailMessage] {
+        let s = try IMAPSession(a, pw)
+        defer { s.close() }
+        _ = try s.command("EXAMINE \(q(mailbox))")
+        let search = try s.command("UID SEARCH ALL")
+        guard let result = search.first(where: { $0.head.hasPrefix("* SEARCH") }) else {
+            throw MailError("Mail server did not return subscription scan results.")
+        }
+        let uids = result.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) }
+        guard !uids.isEmpty else { return [] }
+        var found: [MailMessage] = []
+        for start in stride(from: 0, to: uids.count, by: 100) {
+            let batch = uids[start..<min(start + 100, uids.count)]
+            let set = batch.map(String.init).joined(separator: ",")
+            let responses = try s.command(
+                "UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)])"
+            )
+            found += parse(responses, a, mailbox: mailbox, role: .inbox)
+        }
+        return found
+    }
+
+    struct BackfillResult {
+        let messages: [MailMessage]
+        let remaining: Int
+        let serverUIDs: Set<UInt32>
+        let uidValidity: UInt64?
+        let unreadUIDs: Set<UInt32>?
+    }
+
+    /// Load missing messages in bounded batches; a fresh UID search makes this resumable after interruption.
+    static func backfill(_ a: Account, _ pw: String, mailbox: String, role: FolderRole,
+                         known: Set<UInt32>, expectedValidity: UInt64? = nil, limit: Int = 100,
+                         includeFlags: Bool = false) throws -> BackfillResult {
+        let s = try IMAPSession(a, pw)
+        defer { s.close() }
+        let selected = try s.command("EXAMINE \(q(mailbox))")
+        let uidValidity = selected.compactMap { $0.head.captures(#"(?i)UIDVALIDITY (\d+)"#).flatMap { UInt64($0[1]) } }.first
+        // On a new or changed UIDVALIDITY, old UIDs cannot safely identify messages.
+        let effectiveKnown = uidValidity != nil && uidValidity != expectedValidity ? Set<UInt32>() : known
+        let responses = try s.command("UID SEARCH ALL")
+        guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else { throw MailError("Server did not return the mailbox search results.") }
+        let ids = responses.filter { $0.head.hasPrefix("* SEARCH") }
+            .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } }
+        var unread: Set<UInt32>?
+        if includeFlags {
+            let flags = try s.command("UID SEARCH UNSEEN")
+            guard flags.contains(where: { $0.head.hasPrefix("* SEARCH") }) else { throw MailError("Server did not return unread flags.") }
+            unread = Set(flags.filter { $0.head.hasPrefix("* SEARCH") }
+                .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } })
+        }
+        let missing = ids.filter { !effectiveKnown.contains($0) }.sorted(by: >)
+        let batch = Array(missing.prefix(limit))
+        guard !batch.isEmpty else { return BackfillResult(messages: [], remaining: 0, serverUIDs: Set(ids), uidValidity: uidValidity, unreadUIDs: unread) }
+        let set = batch.map(String.init).joined(separator: ",")
+        let responses2 = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+        let found = parse(responses2, a, mailbox: mailbox, role: role)
+        guard !found.isEmpty else { throw MailError("Could not load older messages from \(mailbox).") }
+        return BackfillResult(messages: found, remaining: max(0, missing.count - batch.count), serverUIDs: Set(ids), uidValidity: uidValidity, unreadUIDs: unread)
+    }
+
+    /// Search the server inbox, then fetch only the newest matching headers and previews.
+    static func search(_ a: Account, _ pw: String, mailbox: String, query: String, includeBodies: Bool,
+                       role: FolderRole = .inbox, limit: Int = 30, criteria: String? = nil) throws -> [MailMessage] {
+        try searchPage(a, pw, mailbox: mailbox, query: query, includeBodies: includeBodies,
+                       role: role, limit: limit, criteria: criteria).messages
+    }
+
+    struct SearchPage {
+        let messages: [MailMessage]
+        let nextBefore: UInt32?
+    }
+
+    /// Searches an entire mailbox in one IMAP session and fetches matching headers in bounded batches.
+    /// Unlike cursor paging, the server's UID SEARCH is performed only once, even for very large mailboxes.
+    static func searchAll(_ a: Account, _ pw: String, mailbox: String, role: FolderRole,
+                          criteria: String, batchSize: Int = 200) throws -> [MailMessage] {
+        try searchHeaders(a, pw, mailbox: mailbox, role: role, criteria: criteria, batchSize: batchSize).messages
+    }
+
+    /// Count every server match but fetch at most `limit` headers for read-only previews.
+    static func searchHeaders(_ a: Account, _ pw: String, mailbox: String, role: FolderRole,
+                              criteria: String, batchSize: Int = 200, limit: Int? = nil) throws -> (messages: [MailMessage], total: Int) {
+        let s = try IMAPSession(a, pw, deadline: 180)
+        defer { s.close() }
+        _ = try s.command("EXAMINE \(q(mailbox))")
+        let responses = try s.command("UID SEARCH CHARSET UTF-8 \(criteria)")
+        guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else {
+            throw MailError("Server did not return search results for \(mailbox).")
+        }
+        let uids = responses.filter { $0.head.hasPrefix("* SEARCH") }
+            .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } }
+            .sorted(by: >)
+        guard !uids.isEmpty else { return ([], 0) }
+        let selected = limit.map { Array(uids.prefix(max(0, $0))) } ?? uids
+        let size = max(1, min(batchSize, 500))
+        var messages: [MailMessage] = []
+        messages.reserveCapacity(selected.count)
+        for start in stride(from: 0, to: selected.count, by: size) {
+            let batch = selected[start..<min(start + size, selected.count)]
+            let set = batch.map(String.init).joined(separator: ",")
+            let fetched = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+            let parsed = parse(fetched, a, mailbox: mailbox, role: role)
+            guard Set(parsed.map(\.uid)) == Set(batch) else {
+                throw MailError("Some search results changed or could not be loaded in \(mailbox). Please retry.")
+            }
+            messages += parsed
+        }
+        return (messages.sorted { $0.uid > $1.uid }, uids.count)
+    }
+
+    static func searchPage(_ a: Account, _ pw: String, mailbox: String, query: String, includeBodies: Bool,
+                           role: FolderRole, limit: Int = 100, criteria: String? = nil, beforeUID: UInt32? = nil) throws -> SearchPage {
+        if let beforeUID, beforeUID <= 1 { return SearchPage(messages: [], nextBefore: nil) }
+        let s = try IMAPSession(a, pw)
+        defer { s.close() }
+        _ = try s.command("EXAMINE \(q(mailbox))")
+        let term = q(query)
+        var searchCriteria = criteria ?? (includeBodies ? "TEXT \(term)" : "OR OR FROM \(term) SUBJECT \(term) TO \(term)")
+        if let beforeUID { searchCriteria += " UID 1:\(beforeUID - 1)" }
+        let responses = try s.command("UID SEARCH CHARSET UTF-8 \(searchCriteria)")
+        guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else { throw MailError("Server did not return search results.") }
+        let all = responses.filter { $0.head.hasPrefix("* SEARCH") }
+            .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } }
+            .sorted()
+        let ids = all.suffix(max(1, limit))
+        guard !ids.isEmpty else { return SearchPage(messages: [], nextBefore: nil) }
+        let set = ids.map(String.init).joined(separator: ",")
+        let messages = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+        return SearchPage(messages: parse(messages, a, mailbox: mailbox, role: role),
+                          nextBefore: all.count > ids.count ? ids.first : nil)
+    }
+
+    private static func extractUID(from head: String) -> UInt32? {
+        guard let range = head.range(of: "UID ") else { return nil }
+        let substr = head[range.upperBound...]
+        var num: UInt32 = 0
+        var found = false
+        for b in substr.utf8 {
+            if b >= 48 && b <= 57 {
+                num = num * 10 + UInt32(b - 48)
+                found = true
+            } else if found {
+                break
+            }
+        }
+        return found ? num : nil
+    }
+
+    private static func literalData(in r: Resp, matching marker: String) -> Data {
+        guard let range = r.head.range(of: marker) else { return Data() }
+        let substr = r.head[range.upperBound...]
+        guard let start = substr.firstIndex(of: "\u{1}"),
+              let end = substr[substr.index(after: start)...].firstIndex(of: "\u{1}") else { return Data() }
+        let idxStr = substr[substr.index(after: start)..<end]
+        guard let idx = Int(idxStr), r.lits.indices.contains(idx) else { return Data() }
+        return r.lits[idx]
+    }
+
+    private static func parse(_ resps: [Resp], _ a: Account, mailbox: String, role: FolderRole) -> [MailMessage] {
+        var out = [MailMessage]()
+        out.reserveCapacity(resps.count)
+        for r in resps where r.head.contains(" FETCH ") {
+            guard let uid = extractUID(from: r.head) else { continue }
+            let isRead = r.head.contains("\\Seen")
+            let headerRaw = literalData(in: r, matching: "HEADER.FIELDS")
+            let textRaw = literalData(in: r, matching: "TEXT]")
+            var combined = headerRaw
+            combined.append(Data("\r\n".utf8))
+            combined.append(textRaw)
+            let h = MIME.headers(MIME.str(headerRaw))
+            let sender = MIME.parseAddress(h["from"] ?? "")
+            let subj = MIME.decodeWords(h["subject"] ?? "")
+            out.append(MailMessage(accountID: a.id, uid: uid, mailbox: mailbox, role: role,
+                                   fromName: sender.name, fromAddr: sender.addr,
+                                   subject: subj.isEmpty ? "(no subject)" : subj,
+                                   date: MIME.parseDate(h["date"]), isRead: isRead,
+                                   messageID: h["message-id"] ?? "", preview: MIME.preview(combined), toAddresses: h["to"],
+                                   references: h["references"], inReplyTo: h["in-reply-to"], threadMetadataVersion: 1,
+                                   listUnsubscribe: h["list-unsubscribe"], listUnsubscribePost: h["list-unsubscribe-post"],
+                                   listID: h["list-id"]))
+        }
+        return out
+    }
+
+    static func fetchRawBody(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX") throws -> Data {
+        let s = try IMAPSession(a, pw, deadline: 60)
+        defer { s.close() }
+        try s.command("SELECT \(q(mailbox))")
+        let resps = try s.command("UID FETCH \(uid) (BODY.PEEK[])")
+        guard let raw = resps.first(where: { !$0.lits.isEmpty })?.lits.first else { throw MailError("Message not found.") }
+        return raw
+    }
+
+    static func body(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = true) throws -> MIME.Parsed {
+        try bodyWithRaw(a, pw, uid: uid, mailbox: mailbox, markRead: markRead).parsed
+    }
+
+    static func bodyWithRaw(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = true) throws -> (parsed: MIME.Parsed, raw: Data) {
+        let s = try IMAPSession(a, pw, deadline: 120)
+        defer { s.close() }
+        try s.command("SELECT \(q(mailbox))")
+        let resps = try s.command("UID FETCH \(uid) (BODY.PEEK[])")
+        guard let raw = resps.first(where: { !$0.lits.isEmpty })?.lits.first else { throw MailError("Message not found (it may have been moved).") }
+        if markRead { _ = try s.command("UID STORE \(uid) +FLAGS.SILENT (\\Seen)") }
+        return (MIME.parse(raw), raw)
+    }
+
+    static func setRead(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", read: Bool) throws {
+        let s = try IMAPSession(a, pw)
+        defer { s.close() }
+        try s.command("SELECT \(q(mailbox))")
+        try s.command("UID STORE \(uid) \(read ? "+" : "-")FLAGS.SILENT (\\Seen)")
+    }
+
+    private func serverCapabilities() throws -> Set<String> {
+        if let capabilities { return capabilities }
+        _ = try command("CAPABILITY")
+        guard let capabilities else { throw MailError("The server did not report its IMAP capabilities.") }
+        return capabilities
+    }
+
+    private func supportsMove() throws -> Bool { try serverCapabilities().contains("MOVE") }
+
+    /// Copies to the destination first; only removes from the source once the copy succeeded.
+    static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String) throws {
+        let s = try IMAPSession(a, pw)
+        // The move result is already confirmed; do not block the UI on LOGOUT.
+        defer { s.conn.close() }
+        try s.command("SELECT \(q(mailbox))")
+        let matches = try s.command("UID SEARCH UID \(uid)")
+        guard let search = matches.first(where: { $0.head.uppercased().hasPrefix("* SEARCH") }) else {
+            throw MailError("The server could not verify that this message is still in the source folder.")
+        }
+        guard search.head.split(separator: " ").dropFirst(2).contains(where: { UInt32($0) == uid }) else {
+            throw MailError("This message is no longer in the source folder. Refresh and try again.")
+        }
+        if try s.supportsMove() {
+            try s.command("UID MOVE \(uid) \(q(dest))")
+            return
+        }
+        guard try s.serverCapabilities().contains("UIDPLUS") else {
+            throw MailError("The server does not support a safe move for this mailbox.")
+        }
+        do { try s.command("UID COPY \(uid) \(q(dest))") }
+        catch { throw MailError("Couldn't copy to “\(dest)”, so nothing was moved. (\(error.localizedDescription))") }
+        try s.command("UID STORE \(uid) +FLAGS.SILENT (\\Deleted)")
+        try s.command("UID EXPUNGE \(uid)")
+    }
+
+    /// Revalidates a prepared UID set after user approval, before any copies/deletes are attempted.
+    static func existingUIDs(_ a: Account, _ pw: String, uids: [UInt32], mailbox: String) throws -> Set<UInt32> {
+        guard !uids.isEmpty else { return [] }
+        let s = try IMAPSession(a, pw, deadline: 60)
+        defer { s.close() }
+        _ = try s.command("EXAMINE \(q(mailbox))")
+        var found = Set<UInt32>()
+        for start in stride(from: 0, to: uids.count, by: 500) {
+            let batch = uids[start..<min(start + 500, uids.count)]
+            let set = batch.sorted().map(String.init).joined(separator: ",")
+            let responses = try s.command("UID SEARCH UID \(set)")
+            guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else {
+                throw MailError("The server could not revalidate messages in \(mailbox).")
+            }
+            found.formUnion(responses.filter { $0.head.hasPrefix("* SEARCH") }
+                .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } })
+        }
+        return found
+    }
+
+    /// Moves batches over one IMAP connection; used for bulk subscription cleanup.
+    static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String)
+        throws -> (moved: [UInt32], failed: [UInt32]) {
+        let s = try IMAPSession(a, pw, deadline: 120)
+        defer { s.conn.close() }
+        try s.command("SELECT \(q(mailbox))")
+        let nativeMove = try s.supportsMove()
+        if !nativeMove {
+            guard try s.serverCapabilities().contains("UIDPLUS") else {
+                throw MailError("The server does not support a safe move for this mailbox.")
+            }
+        }
+        let batches = stride(from: 0, to: uids.count, by: 100).map { Array(uids[$0..<min($0 + 100, uids.count)]) }
+        var moved: [UInt32] = []
+        var failed: [UInt32] = []
+        for (index, batch) in batches.enumerated() {
+            let set = batch.sorted().map(String.init).joined(separator: ",")
+            do {
+                if nativeMove {
+                    try s.command("UID MOVE \(set) \(q(dest))")
+                } else {
+                    try s.command("UID COPY \(set) \(q(dest))")
+                    try s.command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
+                    try s.command("UID EXPUNGE \(set)")
+                }
+                moved.append(contentsOf: batch)
+            } catch {
+                failed.append(contentsOf: batches[index...].flatMap { $0 })
+                break
+            }
+        }
+        return (moved, failed)
+    }
+
+    /// Finds a copied message by its RFC Message-ID so the UI can offer a reliable archive undo.
+    static func uid(messageID: String, account: Account, password: String, mailbox: String) throws -> UInt32? {
+        let s = try IMAPSession(account, password)
+        defer { s.close() }
+        _ = try s.command("SELECT \(q(mailbox))")
+        let responses = try s.command("UID SEARCH HEADER Message-ID \(q(messageID))")
+        guard let result = responses.first(where: { $0.head.hasPrefix("* SEARCH") }) else { return nil }
+        let matches = result.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) }
+        guard matches.count <= 1 else { throw MailError("Multiple copies match this message; restore it manually to avoid moving the wrong copy.") }
+        return matches.first
+    }
+
+    /// Writes a user-requested draft to the provider's Drafts folder without sending it.
+    static func appendDraft(_ a: Account, _ password: String, mailbox: String, raw: Data) throws {
+        try appendMessage(a, password, mailbox: mailbox, raw: raw, flags: "\\Draft")
+    }
+
+    static func appendSent(_ a: Account, _ password: String, mailbox: String, raw: Data) throws {
+        try appendMessage(a, password, mailbox: mailbox, raw: raw, flags: "\\Seen")
+    }
+
+    private static func appendMessage(_ a: Account, _ password: String, mailbox: String, raw: Data, flags: String) throws {
+        let s = try IMAPSession(a, password)
+        defer { s.close() }
+        s.tag += 1
+        let tag = "A\(s.tag)"
+        try s.conn.write("\(tag) APPEND \(q(mailbox)) (\(flags)) {\(raw.count)}\r\n")
+        let continuation = String(decoding: try s.conn.readLine(), as: UTF8.self)
+        guard continuation.hasPrefix("+") else { throw MailError("The mail server did not accept a draft upload.") }
+        try s.conn.write(raw)
+        try s.conn.write("\r\n")
+        while true {
+            let response = String(decoding: try s.conn.readLine(), as: UTF8.self)
+            if response.hasPrefix(tag + " OK") { return }
+            if response.hasPrefix(tag + " ") { throw MailError("The mail server rejected the draft: \(response)") }
+        }
+    }
+
+    static func trash(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String = "INBOX") throws {
+        try move(a, pw, uid: uid, from: mailbox, to: a.trashFolder)
+    }
+
+}
+
+// MARK: SMTP
+enum SMTP {
+    private static func reply(_ c: Conn) throws -> (Int, String) {
+        var text = ""
+        while true {
+            let line = String(decoding: try c.readLine(), as: UTF8.self)
+            text += line + "\n"
+            if line.count >= 4, line[line.index(line.startIndex, offsetBy: 3)] == " " || line.count == 3 {
+                return (Int(line.prefix(3)) ?? 0, text)
+            }
+        }
+    }
+
+    private static func expect(_ c: Conn, _ ok: Set<Int>) throws -> String {
+        let (code, text) = try reply(c)
+        guard ok.contains(code) else { throw MailError("SMTP error: " + text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return text
+    }
+
+    static func send(_ a: Account, _ pw: String, from: String, to: [String], raw: Data) throws {
+        let c = try Conn(host: a.smtpHost, port: a.smtpPort, implicitTLS: a.smtpSecurity == .ssl, insecure: a.insecureTLS)
+        defer { c.close() }
+        _ = try expect(c, [220])
+        try c.write("EHLO boop.local\r\n"); _ = try expect(c, [250])
+        if a.smtpSecurity == .starttls {
+            try c.write("STARTTLS\r\n"); _ = try expect(c, [220])
+            c.enableTLS()
+            try c.write("EHLO boop.local\r\n"); _ = try expect(c, [250])
+        }
+        if a.oauth != nil {
+            let token = try OAuth.accessToken(a)
+            try c.write("AUTH XOAUTH2 \(OAuth.xoauth2(user: a.email, token: token))\r\n")
+            let (code, text) = try reply(c)
+            if code == 334 { try c.write("\r\n"); _ = try? reply(c); throw MailError("SMTP sign-in rejected. For Outlook, SMTP AUTH must be enabled for the mailbox.") }
+            guard code == 235 else { throw MailError("SMTP error: " + text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        } else {
+            let auth = Data("\0\(a.username)\0\(pw)".utf8).base64EncodedString()
+            try c.write("AUTH PLAIN \(auth)\r\n"); _ = try expect(c, [235])
+        }
+        try c.write("MAIL FROM:<\(from)>\r\n"); _ = try expect(c, [250])
+        for r in to { try c.write("RCPT TO:<\(r)>\r\n"); _ = try expect(c, [250, 251]) }
+        try c.write("DATA\r\n"); _ = try expect(c, [354])
+        try c.write(raw)
+        try c.write("\r\n.\r\n"); _ = try expect(c, [250])
+        try? c.write("QUIT\r\n")
+    }
+}

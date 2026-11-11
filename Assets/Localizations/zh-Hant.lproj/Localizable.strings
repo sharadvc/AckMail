@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>帳號</string>
+	<key>All Mails</key>
+	<string>所有郵件</string>
+	<key>App language</key>
+	<string>應用程式語言</string>
+	<key>Archive</key>
+	<string>封存</string>
+	<key>Attachments</key>
+	<string>附件</string>
+	<key>Calendar</key>
+	<string>行事曆</string>
+	<key>Cancel</key>
+	<string>取消</string>
+	<key>Compose</key>
+	<string>撰寫</string>
+	<key>Delete</key>
+	<string>刪除</string>
+	<key>Drafts</key>
+	<string>草稿</string>
+	<key>Follow System</key>
+	<string>跟隨系統</string>
+	<key>Forward</key>
+	<string>轉寄</string>
+	<key>General</key>
+	<string>一般</string>
+	<key>Home</key>
+	<string>首頁</string>
+	<key>Important</key>
+	<string>重要</string>
+	<key>Inbox</key>
+	<string>收件匣</string>
+	<key>Junk</key>
+	<string>垃圾郵件</string>
+	<key>Language</key>
+	<string>語言</string>
+	<key>Other</key>
+	<string>其他</string>
+	<key>Other folders</key>
+	<string>其他資料夾</string>
+	<key>Reply</key>
+	<string>回覆</string>
+	<key>Reply All</key>
+	<string>全部回覆</string>
+	<key>Save</key>
+	<string>儲存</string>
+	<key>Scheduled</key>
+	<string>已排程</string>
+	<key>Search</key>
+	<string>搜尋</string>
+	<key>Send</key>
+	<string>傳送</string>
+	<key>Sent</key>
+	<string>寄件備份</string>
+	<key>Settings</key>
+	<string>設定</string>
+	<key>Snoozed</key>
+	<string>已延後</string>
+	<key>Subscriptions</key>
+	<string>訂閱</string>
+	<key>Trash</key>
+	<string>垃圾桶</string>
+	<key>Unread</key>
+	<string>未讀</string>
+	<key>Waiting for Reply</key>
+	<string>等待回覆</string>
+</dict>
+</plist>

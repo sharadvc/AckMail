@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>Hesaplar</string>
+	<key>All Mails</key>
+	<string>Tüm postalar</string>
+	<key>App language</key>
+	<string>Uygulama dili</string>
+	<key>Archive</key>
+	<string>Arşiv</string>
+	<key>Attachments</key>
+	<string>Ekler</string>
+	<key>Calendar</key>
+	<string>Takvim</string>
+	<key>Cancel</key>
+	<string>İptal</string>
+	<key>Compose</key>
+	<string>Oluştur</string>
+	<key>Delete</key>
+	<string>Sil</string>
+	<key>Drafts</key>
+	<string>Taslaklar</string>
+	<key>Follow System</key>
+	<string>Sistemi izle</string>
+	<key>Forward</key>
+	<string>İlet</string>
+	<key>General</key>
+	<string>Genel</string>
+	<key>Home</key>
+	<string>Ana Sayfa</string>
+	<key>Important</key>
+	<string>Önemli</string>
+	<key>Inbox</key>
+	<string>Gelen kutusu</string>
+	<key>Junk</key>
+	<string>İstenmeyen</string>
+	<key>Language</key>
+	<string>Dil</string>
+	<key>Other</key>
+	<string>Diğer</string>
+	<key>Other folders</key>
+	<string>Diğer klasörler</string>
+	<key>Reply</key>
+	<string>Yanıtla</string>
+	<key>Reply All</key>
+	<string>Tümünü yanıtla</string>
+	<key>Save</key>
+	<string>Kaydet</string>
+	<key>Scheduled</key>
+	<string>Zamanlanmış</string>
+	<key>Search</key>
+	<string>Ara</string>
+	<key>Send</key>
+	<string>Gönder</string>
+	<key>Sent</key>
+	<string>Gönderilmiş</string>
+	<key>Settings</key>
+	<string>Ayarlar</string>
+	<key>Snoozed</key>
+	<string>Ertelenmiş</string>
+	<key>Subscriptions</key>
+	<string>Abonelikler</string>
+	<key>Trash</key>
+	<string>Çöp Kutusu</string>
+	<key>Unread</key>
+	<string>Okunmamış</string>
+	<key>Waiting for Reply</key>
+	<string>Yanıt bekleniyor</string>
+</dict>
+</plist>

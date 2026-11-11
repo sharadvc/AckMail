@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>アカウント</string>
+	<key>All Mails</key>
+	<string>すべてのメール</string>
+	<key>App language</key>
+	<string>アプリの言語</string>
+	<key>Archive</key>
+	<string>アーカイブ</string>
+	<key>Attachments</key>
+	<string>添付ファイル</string>
+	<key>Calendar</key>
+	<string>カレンダー</string>
+	<key>Cancel</key>
+	<string>キャンセル</string>
+	<key>Compose</key>
+	<string>作成</string>
+	<key>Delete</key>
+	<string>削除</string>
+	<key>Drafts</key>
+	<string>下書き</string>
+	<key>Follow System</key>
+	<string>システムに従う</string>
+	<key>Forward</key>
+	<string>転送</string>
+	<key>General</key>
+	<string>一般</string>
+	<key>Home</key>
+	<string>ホーム</string>
+	<key>Important</key>
+	<string>重要</string>
+	<key>Inbox</key>
+	<string>受信トレイ</string>
+	<key>Junk</key>
+	<string>迷惑メール</string>
+	<key>Language</key>
+	<string>言語</string>
+	<key>Other</key>
+	<string>その他</string>
+	<key>Other folders</key>
+	<string>その他のフォルダ</string>
+	<key>Reply</key>
+	<string>返信</string>
+	<key>Reply All</key>
+	<string>全員に返信</string>
+	<key>Save</key>
+	<string>保存</string>
+	<key>Scheduled</key>
+	<string>送信予約</string>
+	<key>Search</key>
+	<string>検索</string>
+	<key>Send</key>
+	<string>送信</string>
+	<key>Sent</key>
+	<string>送信済み</string>
+	<key>Settings</key>
+	<string>設定</string>
+	<key>Snoozed</key>
+	<string>スヌーズ</string>
+	<key>Subscriptions</key>
+	<string>購読</string>
+	<key>Trash</key>
+	<string>ゴミ箱</string>
+	<key>Unread</key>
+	<string>未読</string>
+	<key>Waiting for Reply</key>
+	<string>返信待ち</string>
+</dict>
+</plist>

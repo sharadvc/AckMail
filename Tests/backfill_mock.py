@@ -1,0 +1,54 @@
+"""Local IMAP fixture for Boop --backfilltest. No external services or credentials."""
+import socketserver
+import re
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        def write(data):
+            self.wfile.write(data.encode() if isinstance(data, str) else data)
+        write('* OK fixture\r\n')
+        for raw in self.rfile:
+            tag, _, cmd = raw.decode().rstrip('\r\n').partition(' ')
+            upper = cmd.upper()
+            if upper.startswith('LOGIN'):
+                write(f'{tag} OK done\r\n')
+            elif upper.startswith('EXAMINE') or upper.startswith('SELECT'):
+                write(f'* OK [UIDVALIDITY 7] valid\r\n{tag} OK done\r\n')
+            elif upper == 'UID SEARCH ALL':
+                write('* SEARCH ' + ' '.join(str(i) for i in range(1, 236)) + f'\r\n{tag} OK done\r\n')
+            elif upper == 'UID SEARCH UNSEEN':
+                write(f'* SEARCH 42 99\r\n{tag} OK done\r\n')
+            elif upper.startswith('UID SEARCH CHARSET UTF-8'):
+                if 'TEXT "ALLQUERY"' in upper:
+                    match = re.search(r'UID 1:(\d+)', upper)
+                    last = int(match.group(1)) if match else 235
+                    ids = ' '.join(str(i) for i in range(1, min(last, 235) + 1))
+                    write(f'* SEARCH {ids}\r\n{tag} OK done\r\n')
+                else:
+                    write(f'* SEARCH 42 99\r\n{tag} OK done\r\n')
+            elif upper.startswith('UID FETCH') and 'BODY.PEEK[]' in upper:
+                raw = b'From: sender@example.com\r\nSubject: Test\r\nContent-Type: text/plain\r\n\r\nHello'
+                write(f'* 42 FETCH (UID 42 BODY[] {{{len(raw)}}}\r\n')
+                write(raw)
+                write(f')\r\n{tag} OK done\r\n')
+            elif upper.startswith('UID FETCH'):
+                for uid in map(int, cmd.split()[2].split(',')):
+                    headers = f'From: sender@example.com\r\nSubject: Message {uid}\r\nMessage-ID: <{uid}@example.com>\r\n\r\n'.encode()
+                    body = f'body {uid}'.encode()
+                    write(f'* {uid} FETCH (UID {uid} FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{len(headers)}}}\r\n')
+                    write(headers)
+                    write(f' BODY[TEXT]<0> {{{len(body)}}}\r\n')
+                    write(body)
+                    write(')\r\n')
+                write(f'{tag} OK done\r\n')
+            elif upper == 'LOGOUT':
+                write(f'* BYE\r\n{tag} OK bye\r\n')
+                return
+            else:
+                write(f'{tag} BAD unknown command\r\n')
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+
+if __name__ == '__main__':
+    Server(('127.0.0.1', 11441), Handler).serve_forever()

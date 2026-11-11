@@ -1,0 +1,384 @@
+import Foundation
+
+/// Runs the user's own AI command-line tools (Claude Code, Codex, Gemini CLI) for drafting and summarising.
+/// The tool only sees the text Boop passes it. It never sends or moves mail.
+enum Assistant {
+    enum Engine: String, CaseIterable, Identifiable {
+        case claude, codex, gemini, ollama
+        case openAIAPI, anthropicAPI, geminiAPI
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .claude: return "Claude Code"
+            case .codex: return "Codex"
+            case .gemini: return "Gemini CLI"
+            case .ollama: return "Ollama · Local"
+            case .openAIAPI: return "OpenAI API"
+            case .anthropicAPI: return "Anthropic API"
+            case .geminiAPI: return "Gemini API"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .claude: return "text.bubble.fill"
+            case .codex: return "chevron.left.forwardslash.chevron.right"
+            case .gemini: return "diamond.fill"
+            case .ollama: return "cpu"
+            case .openAIAPI: return "sparkle"
+            case .anthropicAPI: return "text.bubble"
+            case .geminiAPI: return "diamond"
+            }
+        }
+        var isAPI: Bool { [.openAIAPI, .anthropicAPI, .geminiAPI].contains(self) }
+        var apiKeyID: String? {
+            switch self {
+            case .openAIAPI: return "ai.apiKey.openai"
+            case .anthropicAPI: return "ai.apiKey.anthropic"
+            case .geminiAPI: return "ai.apiKey.gemini"
+            default: return nil
+            }
+        }
+        var endpointHost: String? {
+            switch self {
+            case .openAIAPI: return "api.openai.com"
+            case .anthropicAPI: return "api.anthropic.com"
+            case .geminiAPI: return "generativelanguage.googleapis.com"
+            default: return nil
+            }
+        }
+        var endpointURL: URL? {
+            switch self {
+            case .openAIAPI: return URL(string: "https://api.openai.com/v1/responses")
+            case .anthropicAPI: return URL(string: "https://api.anthropic.com/v1/messages")
+            case .geminiAPI:
+                let allowedModelCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+                let model = (self.model ?? "gemini-3.8-flash").addingPercentEncoding(withAllowedCharacters: allowedModelCharacters) ?? "gemini-3.8-flash"
+                return URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")
+            default: return nil
+            }
+        }
+        /// Model names the user picked for this engine ("" or missing = the CLI's default).
+        /// Claude defaults to Haiku, the fastest model. Other engines use their own default.
+        var model: String? {
+            let m = (UserDefaults.standard.dictionary(forKey: "aiModels") as? [String: String])?[rawValue]?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            if !m.isEmpty { return m }
+            switch self {
+            case .claude: return "claude-haiku-5-5"
+            case .openAIAPI: return "gpt-6-astra"
+            case .anthropicAPI: return "claude-sonnet-5-5"
+            case .geminiAPI: return "gemini-3.8-flash"
+            default: return nil
+            }
+        }
+        func arguments(_ prompt: String, outputFile: String? = nil) -> [String] {
+            let m = model.map { [$0] } ?? []
+            switch self {
+            // Boop runs its own tool loop, so the CLI needs no tools, MCP servers, plugins or saved sessions.
+            // That cuts a few seconds of start-up per call. --bare is not used because it drops login.
+            case .claude:
+                return (m.isEmpty ? [] : ["--model"] + m)
+                    + ["--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--effort", "low", "-p", prompt]
+            case .codex:
+                let effort = UserDefaults.standard.string(forKey: "codexEffort") ?? ""
+                let validEfforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+                let config = validEfforts.contains(effort) ? ["-c", "model_reasoning_effort=\(effort)"] : []
+                let output = outputFile.map { ["--output-last-message", $0] } ?? []
+                return ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", NSTemporaryDirectory()] + config + (m.isEmpty ? [] : ["-m"] + m) + output + [prompt]
+            case .gemini: return (m.isEmpty ? [] : ["-m"] + m) + ["-p", prompt]
+            case .ollama:
+                guard let selected = model, !selected.isEmpty else { return ["list"] }
+                return ["run", "--nowordwrap", selected, prompt]
+            case .openAIAPI, .anthropicAPI, .geminiAPI: return []
+            }
+        }
+    }
+
+    enum AIError: LocalizedError {
+        case noEngine
+        case failed(String)
+        var errorDescription: String? {
+            switch self {
+            case .noEngine: return "No AI provider is configured. Install a local AI tool or add an API key in Settings → AI Assistant."
+            case .failed(let m): return m
+            }
+        }
+    }
+
+    private final class DataBox { var data = Data() }
+
+    /// `codex exec` writes progress and the assembled prompt to stdout in some
+    /// releases. Its last-message file is the only channel that is safe to show
+    /// in a conversation.
+    static func isRunTranscript(_ text: String) -> Bool {
+        let prefix = text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_200).lowercased()
+        return prefix.hasPrefix("openai codex")
+            || (prefix.contains("workdir:") && prefix.contains("sandbox:") && prefix.contains("approval:"))
+            || (prefix.contains("reasoning effort:") && prefix.contains("session id:"))
+    }
+
+    static let searchDirs: [String] = ["~/.local/bin", "~/bin", "~/.local/share/mise/shims", "~/.asdf/shims",
+                                        "~/.volta/bin", "~/.bun/bin", "~/.npm-global/bin", "~/.cargo/bin",
+                                        "~/.claude/local", "~/.codex/bin", "/opt/homebrew/bin", "/usr/local/bin",
+                                        "/opt/local/bin", "/usr/bin", "/bin"]
+        .map { NSString(string: $0).expandingTildeInPath }
+
+    static func path(for e: Engine) -> String? {
+        let environmentPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        var seen = Set<String>()
+        let dirs = (searchDirs + environmentPaths).filter { seen.insert($0).inserted }
+        return dirs.map { "\($0)/\(e.rawValue)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static var installed: [Engine] { Engine.allCases.filter { !$0.isAPI && path(for: $0) != nil } }
+    static var selectable: [Engine] { installed + Engine.allCases.filter(\.isAPI) }
+    static var configured: [Engine] { installed + Engine.allCases.filter { $0.apiKeyID.map { Keychain.get($0) != nil } ?? false } }
+    static var preferred: Engine? { configured.first }
+    static func canRun(_ engine: Engine?) -> Bool {
+        guard let engine else { return !configured.isEmpty }
+        if engine.isAPI { return engine.apiKeyID.map { Keychain.get($0) != nil } ?? false }
+        return path(for: engine) != nil
+    }
+
+    /// Prefer the CLI's model discovery when supported. Older releases only
+    /// document example models, so expose those as examples, not entitlements.
+    static func discoverGeminiModels() async -> (models: [String], note: String) {
+        guard let executable = path(for: .gemini) else { return ([], "Gemini CLI is not installed.") }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                func run(_ arguments: [String]) -> String? {
+                    let process = Process(); process.executableURL = URL(fileURLWithPath: executable)
+                    process.arguments = arguments
+                    var env = ProcessInfo.processInfo.environment
+                    env["PATH"] = (searchDirs + [env["PATH"] ?? ""]).joined(separator: ":")
+                    process.environment = env
+                    let output = Pipe(); process.standardOutput = output
+                    process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
+                    do { try process.run() } catch { return nil }
+                    let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timeout)
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit(); timeout.cancel()
+                    guard process.terminationStatus == 0 else { return nil }
+                    return String(data: data, encoding: .utf8)
+                }
+                func names(_ text: String) -> [String] {
+                    guard let regex = try? NSRegularExpression(pattern: #"\bgemini-[0-9]+(?:\.[0-9]+)?-[a-z0-9]+(?:-[a-z0-9]+)*\b"#, options: [.caseInsensitive]) else { return [] }
+                    let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
+                    return Array(Set(matches)).sorted()
+                }
+                let help = run(["--help"]) ?? ""
+                let arguments: [String]? = help.contains("--list-models") ? ["--list-models"] : (help.contains("gemini models") ? ["models"] : nil)
+                if let arguments, let output = run(arguments) {
+                    let found = names(output)
+                    if !found.isEmpty { continuation.resume(returning: (found, "Discovered by Gemini CLI; access depends on your sign-in.")); return }
+                }
+                let docs = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
+                    .appendingPathComponent("docs/cli/model.md")
+                var examples = Set((try? String(contentsOf: docs, encoding: .utf8)).map(names) ?? [])
+                // Older bundled CLI builds contain their own model constants in
+                // generated chunks. Inspect only the model config section; these
+                // names are not a claim that this account has access to them.
+                let bundle = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
+                if let files = try? FileManager.default.contentsOfDirectory(at: bundle, includingPropertiesForKeys: nil) {
+                    for file in files where file.lastPathComponent.hasPrefix("chunk-") && file.pathExtension == "js" {
+                        guard let text = try? String(contentsOf: file, encoding: .utf8),
+                              let start = text.range(of: "// packages/core/dist/src/config/models.js") else { continue }
+                        let section = String(text[start.lowerBound...].prefix(6000))
+                        for line in section.components(separatedBy: .newlines)
+                            where line.hasPrefix("var ") && line.contains("GEMINI") && !line.contains("EMBEDDING") {
+                            examples.formUnion(names(line))
+                        }
+                        break
+                    }
+                }
+                continuation.resume(returning: (examples.sorted(), "Your Gemini CLI does not expose account model discovery. These IDs come from its bundled catalog; availability depends on your sign-in. You can also enter an ID below."))
+            }
+        }
+    }
+
+    /// Ollama exposes the installed local model list without downloading models.
+    static func discoverOllamaModels() async -> [String] {
+        guard let executable = path(for: .ollama) else { return [] }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = ["list"]
+                var environment = ProcessInfo.processInfo.environment
+                environment["PATH"] = (searchDirs + [environment["PATH"] ?? ""]).joined(separator: ":")
+                process.environment = environment
+                let output = Pipe()
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice
+                do {
+                    try process.run()
+                    let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: timeout)
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    timeout.cancel()
+                    guard process.terminationStatus == 0 else { continuation.resume(returning: []); return }
+                    let models = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).dropFirst()
+                        .compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }
+                    continuation.resume(returning: models)
+                } catch { continuation.resume(returning: []) }
+            }
+        }
+    }
+
+    /// Runs one prompt through the chosen engine (or the first installed one) and returns its text output.
+    static func run(_ prompt: String, engine: Engine?) async throws -> String {
+        let e: Engine
+        if let engine {
+            if engine.isAPI {
+                guard let keyID = engine.apiKeyID, let key = Keychain.get(keyID), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw AIError.failed("Add an API key for \(engine.title) in Settings → AI Assistant. The key is stored in macOS Keychain.")
+                }
+                return try await runAPI(prompt, engine: engine, key: key)
+            }
+            guard path(for: engine) != nil else { throw AIError.failed("\(engine.title) is selected but is not installed or could not be found in PATH.") }
+            e = engine
+        } else if let first = preferred {
+            e = first
+        } else {
+            throw AIError.noEngine
+        }
+        guard let exe = path(for: e) else { throw AIError.noEngine }
+        if e == .ollama, (e.model ?? "").isEmpty {
+            throw AIError.failed("Choose an installed Ollama model in the assistant model picker first.")
+        }
+        let env = ProcessInfo.processInfo.environment
+        let pathVar = (searchDirs + [env["PATH"] ?? ""]).joined(separator: ":")
+        return try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: exe)
+                let finalMessageURL = e == .codex
+                    ? FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-codex-\(UUID().uuidString).txt")
+                    : nil
+                defer {
+                    if let finalMessageURL { try? FileManager.default.removeItem(at: finalMessageURL) }
+                }
+                // Codex appends stdin as a second prompt whenever a prompt argument is also present.
+                // Give it the prompt through its documented `-` input mode so the empty GUI stdin
+                // cannot leak a diagnostic block into the assistant's answer.
+                p.arguments = e.arguments(e == .codex ? "-" : prompt, outputFile: finalMessageURL?.path)
+                var environment = env
+                environment["PATH"] = pathVar
+                p.environment = environment
+                let out = Pipe(), err = Pipe()
+                p.standardOutput = out
+                p.standardError = err
+                let input = e == .codex ? Pipe() : nil
+                p.standardInput = input?.fileHandleForReading ?? FileHandle.nullDevice
+                do { try p.run() } catch { cont.resume(throwing: error); return }
+                if let input {
+                    do { try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8)) }
+                    catch { p.terminate(); cont.resume(throwing: error); return }
+                    try? input.fileHandleForWriting.close()
+                }
+                let limit = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 180, execute: limit)
+                // Drain stderr concurrently: Codex writes progress there and can otherwise fill the pipe and stall.
+                let stderr = DataBox()
+                let drained = DispatchGroup()
+                drained.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    stderr.data = err.fileHandleForReading.readDataToEndOfFile()
+                    drained.leave()
+                }
+                let data = out.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                drained.wait()
+                let errData = stderr.data
+                limit.cancel()
+                let stdout = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalMessage = finalMessageURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                // Never fall back to Codex stdout: it may be a pretty-printed
+                // execution transcript containing the user's prompt.
+                let text = e == .codex ? (finalMessage ?? "") : stdout
+                if p.terminationStatus == 0, !text.isEmpty, !isRunTranscript(text) {
+                    cont.resume(returning: text)
+                } else {
+                    let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if SummaryBudget.isContextFailure(msg) || SummaryBudget.isContextFailure(text) {
+                        cont.resume(throwing: AIError.failed("The model's context window is too small for this request."))
+                    } else if isRunTranscript(text) {
+                        cont.resume(throwing: AIError.failed("Codex returned run diagnostics instead of a final response. AckMail ignored it; please try again."))
+                    } else {
+                        let fallback = e == .codex && msg.isEmpty ? "Codex did not write a final response. No mail action was performed; please try again." : "\(e.title) returned nothing."
+                        cont.resume(throwing: AIError.failed(msg.isEmpty ? fallback : String(msg.prefix(300))))
+                    }
+                }
+            }
+        }
+    }
+
+    private static func runAPI(_ prompt: String, engine: Engine, key: String) async throws -> String {
+        guard let url = engine.endpointURL, let host = engine.endpointHost else { throw AIError.failed("Invalid endpoint for \(engine.title).") }
+        let model = engine.model ?? ""
+        guard !model.isEmpty else { throw AIError.failed("Enter a model ID for \(engine.title) in Settings → AI Assistant.") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 150
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var payload: [String: Any]
+        switch engine {
+        case .openAIAPI:
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            payload = ["model": model, "input": prompt]
+        case .anthropicAPI:
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+            payload = ["model": model, "max_tokens": 4096, "messages": [["role": "user", "content": prompt]]]
+        case .geminiAPI:
+            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            payload = ["contents": [["role": "user", "parts": [["text": prompt]]]]]
+        default: throw AIError.failed("\(engine.title) is not an API provider.")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let auditID = ConnectionAudit.begin(host: host, port: 443, purpose: "AckAI · \(engine.title)")
+        let started = Date()
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let http = response as? HTTPURLResponse
+            let success = (200..<300).contains(http?.statusCode ?? 0)
+            ConnectionAudit.finish(auditID, succeeded: success, duration: Date().timeIntervalSince(started))
+            guard success else {
+                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let error = object?["error"] as? [String: Any]
+                let message = (error?["message"] as? String) ?? (error?["status"] as? String) ?? "HTTP \(http?.statusCode ?? 0)"
+                throw AIError.failed("\(engine.title) request failed: \(String(message.prefix(260)))")
+            }
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                throw AIError.failed("\(engine.title) returned an unreadable response.")
+            }
+            let output: String
+            switch engine {
+            case .openAIAPI:
+                let items = object["output"] as? [[String: Any]] ?? []
+                output = items.flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                    .filter { ($0["type"] as? String) == "output_text" }
+                    .compactMap { $0["text"] as? String }.joined(separator: "\n")
+            case .anthropicAPI:
+                output = (object["content"] as? [[String: Any]] ?? [])
+                    .filter { ($0["type"] as? String) == "text" }
+                    .compactMap { $0["text"] as? String }.joined(separator: "\n")
+            case .geminiAPI:
+                let candidates = object["candidates"] as? [[String: Any]] ?? []
+                output = candidates.first?["content"].flatMap { $0 as? [String: Any] }?["parts"].flatMap { $0 as? [[String: Any]] }?
+                    .compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
+            default: output = ""
+            }
+            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw AIError.failed("\(engine.title) returned no text. Check the selected model and key permissions.") }
+            return trimmed
+        } catch {
+            if !(error is AIError) { ConnectionAudit.finish(auditID, succeeded: false, duration: Date().timeIntervalSince(started)) }
+            throw error
+        }
+    }
+}

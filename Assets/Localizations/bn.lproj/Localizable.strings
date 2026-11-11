@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>অ্যাকাউন্ট</string>
+	<key>Add account</key>
+	<string>অ্যাকাউন্ট যোগ করুন</string>
+	<key>All Accounts</key>
+	<string>সব অ্যাকাউন্ট</string>
+	<key>All Mails</key>
+	<string>সব মেইল</string>
+	<key>All accounts</key>
+	<string>সব অ্যাকাউন্ট</string>
+	<key>App language</key>
+	<string>অ্যাপের ভাষা</string>
+	<key>Appearance</key>
+	<string>চেহারা</string>
+	<key>Approval needed</key>
+	<string>অনুমোদন প্রয়োজন</string>
+	<key>Approve</key>
+	<string>অনুমোদন</string>
+	<key>Archive</key>
+	<string>আর্কাইভ</string>
+	<key>Attach files</key>
+	<string>ফাইল সংযুক্ত করুন</string>
+	<key>Attachments</key>
+	<string>সংযুক্তি</string>
+	<key>Calendar</key>
+	<string>ক্যালেন্ডার</string>
+	<key>Cancel</key>
+	<string>বাতিল</string>
+	<key>Choose an email from the list to read it here.</key>
+	<string>এখানে পড়তে তালিকা থেকে একটি ইমেইল বাছুন।</string>
+	<key>Close</key>
+	<string>বন্ধ</string>
+	<key>Compose</key>
+	<string>নতুন বার্তা</string>
+	<key>Copy</key>
+	<string>কপি</string>
+	<key>Decline</key>
+	<string>প্রত্যাখ্যান</string>
+	<key>Delete</key>
+	<string>মুছুন</string>
+	<key>Drafts</key>
+	<string>খসড়া</string>
+	<key>Edit</key>
+	<string>সম্পাদনা</string>
+	<key>Email signature</key>
+	<string>ইমেইল স্বাক্ষর</string>
+	<key>English</key>
+	<string>ইংরেজি</string>
+	<key>Follow System</key>
+	<string>সিস্টেম অনুসরণ করুন</string>
+	<key>Forward</key>
+	<string>ফরওয়ার্ড</string>
+	<key>From</key>
+	<string>প্রেরক</string>
+	<key>General</key>
+	<string>সাধারণ</string>
+	<key>History</key>
+	<string>ইতিহাস</string>
+	<key>Home</key>
+	<string>হোম</string>
+	<key>How can I help with your mail?</key>
+	<string>আপনার মেইলে কীভাবে সাহায্য করতে পারি?</string>
+	<key>Important</key>
+	<string>গুরুত্বপূর্ণ</string>
+	<key>Inbox</key>
+	<string>ইনবক্স</string>
+	<key>Insert emoji</key>
+	<string>ইমোজি যোগ করুন</string>
+	<key>Junk</key>
+	<string>স্প্যাম</string>
+	<key>Language</key>
+	<string>ভাষা</string>
+	<key>MAIL</key>
+	<string>মেইল</string>
+	<key>MENU</key>
+	<string>মেনু</string>
+	<key>Mail</key>
+	<string>মেইল</string>
+	<key>Move to Junk</key>
+	<string>স্প্যামে সরান</string>
+	<key>Move to Trash</key>
+	<string>ট্র্যাশে সরান</string>
+	<key>New Message</key>
+	<string>নতুন বার্তা</string>
+	<key>New chat</key>
+	<string>নতুন চ্যাট</string>
+	<key>No accounts</key>
+	<string>কোনো অ্যাকাউন্ট নেই</string>
+	<key>Other</key>
+	<string>অন্যান্য</string>
+	<key>Other folders</key>
+	<string>অন্যান্য ফোল্ডার</string>
+	<key>Recipients</key>
+	<string>প্রাপক</string>
+	<key>Refresh</key>
+	<string>রিফ্রেশ</string>
+	<key>Reply</key>
+	<string>উত্তর দিন</string>
+	<key>Reply All</key>
+	<string>সবাইকে উত্তর দিন</string>
+	<key>Save</key>
+	<string>সংরক্ষণ</string>
+	<key>Schedule</key>
+	<string>সময় নির্ধারণ</string>
+	<key>Scheduled</key>
+	<string>নির্ধারিত</string>
+	<key>Search</key>
+	<string>খুঁজুন</string>
+	<key>Search emoji</key>
+	<string>ইমোজি খুঁজুন</string>
+	<key>Search mail</key>
+	<string>মেইল খুঁজুন</string>
+	<key>Select a message</key>
+	<string>একটি বার্তা বাছুন</string>
+	<key>Send</key>
+	<string>পাঠান</string>
+	<key>Sender photos</key>
+	<string>প্রেরকের ছবি</string>
+	<key>Sent</key>
+	<string>পাঠানো</string>
+	<key>Settings</key>
+	<string>সেটিংস</string>
+	<key>Snoozed</key>
+	<string>স্নুজ করা</string>
+	<key>Some detailed status and error messages may still be in English.</key>
+	<string>কিছু বিস্তারিত অবস্থা ও ত্রুটির বার্তা ইংরেজিতে থাকতে পারে।</string>
+	<key>Startup</key>
+	<string>চালু</string>
+	<key>Subject</key>
+	<string>বিষয়</string>
+	<key>Subscriptions</key>
+	<string>সাবস্ক্রিপশন</string>
+	<key>Theme</key>
+	<string>থিম</string>
+	<key>To</key>
+	<string>প্রাপক</string>
+	<key>Translate on this Mac</key>
+	<string>এই Mac-এ অনুবাদ করুন</string>
+	<key>Trash</key>
+	<string>ট্র্যাশ</string>
+	<key>Undo</key>
+	<string>পূর্বাবস্থায় ফেরান</string>
+	<key>Unread</key>
+	<string>অপঠিত</string>
+	<key>Waiting for Reply</key>
+	<string>উত্তরের অপেক্ষায়</string>
+	<key>Write a reply…</key>
+	<string>উত্তর লিখুন…</string>
+	<key>Write your message…</key>
+	<string>আপনার বার্তা লিখুন…</string>
+</dict>
+</plist>

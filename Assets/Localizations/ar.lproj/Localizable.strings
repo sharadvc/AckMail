@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Accounts</key>
+	<string>الحسابات</string>
+	<key>Add account</key>
+	<string>إضافة حساب</string>
+	<key>All Accounts</key>
+	<string>كل الحسابات</string>
+	<key>All Mails</key>
+	<string>كل الرسائل</string>
+	<key>All accounts</key>
+	<string>كل الحسابات</string>
+	<key>App language</key>
+	<string>لغة التطبيق</string>
+	<key>Appearance</key>
+	<string>المظهر</string>
+	<key>Approval needed</key>
+	<string>الموافقة مطلوبة</string>
+	<key>Approve</key>
+	<string>موافقة</string>
+	<key>Archive</key>
+	<string>الأرشيف</string>
+	<key>Attach files</key>
+	<string>إرفاق ملفات</string>
+	<key>Attachments</key>
+	<string>المرفقات</string>
+	<key>Calendar</key>
+	<string>التقويم</string>
+	<key>Cancel</key>
+	<string>إلغاء</string>
+	<key>Choose an email from the list to read it here.</key>
+	<string>اختر رسالة من القائمة لقراءتها هنا.</string>
+	<key>Close</key>
+	<string>إغلاق</string>
+	<key>Compose</key>
+	<string>رسالة جديدة</string>
+	<key>Copy</key>
+	<string>نسخ</string>
+	<key>Decline</key>
+	<string>رفض</string>
+	<key>Delete</key>
+	<string>حذف</string>
+	<key>Drafts</key>
+	<string>المسودات</string>
+	<key>Edit</key>
+	<string>تحرير</string>
+	<key>Email signature</key>
+	<string>توقيع البريد</string>
+	<key>English</key>
+	<string>الإنجليزية</string>
+	<key>Follow System</key>
+	<string>حسب النظام</string>
+	<key>Forward</key>
+	<string>إعادة توجيه</string>
+	<key>From</key>
+	<string>من</string>
+	<key>General</key>
+	<string>عام</string>
+	<key>History</key>
+	<string>السجل</string>
+	<key>Home</key>
+	<string>الرئيسية</string>
+	<key>How can I help with your mail?</key>
+	<string>كيف أساعدك في بريدك؟</string>
+	<key>Important</key>
+	<string>مهم</string>
+	<key>Inbox</key>
+	<string>الوارد</string>
+	<key>Insert emoji</key>
+	<string>إدراج رمز تعبيري</string>
+	<key>Junk</key>
+	<string>البريد العشوائي</string>
+	<key>Language</key>
+	<string>اللغة</string>
+	<key>MAIL</key>
+	<string>البريد</string>
+	<key>MENU</key>
+	<string>القائمة</string>
+	<key>Mail</key>
+	<string>البريد</string>
+	<key>Move to Junk</key>
+	<string>نقل إلى البريد العشوائي</string>
+	<key>Move to Trash</key>
+	<string>نقل إلى المهملات</string>
+	<key>New Message</key>
+	<string>رسالة جديدة</string>
+	<key>New chat</key>
+	<string>محادثة جديدة</string>
+	<key>No accounts</key>
+	<string>لا توجد حسابات</string>
+	<key>Other</key>
+	<string>أخرى</string>
+	<key>Other folders</key>
+	<string>مجلدات أخرى</string>
+	<key>Recipients</key>
+	<string>المستلمون</string>
+	<key>Refresh</key>
+	<string>تحديث</string>
+	<key>Reply</key>
+	<string>رد</string>
+	<key>Reply All</key>
+	<string>الرد على الكل</string>
+	<key>Save</key>
+	<string>حفظ</string>
+	<key>Schedule</key>
+	<string>جدولة</string>
+	<key>Scheduled</key>
+	<string>المجدولة</string>
+	<key>Search</key>
+	<string>بحث</string>
+	<key>Search emoji</key>
+	<string>البحث عن رمز تعبيري</string>
+	<key>Search mail</key>
+	<string>البحث في البريد</string>
+	<key>Select a message</key>
+	<string>اختر رسالة</string>
+	<key>Send</key>
+	<string>إرسال</string>
+	<key>Sender photos</key>
+	<string>صور المرسلين</string>
+	<key>Sent</key>
+	<string>المرسلة</string>
+	<key>Settings</key>
+	<string>الإعدادات</string>
+	<key>Snoozed</key>
+	<string>المؤجلة</string>
+	<key>Some detailed status and error messages may still be in English.</key>
+	<string>قد تظل بعض رسائل الحالة والأخطاء باللغة الإنجليزية.</string>
+	<key>Startup</key>
+	<string>بدء التشغيل</string>
+	<key>Subject</key>
+	<string>الموضوع</string>
+	<key>Subscriptions</key>
+	<string>الاشتراكات</string>
+	<key>Theme</key>
+	<string>السمة</string>
+	<key>To</key>
+	<string>إلى</string>
+	<key>Translate on this Mac</key>
+	<string>الترجمة على هذا الـ Mac</string>
+	<key>Trash</key>
+	<string>المهملات</string>
+	<key>Undo</key>
+	<string>تراجع</string>
+	<key>Unread</key>
+	<string>غير مقروء</string>
+	<key>Waiting for Reply</key>
+	<string>بانتظار الرد</string>
+	<key>Write a reply…</key>
+	<string>اكتب ردًا…</string>
+	<key>Write your message…</key>
+	<string>اكتب رسالتك…</string>
+</dict>
+</plist>
