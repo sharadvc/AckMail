@@ -1,13 +1,16 @@
 import SwiftUI
+import AppKit
 
 /// Full settings: general, mail accounts, the notch, the AI assistant setup, and about.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var section: Pane = .general
     @State private var contactsAccessStatus: String?
+    @State private var backupStatus: String?
     @AppStorage("appearanceTheme") private var appearanceTheme = "system"
     @AppStorage("ackmail.appLanguage") private var appLanguage = "system"
     @AppStorage("useContactPhotos") private var useContactPhotos = true
+    @AppStorage("useGravatarPhotos") private var useGravatarPhotos = false
     @AppStorage("notificationAccount") private var notificationAccount = ""
     @AppStorage("notificationSender") private var notificationSender = ""
     @AppStorage("notificationImportantOnly") private var notificationImportantOnly = false
@@ -101,6 +104,38 @@ struct SettingsView: View {
         }
     }
 
+    private func createBackup() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "AckMail Backup.json"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try BackupRestore.export()
+            try BackupRestore.writeExport(data, to: url)
+            backupStatus = "Backup saved. Store it somewhere private."
+        } catch { backupStatus = "Could not create backup: \(error.localizedDescription)" }
+    }
+
+    private func restoreBackup() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= 100_000_000 else { throw MailError("Backup is too large.") }
+            let data = try Data(contentsOf: url)
+            let alert = NSAlert()
+            alert.messageText = "Restore this backup?"
+            alert.informativeText = "This replaces accounts, settings, assistant history, snoozes, reminders and scheduled messages when AckMail next starts. Restored scheduled messages are paused for review. Passwords and tokens are not included; accounts may need to sign in again."
+            alert.addButton(withTitle: "Restore on next launch")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            try BackupRestore.stage(data)
+            backupStatus = "Backup validated. Quit and reopen AckMail to finish restoring."
+        } catch { backupStatus = "Could not restore backup: \(error.localizedDescription)" }
+    }
+
     private func normalizeLanguage() {
         guard appLanguage != "system", !AppLanguage.supported.contains(appLanguage) else { return }
         appLanguage = "en"
@@ -130,6 +165,15 @@ struct SettingsView: View {
 
     private var generalPane: some View {
         Form {
+            Section("Backup and restore") {
+                Text("Back up accounts, settings, assistant history, snoozes, reminders, and scheduled messages. Passwords, tokens, and cached email bodies are not included. Backup files contain private information.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Create backup…") { createBackup() }
+                    Button("Restore backup…") { restoreBackup() }
+                }
+                if let backupStatus { Text(backupStatus).font(.caption).foregroundStyle(.secondary) }
+            }
             Section("Language") {
                 Picker("App language", selection: $appLanguage) {
                     Text("Follow System").tag("system")
@@ -223,7 +267,8 @@ struct SettingsView: View {
                         }
                     }
                 ))
-                Text("Photos are matched first against your local Contacts database, then fetched from Gravatar using a hashed email address. Only public Gravatar images are shown.")
+                Toggle("Allow Gravatar sender photos", isOn: $useGravatarPhotos)
+                Text("When enabled, AckMail sends an MD5 hash of sender email addresses to Gravatar. The hash can be matched against known addresses, and Gravatar receives your IP address and request time. This is separate from local Contacts access and is off by default.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let contactsAccessStatus { Text(contactsAccessStatus).font(.caption).foregroundStyle(.secondary) }
             }
@@ -556,7 +601,9 @@ struct AssistantSettings: View {
             }
             Section("Privacy") {
                 Toggle("Let the assistant read full message bodies", isOn: $model.assistantReadsBodies)
-                Text("When this is off, the assistant only sees sender, subject, date and preview.")
+                Text(model.assistantReadsBodies
+                     ? "Full message text and any PDF text you ask it to read can be sent to the selected AI engine. API providers and cloud-backed local tools may retain prompts under their own policies. Turn this off to limit AckAI to sender, subject, date and preview."
+                     : "Off by default. AckAI sees sender, subject, date and preview. Turn this on only when you want full message text shared with the selected AI engine; provider retention follows that provider’s policy.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

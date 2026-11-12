@@ -73,6 +73,11 @@ struct HTMLView: NSViewRepresentable {
                     default: break
                     }
                 }
+            } else if let url = a.request.url,
+                      ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                // Email-authored meta refreshes and other non-gesture navigations
+                // must not turn the reader's WebView into an unconfirmed browser.
+                decisionHandler(.cancel)
             } else { decisionHandler(.allow) }
         }
     }
@@ -94,7 +99,7 @@ struct HTMLView: NSViewRepresentable {
         let img = allowImages ? "https: http: data:" : "data:"
         let safeHTML = MailLinkPrivacy.removingTrackingPixels(from: html)
         let doc = """
-        <html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src \(img);">
+        <html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src \(img); form-action 'none'; base-uri 'none';">
         <style>body{font:14px -apple-system,Helvetica,sans-serif;color:#111;background:#fff;margin:14px;word-wrap:break-word}img{max-width:100%;height:auto}</style></head><body>\(safeHTML)</body></html>
         """
         v.loadHTMLString(doc, baseURL: nil)

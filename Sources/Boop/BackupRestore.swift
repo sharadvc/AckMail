@@ -1,0 +1,142 @@
+import Foundation
+import Darwin
+
+/// Portable, unencrypted backup. Keychain secrets and cached message bodies are excluded.
+@MainActor enum BackupRestore {
+    private struct Archive: Codable {
+        var version: Int
+        var files: [String: Data]
+        var preferences: Data
+    }
+    private static let names = ["accounts.json", "scheduled.json", "snoozed.json", "follow-up-reminders.json", "assistant-history.json"]
+    private static var testDefaults: UserDefaults?
+    private static var testDomain: String?
+    private static var defaults: UserDefaults { testDefaults ?? .standard }
+    private static var domain: String { testDomain ?? Bundle.main.bundleIdentifier ?? "com.sharad.boop" }
+    private static let keys: Set<String> = ["appearanceTheme", "useContactPhotos", "useGravatarPhotos", "notificationAccount", "notificationSender", "notificationImportantOnly", "notchQuickReply", "autoArchiveVerificationCodes", "allowRemoteEmailImages", "notchEnabled", "refreshSeconds", "followUpDays", "assistantInstructions", "assistantReadsBodies", "aiModels", "codexEffort", "aiEngine", "unsubscribedSubscriptionIDs", "senderOpenCounts", "boop.onboarding.completed"]
+    private static func allowed(_ key: String) -> Bool {
+        (key.hasPrefix("ackmail.") && key != "ackmail.connectionAudit.v1") || keys.contains(key)
+    }
+    private static var directory: URL {
+        AppModel.testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop", isDirectory: true)
+    }
+    private static var pending: URL { directory.appendingPathComponent("pending-restore.json") }
+
+    static func export() throws -> Data {
+        var files: [String: Data] = [:]
+        for name in names {
+            let url = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { files[name] = try Data(contentsOf: url) }
+        }
+        let values = (defaults.persistentDomain(forName: domain) ?? [:]).filter { allowed($0.key) }
+        let preferences = try PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
+        return try JSONEncoder().encode(Archive(version: 1, files: files, preferences: preferences))
+    }
+
+    private static func validate(_ data: Data) throws -> Archive {
+        guard data.count <= 100_000_000 else { throw MailError("Backup is too large.") }
+        let archive = try JSONDecoder().decode(Archive.self, from: data)
+        guard archive.version == 1, Set(archive.files.keys).isSubset(of: Set(names)),
+              let prefs = try PropertyListSerialization.propertyList(from: archive.preferences, format: nil) as? [String: Any],
+              prefs.keys.allSatisfy(allowed) else { throw MailError("This backup is invalid or uses an unsupported version.") }
+        let decoder = JSONDecoder()
+        if let value = archive.files["accounts.json"] {
+            let accounts = try decoder.decode([Account].self, from: value)
+            guard Set(accounts.map(\.id)).count == accounts.count else { throw MailError("Backup contains duplicate accounts.") }
+        }
+        if let value = archive.files["scheduled.json"] { _ = try decoder.decode([ScheduledMail].self, from: value) }
+        if let value = archive.files["snoozed.json"] { _ = try decoder.decode([String: SnoozedMail].self, from: value) }
+        if let value = archive.files["follow-up-reminders.json"] { _ = try decoder.decode([FollowUpReminder].self, from: value) }
+        if let value = archive.files["assistant-history.json"] { _ = try JSONSerialization.jsonObject(with: value) }
+        return archive
+    }
+
+    static func stage(_ data: Data) throws {
+        _ = try validate(data)
+        try PrivateFileStore.writeAtomically(data, to: pending)
+    }
+
+    static func writeExport(_ data: Data, to url: URL) throws {
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".ackmail-backup-\(UUID().uuidString)")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.synchronize()
+        try handle.close()
+        guard rename(temp.path, url.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+
+    /// Called before the model and scheduler start. Restored scheduled mail needs review.
+    static func applyPending() throws {
+        guard FileManager.default.fileExists(atPath: pending.path) else { return }
+        let archive = try validate(Data(contentsOf: pending))
+        guard let values = try PropertyListSerialization.propertyList(from: archive.preferences, format: nil) as? [String: Any] else {
+            throw MailError("Backup preferences are invalid.")
+        }
+        var files = archive.files
+        if let data = files["scheduled.json"] {
+            var items = try JSONDecoder().decode([ScheduledMail].self, from: data)
+            for index in items.indices {
+                items[index].lastTried = Date()
+                items[index].lastError = "Restored from backup. Review and reschedule before sending."
+            }
+            files["scheduled.json"] = try JSONEncoder().encode(items)
+        }
+        // Keep rollback copies until every write succeeds.
+        var previous: [String: Data] = [:]
+        for name in names {
+            let url = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { previous[name] = try Data(contentsOf: url) }
+        }
+        do {
+            for name in names {
+                let url = directory.appendingPathComponent(name)
+                if let data = files[name] { try PrivateFileStore.writeAtomically(data, to: url) }
+                else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            }
+        } catch {
+            for name in names {
+                let url = directory.appendingPathComponent(name)
+                if let data = previous[name] { try? PrivateFileStore.writeAtomically(data, to: url) }
+                else { try? FileManager.default.removeItem(at: url) }
+            }
+            throw error
+        }
+        for key in (defaults.persistentDomain(forName: domain) ?? [:]).keys where allowed(key) { defaults.removeObject(forKey: key) }
+        for (key, value) in values { defaults.set(value, forKey: key) }
+        try FileManager.default.removeItem(at: pending)
+    }
+
+    static func selfTest() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-backup-test-\(UUID().uuidString)")
+        let suite = "ackmail.backup-test.\(UUID().uuidString)"
+        guard let isolatedDefaults = UserDefaults(suiteName: suite) else { throw MailError("Could not create test preferences.") }
+        AppModel.testingStoreDirectory = root
+        testDefaults = isolatedDefaults
+        testDomain = suite
+        defer {
+            isolatedDefaults.removePersistentDomain(forName: suite)
+            AppModel.testingStoreDirectory = nil
+            testDefaults = nil
+            testDomain = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        try PrivateFileStore.secureDirectory(root)
+        let account = Account(preset: .gmail, email: "test@example.com", username: "test")
+        let item = ScheduledMail(accountID: account.id, to: "recipient@example.com", cc: "", subject: "Test", body: "Hello", inReplyTo: nil, sendAt: Date().addingTimeInterval(3600))
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode([account]), to: root.appendingPathComponent("accounts.json"))
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode([item]), to: root.appendingPathComponent("scheduled.json"))
+        isolatedDefaults.set("fr", forKey: "ackmail.appLanguage")
+        let backup = try export()
+        try stage(backup)
+        do { try stage(Data("invalid".utf8)); throw MailError("Invalid backup was accepted.") } catch is DecodingError { }
+        isolatedDefaults.set("en", forKey: "ackmail.appLanguage")
+        try applyPending()
+        let restored = try JSONDecoder().decode([ScheduledMail].self, from: Data(contentsOf: root.appendingPathComponent("scheduled.json")))
+        guard isolatedDefaults.string(forKey: "ackmail.appLanguage") == "fr", restored.count == 1,
+              restored[0].lastTried != nil, restored[0].lastError != nil,
+              !FileManager.default.fileExists(atPath: pending.path) else { throw MailError("Backup round trip failed.") }
+    }
+}

@@ -10,7 +10,14 @@ private final class MenuBarPanel: NSPanel {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = AppModel()
+    let model: AppModel
+    private var restoreError: String?
+    override init() {
+        do { try BackupRestore.applyPending() }
+        catch { restoreError = error.localizedDescription }
+        model = AppModel()
+        super.init()
+    }
     var item: NSStatusItem!
     var window: NSWindow?
     var notch: NotchController?
@@ -25,6 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         prepareForLaunch()
         show()
+        if let restoreError {
+            let alert = NSAlert()
+            alert.messageText = "Backup could not be restored"
+            alert.informativeText = restoreError
+            alert.runModal()
+        }
     }
 
     func prepareForLaunch() {
@@ -273,6 +286,13 @@ enum Main {
     @MainActor private static var appDelegate: AppDelegate?
 
     static func main() {
+        if CommandLine.arguments.contains("--backuptest") {
+            MainActor.assumeIsolated {
+                do { try BackupRestore.selfTest(); print("Backup validation and restore OK") }
+                catch { print("Backup test failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--selftest") { SelfTest.run(); return }
         if CommandLine.arguments.contains("--richreplytest") {
             do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }

@@ -156,6 +156,20 @@ enum SelfTest {
                 fatalError("Sync snapshot reconciliation failed")
             }
             var fixtureAccount = Account(preset: .gmail, email: "fixture@example.com", username: "fixture@example.com")
+            var classification = MailMessage(accountID: fixtureAccount.id, uid: 1, mailbox: "INBOX", role: .inbox,
+                                             fromName: "Service", fromAddr: "noreply@example.com", subject: "Your verification code",
+                                             date: nil, isRead: false, messageID: "<test@example.com>", preview: "", listUnsubscribe: "<https://example.com/unsubscribe>")
+            guard classification.smartCategory == .updates else { throw MailError("Verification message classified as promotion") }
+            let originalKey = MailOrganization.key(for: classification)
+            classification.mailbox = "Archive"
+            classification.uid = 2
+            guard MailOrganization.key(for: classification) == originalKey else { throw MailError("Labels do not follow a message across folders") }
+            var organization = MailOrganization()
+            organization.labels = ["Work"]
+            organization.messageLabels[originalKey] = ["Work"]
+            organization.categories[originalKey] = .primary
+            let restoredOrganization = try JSONDecoder().decode(MailOrganization.self, from: JSONEncoder().encode(organization))
+            guard restoredOrganization.messageLabels[originalKey] == ["Work"], restoredOrganization.categories[originalKey] == .primary else { throw MailError("Mail organization did not persist") }
             fixtureAccount.addedAt = Date(timeIntervalSince1970: 1000)
             fixtureAccount.lastSyncedAt = Date(timeIntervalSince1970: 2000)
             let encodedAccount = try JSONEncoder().encode(fixtureAccount)
@@ -184,7 +198,9 @@ enum SelfTest {
                 print("Private history storage failed"); exit(1)
             }
             let cachedMessage = Data("Message-ID: <cached@example>\r\nSubject: Hi\r\n\r\nHello".utf8)
-            guard OfflineBodyStore.cacheKey(for: "abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.eml",
+            let cacheAccount = UUID()
+            guard OfflineBodyStore.cacheKey(for: "abc", accountID: cacheAccount).hasSuffix(".eml"),
+                  OfflineBodyStore.cacheKey(for: "abc", accountID: cacheAccount) != OfflineBodyStore.cacheKey(for: "abc", accountID: UUID()),
                   OfflineBodyStore.matches(cachedMessage, expectedMessageID: "<cached@example>"),
                   !OfflineBodyStore.matches(cachedMessage, expectedMessageID: "<other@example>") else {
                 print("Offline message identity check failed"); exit(1)
@@ -349,6 +365,16 @@ enum SelfTest {
             guard limited.total == 235, limited.messages.map(\.uid) == [235, 234, 233] else {
                 print("Bounded search count or order failed"); exit(1)
             }
+            let fallback = try IMAPSession.searchHeaders(a, "test", mailbox: "Custom", role: .other,
+                                                          criteria: "TEXT \"FALLBACK\"")
+            guard fallback.total == 2, Set(fallback.messages.map(\.uid)) == Set([42, 99]) else {
+                print("Search retry without CHARSET failed"); exit(1)
+            }
+            let empty = try IMAPSession.searchHeaders(a, "test", mailbox: "Custom", role: .other,
+                                                       criteria: "SINCE 11-Nov-2026")
+            guard empty.total == 0, empty.messages.isEmpty else {
+                print("A completed empty search was reported as a failure"); exit(1)
+            }
             var cursor: UInt32?
             var searchIDs: Set<UInt32> = []
             repeat {
@@ -393,6 +419,29 @@ enum SelfTest {
 
     static func run() {
         let args = CommandLine.arguments
+        if let index = args.firstIndex(of: "--accountsearchtest"), args.count > index + 2 {
+            let email = args[index + 1]
+            let input = args[index + 2]
+            let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Boop/accounts.json")
+            guard let data = try? Data(contentsOf: url),
+                  let accounts = try? JSONDecoder().decode([Account].self, from: data),
+                  let account = accounts.first(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame }),
+                  let password = Keychain.get(account.id.uuidString) else {
+                print("No saved account or Keychain credential matches that email.")
+                return
+            }
+            do {
+                let criteria = try SearchQuery.criteria(input)
+                let result = try IMAPSession.searchHeaders(account, password, mailbox: "INBOX", role: .inbox,
+                                                            criteria: criteria, limit: 10)
+                print("IMAP search OK · \(result.total) matching inbox message(s); loaded \(result.messages.count) headers.")
+            } catch {
+                print("IMAP search failed: \(error.localizedDescription)")
+                exit(1)
+            }
+            return
+        }
         if let index = args.firstIndex(of: "--movetest"), args.count > index + 1, let port = Int(args[index + 1]) {
             var account = Account(preset: .custom, email: "test@example.test", username: "test")
             account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none

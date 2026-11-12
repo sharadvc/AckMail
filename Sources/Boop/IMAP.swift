@@ -6,6 +6,7 @@ final class IMAPSession {
     private let conn: Conn
     private var tag = 0
     private var capabilities: Set<String>?
+    private var lastCommandCompletion: String?
 
     init(_ a: Account, _ password: String, deadline: TimeInterval = 45) throws {
         conn = try Conn(host: a.imapHost, port: a.imapPort, implicitTLS: a.imapSecurity == .ssl, insecure: a.insecureTLS, deadline: deadline)
@@ -34,7 +35,8 @@ final class IMAPSession {
     }
 
     static func q(_ s: String) -> String {
-        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let safe = String(s.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "\u{FFFD}" : String($0) }.joined())
+        return "\"" + safe.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     func close() {
@@ -44,23 +46,43 @@ final class IMAPSession {
 
     @discardableResult
     func command(_ cmd: String) throws -> [Resp] {
+        lastCommandCompletion = nil
         tag += 1
         let t = "A\(tag)"
         try conn.write("\(t) \(cmd)\r\n")
         var resps = [Resp]()
+        var responseBytes = 0
+        var responseLines = 0
         while true {
             var head = String(decoding: try conn.readLine(), as: UTF8.self)
+            responseBytes += head.utf8.count
+            responseLines += 1
+            guard responseBytes <= 128 * 1024 * 1024, responseLines <= 100_000 else {
+                throw MailError("The mail server response exceeded AckMail's safety limit.")
+            }
             if head.hasPrefix("+") { try conn.write("\r\n"); continue }   // SASL error continuation: ask server to finish with a tagged NO
             var lits = [Data]()
             while head.hasSuffix("}"), let open = head.lastIndex(of: "{"), let n = Int(head[head.index(after: open)..<head.index(before: head.endIndex)]) {
+                guard n >= 0, n <= 128 * 1024 * 1024 - responseBytes else {
+                    throw MailError("The mail server response exceeded AckMail's safety limit.")
+                }
                 head.removeSubrange(open...)
                 lits.append(try conn.readBytes(n))
+                responseBytes += n
                 head += "\u{1}\(lits.count - 1)\u{1}" + String(decoding: try conn.readLine(), as: UTF8.self)
+                responseBytes += head.utf8.count
+                responseLines += 1
+                guard responseBytes <= 128 * 1024 * 1024, responseLines <= 100_000 else {
+                    throw MailError("The mail server response exceeded AckMail's safety limit.")
+                }
             }
             recordCapabilities(head)
             if head.hasPrefix(t + " ") {
                 let rest = head.dropFirst(t.count + 1)
-                if rest.hasPrefix("OK") { return resps }
+                if rest.hasPrefix("OK") {
+                    lastCommandCompletion = String(rest)
+                    return resps
+                }
                 let msg = rest.drop(while: { $0 != " " }).trimmingCharacters(in: .whitespaces)
                 throw MailError(msg.isEmpty ? String(rest) : msg)
             }
@@ -78,6 +100,71 @@ final class IMAPSession {
             values = upper[start.upperBound..<end]
         } else { return }
         capabilities = Set(values.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+    }
+
+    /// iCloud's IMAP endpoint can complete a CHARSET-qualified search without
+    /// sending the traditional SEARCH response. Retry without CHARSET (the
+    /// UTF8=ACCEPT form) before treating that as a failed mailbox search.
+    private func searchUIDs(_ criteria: String, mailbox: String) throws -> [UInt32] {
+        var qualified: [Resp] = []
+        var qualifiedError: Error?
+        do {
+            qualified = try command("UID SEARCH CHARSET UTF-8 \(criteria)")
+            if let result = Self.searchUIDs(in: qualified) { return result }
+            if Self.isCompletedEmptySearch(qualified, completion: lastCommandCompletion) { return [] }
+        } catch {
+            qualifiedError = error
+        }
+
+        var utf8Accept: [Resp] = []
+        do {
+            utf8Accept = try command("UID SEARCH \(criteria)")
+            if let result = Self.searchUIDs(in: utf8Accept) { return result }
+            if Self.isCompletedEmptySearch(utf8Accept, completion: lastCommandCompletion) { return [] }
+        } catch {
+            if qualifiedError == nil { qualifiedError = error }
+        }
+
+        let details = (qualified + utf8Accept).map(\.head)
+            .filter { $0.hasPrefix("*") }
+            .suffix(4)
+            .joined(separator: " | ")
+        let serverError = qualifiedError.map { " \($0.localizedDescription)" } ?? ""
+        let suffix = details.isEmpty ? serverError : " Server response: \(details)\(serverError)"
+        throw MailError("Server did not return search results for \(mailbox).\(suffix)")
+    }
+
+    private static func searchUIDs(in responses: [Resp]) -> [UInt32]? {
+        if let response = responses.first(where: { $0.head.hasPrefix("* SEARCH") }) {
+            return response.head.split(whereSeparator: { $0.isWhitespace })
+                .dropFirst(2).compactMap { UInt32($0) }
+        }
+        // A few servers return ESEARCH even when the client did not request
+        // RETURN data. Accept its UID ALL sequence set as an equivalent result.
+        guard let response = responses.first(where: { $0.head.hasPrefix("* ESEARCH") }) else { return nil }
+        let fields = response.head.split(whereSeparator: { $0.isWhitespace })
+        guard let allIndex = fields.firstIndex(where: { $0.uppercased() == "ALL" }), allIndex + 1 < fields.count else {
+            return []
+        }
+        var result: [UInt32] = []
+        for range in fields[allIndex + 1].split(separator: ",") {
+            let bounds = range.split(separator: ":")
+            guard let first = bounds.first.flatMap({ UInt32($0) }) else { continue }
+            let last = bounds.count > 1 ? bounds.last.flatMap({ UInt32($0) }) ?? first : first
+            let low = min(first, last), high = max(first, last)
+            guard high - low <= 100_000 else { continue }
+            result.append(contentsOf: low...high)
+        }
+        return result
+    }
+
+    /// iCloud omits `* SEARCH` for some empty matches but still completes the
+    /// request with `OK SEARCH completed`. Treat that specific response as an
+    /// empty result; other missing responses still fall through to the retry.
+    private static func isCompletedEmptySearch(_ responses: [Resp], completion: String?) -> Bool {
+        guard !responses.contains(where: { $0.head.hasPrefix("* SEARCH") || $0.head.hasPrefix("* ESEARCH") }),
+              let completion else { return false }
+        return completion.localizedCaseInsensitiveContains("SEARCH completed")
     }
 
     // MARK: operations
@@ -285,13 +372,7 @@ final class IMAPSession {
         let s = try IMAPSession(a, pw, deadline: 180)
         defer { s.close() }
         _ = try s.command("EXAMINE \(q(mailbox))")
-        let responses = try s.command("UID SEARCH CHARSET UTF-8 \(criteria)")
-        guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else {
-            throw MailError("Server did not return search results for \(mailbox).")
-        }
-        let uids = responses.filter { $0.head.hasPrefix("* SEARCH") }
-            .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } }
-            .sorted(by: >)
+        let uids = try s.searchUIDs(criteria, mailbox: mailbox).sorted(by: >)
         guard !uids.isEmpty else { return ([], 0) }
         let selected = limit.map { Array(uids.prefix(max(0, $0))) } ?? uids
         let size = max(1, min(batchSize, 500))
@@ -319,11 +400,7 @@ final class IMAPSession {
         let term = q(query)
         var searchCriteria = criteria ?? (includeBodies ? "TEXT \(term)" : "OR OR FROM \(term) SUBJECT \(term) TO \(term)")
         if let beforeUID { searchCriteria += " UID 1:\(beforeUID - 1)" }
-        let responses = try s.command("UID SEARCH CHARSET UTF-8 \(searchCriteria)")
-        guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else { throw MailError("Server did not return search results.") }
-        let all = responses.filter { $0.head.hasPrefix("* SEARCH") }
-            .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } }
-            .sorted()
+        let all = try s.searchUIDs(searchCriteria, mailbox: mailbox).sorted()
         let ids = all.suffix(max(1, limit))
         guard !ids.isEmpty else { return SearchPage(messages: [], nextBefore: nil) }
         let set = ids.map(String.init).joined(separator: ",")
@@ -553,6 +630,9 @@ enum SMTP {
         var text = ""
         while true {
             let line = String(decoding: try c.readLine(), as: UTF8.self)
+            guard text.utf8.count + line.utf8.count <= 128 * 1024 else {
+                throw MailError("The mail server response exceeded AckMail's safety limit.")
+            }
             text += line + "\n"
             if line.count >= 4, line[line.index(line.startIndex, offsetBy: 3)] == " " || line.count == 3 {
                 return (Int(line.prefix(3)) ?? 0, text)
@@ -566,7 +646,18 @@ enum SMTP {
         return text
     }
 
+    private static func validateMailbox(_ address: String) throws {
+        guard address.utf8.count <= 254,
+              address.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+              MIME.emailAddresses(address) == [address] else {
+            throw MailError("A recipient or sender address is invalid.")
+        }
+    }
+
     static func send(_ a: Account, _ pw: String, from: String, to: [String], raw: Data) throws {
+        try validateMailbox(from)
+        guard !to.isEmpty else { throw MailError("Add at least one valid recipient.") }
+        for recipient in to { try validateMailbox(recipient) }
         let c = try Conn(host: a.smtpHost, port: a.smtpPort, implicitTLS: a.smtpSecurity == .ssl, insecure: a.insecureTLS)
         defer { c.close() }
         _ = try expect(c, [220])

@@ -259,26 +259,32 @@ enum MIME {
         return "=?UTF-8?B?" + Data(s.utf8).base64EncodedString() + "?="
     }
 
+    /// Remove header control characters before interpolating any value into RFC 5322 headers.
+    private static func safeHeaderValue(_ value: String) -> String {
+        value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map { String($0) }.joined()
+    }
+
     static func build(from: String, to: [String], cc: [String], subject: String, body: String, inReplyTo: String?, replyTo: String? = nil, requestReadReceipt: Bool = false, attachments: [OutgoingAttachment] = [], html: String? = nil) -> Data {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
-        let domain = from.split(separator: "@").last.map(String.init) ?? "localhost"
+        let safeFrom = safeHeaderValue(from)
+        let domain = safeFrom.split(separator: "@").last.map(String.init) ?? "localhost"
         var lines = [
-            "From: \(from)",
-            "To: \(to.joined(separator: ", "))",
+            "From: \(safeFrom)",
+            "To: \(safeHeaderValue(to.joined(separator: ", ")))",
         ]
         if let replyTo, !replyTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            lines.append("Reply-To: \(replyTo)")
+            lines.append("Reply-To: \(safeHeaderValue(replyTo))")
         }
-        if requestReadReceipt { lines.append("Disposition-Notification-To: \(from)") }
-        if !cc.isEmpty { lines.append("Cc: \(cc.joined(separator: ", "))") }
+        if requestReadReceipt { lines.append("Disposition-Notification-To: \(safeFrom)") }
+        if !cc.isEmpty { lines.append("Cc: \(safeHeaderValue(cc.joined(separator: ", ")))") }
         lines += [
-            "Subject: \(encodeWord(subject))",
+            "Subject: \(encodeWord(safeHeaderValue(subject)))",
             "Date: \(df.string(from: Date()))",
             "Message-ID: <\(UUID().uuidString.lowercased())@\(domain)>",
         ]
-        if let r = inReplyTo, !r.isEmpty { lines += ["In-Reply-To: \(r)", "References: \(r)"] }
+        if let r = inReplyTo.map(safeHeaderValue), !r.isEmpty { lines += ["In-Reply-To: \(r)", "References: \(r)"] }
         lines.append("MIME-Version: 1.0")
         let b64 = Data(body.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
         let alternative = html.map { _ in "ackmail-alt-\(UUID().uuidString)" }

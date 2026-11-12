@@ -2,6 +2,12 @@ import Foundation
 
 /// Blocking line-oriented TCP/TLS connection (used by IMAP and SMTP). Run on a background thread.
 final class Conn {
+    // IMAP/SMTP lines are metadata, not message bodies. A broken or hostile
+    // server must not be able to grow the line buffer indefinitely.
+    private static let maximumLineBytes = 1 * 1024 * 1024
+    // Large messages are supported, but each literal is independently bounded
+    // to keep a server-controlled literal length from exhausting app memory.
+    private static let maximumLiteralBytes = 64 * 1024 * 1024
     private let inp: InputStream
     private let out: OutputStream
     private let insecure: Bool
@@ -92,6 +98,9 @@ final class Conn {
                 i += 1
             }
             if let idx = found {
+                guard idx - bufOffset <= Self.maximumLineBytes else {
+                    throw MailError("The mail server sent an oversized protocol line.")
+                }
                 let line = Data(buf[bufOffset..<idx])
                 bufOffset = idx + 2
                 if bufOffset >= 32768 {
@@ -100,12 +109,18 @@ final class Conn {
                 }
                 return line
             }
+            guard count - bufOffset <= Self.maximumLineBytes else {
+                throw MailError("The mail server sent an oversized protocol line.")
+            }
             scanned = count
             try fill()
         }
     }
 
     func readBytes(_ n: Int) throws -> Data {
+        guard n >= 0, n <= Self.maximumLiteralBytes else {
+            throw MailError("The mail server sent an oversized message section.")
+        }
         while (buf.count - bufOffset) < n { try fill() }
         let end = bufOffset + n
         let d = Data(buf[bufOffset..<end])

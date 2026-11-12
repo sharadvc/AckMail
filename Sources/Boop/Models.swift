@@ -213,7 +213,20 @@ enum FolderRole: String, CaseIterable, Identifiable, Codable {
 }
 
 enum MailPriority: Equatable { case important, other }
-enum MailCategory: String { case primary, updates, promotions }
+enum MailCategory: String, Codable, CaseIterable { case primary, updates, promotions
+    var title: String { switch self { case .primary: return "Primary"; case .updates: return "Updates"; case .promotions: return "Promos" } }
+}
+
+struct MailOrganization: Codable {
+    var labels: [String] = []
+    var messageLabels: [String: [String]] = [:]
+    var categories: [String: MailCategory] = [:]
+
+    static func key(for message: MailMessage) -> String {
+        let id = message.messageID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return message.accountID.uuidString + "|" + (id.isEmpty ? "local:" + message.id : "message:" + id)
+    }
+}
 
 enum MailThreadStyle {
     static let key = "ackmail.threadStyles.v1"
@@ -359,21 +372,15 @@ struct MailMessage: Identifiable, Hashable, Codable {
         let haystack = "\(fromAddr) \(sender) \(subject) \(preview)".lowercased()
         let hasUnsubscribe = !(listUnsubscribe?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let promotionSignals = ["newsletter", "marketing", "promotion", "promo", "special offer", "sale", "discount", "coupon", "deal of the", "save up to"]
-        if hasUnsubscribe || promotionSignals.contains(where: haystack.contains) { return .promotions }
         let updateSignals = ["no-reply", "noreply", "notification", "security alert", "verification code", "receipt", "order confirmation", "shipping update", "delivery status", "weekly digest", "account update", "statement"]
+        let transactionalSignals = ["verification code", "security alert", "receipt", "order confirmation", "shipping update", "delivery status", "account update", "statement", "password reset", "one-time", "one time"]
+        if transactionalSignals.contains(where: haystack.contains) { return .updates }
+        if hasUnsubscribe || promotionSignals.contains(where: haystack.contains) { return .promotions }
         if updateSignals.contains(where: haystack.contains) { return .updates }
         return .primary
     }
     var priority: MailPriority {
-        let sender = fromAddr.lowercased()
-        let subject = subject.lowercased()
-        let automated = ["no-reply", "noreply", "do-not-reply", "mailer-daemon", "newsletter", "marketing", "notifications", "updates", "receipts"]
-        let bulkSubject = ["newsletter", "weekly digest", "daily digest", "promotion", "special offer", "sale ends", "receipt for", "order confirmation"]
-        if !(listUnsubscribe?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            || automated.contains(where: sender.contains) || bulkSubject.contains(where: subject.contains) {
-            return .other
-        }
-        return .important
+        smartCategory == .promotions ? .other : .important
     }
     var threadKey: String {
         let source = references?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

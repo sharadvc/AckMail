@@ -3,3 +3,12 @@
 DerivedData/
 target/
 .DS_Store
+
+# Local credentials, signing material, and exported backups
+.env
+.env.*
+*.p12
+*.pfx
+*.key
+*Backup*.json
+*backup*.json

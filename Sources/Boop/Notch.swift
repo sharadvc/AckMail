@@ -251,7 +251,7 @@ final class NotchController {
         state.expanded = false
         hovered = false
         state.notification = notification
-        let height: CGFloat = (notchRect == nil ? 0 : notchHeight) + (notification.code == nil ? 86 : 98)
+        let height: CGFloat = (notchRect == nil ? 0 : notchHeight) + 78
         panel.setFrame(frame(for: CGSize(width: 380, height: height)), display: true, animate: true)
         panel.orderFrontRegardless()
         let work = DispatchWorkItem { [weak self] in self?.dismissNotification() }
@@ -387,16 +387,14 @@ struct NotchView: View {
         HStack(spacing: 10) {
             Button { controller.openMain(notification.message) } label: {
                 HStack(spacing: 11) {
-                Image(systemName: notification.code == nil ? "envelope.badge.fill" : "key.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.84, green: 0.80, blue: 1))
-                    .frame(width: 40, height: 40)
-                    .background(Color(red: 0.43, green: 0.33, blue: 0.72).opacity(0.28), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.09)))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(LocalizedStringKey(notification.code == nil ? "NEW MAIL" : (notification.message == nil ? "SAMPLE CODE" : "VERIFICATION CODE")))
-                        .font(.system(size: 9, weight: .bold)).tracking(1)
-                        .foregroundStyle(Color(red: 0.76, green: 0.70, blue: 0.94))
+                Group {
+                    if let message = notification.message {
+                        MailAvatar(name: notification.sender, email: message.fromAddr, size: 40)
+                    } else {
+                        BrandLogo(size: 36)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
                     Text(notification.sender).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text(notification.subject.isEmpty ? "(No subject)" : notification.subject)
                         .font(.system(size: 11)).foregroundStyle(.white.opacity(0.67)).lineLimit(1)
@@ -416,7 +414,7 @@ struct NotchView: View {
                 }
                     .id(code + (notification.message?.id ?? "sample"))
             }
-            if let message = notification.message, !state.replying {
+            if let message = notification.message, notification.code == nil, !state.replying {
                 Menu {
                     Button("For 1 hour") { controller.snoozeFromNotification(message, until: Date().addingTimeInterval(3_600)) }
                     Button("Until tomorrow") {
@@ -433,7 +431,7 @@ struct NotchView: View {
                 .menuStyle(.borderlessButton)
                 .help("Snooze this email")
             }
-            if quickReplyEnabled, notification.message != nil, !state.replying {
+            if quickReplyEnabled, notification.code == nil, notification.message != nil, !state.replying {
                 Button {
                     replyText = ""; replyError = nil; replySent = false
                     controller.beginNotificationReply()
@@ -691,19 +689,17 @@ private struct NotchCodeButton: View {
             NSPasteboard.general.clearContents()
             if NSPasteboard.general.setString(code, forType: .string) { copied = true; onCopy() }
         } label: {
-            VStack(spacing: 3) {
+            HStack(spacing: 9) {
                 Text(code)
-                    .font(.system(size: 17, weight: .bold, design: .monospaced))
+                    .font(.system(size: 19, weight: .bold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(.white)
-                Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.68))
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .background(Color.white.opacity(hovered ? 0.22 : 0.14), in: Circle())
             }
-            .padding(.horizontal, 11).padding(.vertical, 8)
-            .background(Color.white.opacity(hovered ? 0.17 : 0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(hovered ? 0.22 : 0.11)))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
@@ -726,7 +722,7 @@ private struct Chrome: ViewModifier {
         } else {
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
             content
-                .background(Color(white: 0.11), in: shape)
+                .background(Color(white: 0.035), in: shape)
                 .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
                 .clipShape(shape)
         }

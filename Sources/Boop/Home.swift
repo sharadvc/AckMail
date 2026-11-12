@@ -227,7 +227,7 @@ struct HomeView: View {
     private var ackAICard: some View {
         homeCard("AckAI") {
             HStack(alignment: .top, spacing: 11) {
-                AckMascot(thinking: model.chat.busy, size: 38, mood: mascotMood, animateEyes: true)
+                AckMascot(size: 38, mood: mascotMood)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Start with a mail plan").font(.system(size: 13, weight: .semibold))
                     Text("AckAI spots decisions, deadlines, and current replies worth your time.")

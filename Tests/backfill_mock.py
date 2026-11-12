@@ -19,7 +19,23 @@ class Handler(socketserver.StreamRequestHandler):
             elif upper == 'UID SEARCH UNSEEN':
                 write(f'* SEARCH 42 99\r\n{tag} OK done\r\n')
             elif upper.startswith('UID SEARCH CHARSET UTF-8'):
-                if 'TEXT "ALLQUERY"' in upper:
+                # Model iCloud's empty-result behavior: the command completes
+                # but omits the normal `* SEARCH` response.
+                if 'SINCE 11-NOV-2026' in upper:
+                    write(f'{tag} OK SEARCH completed (took 3 ms)\r\n')
+                elif 'TEXT "FALLBACK"' in upper:
+                    write(f'{tag} OK done\r\n')
+                elif 'TEXT "ALLQUERY"' in upper:
+                    match = re.search(r'UID 1:(\d+)', upper)
+                    last = int(match.group(1)) if match else 235
+                    ids = ' '.join(str(i) for i in range(1, min(last, 235) + 1))
+                    write(f'* SEARCH {ids}\r\n{tag} OK done\r\n')
+                else:
+                    write(f'* SEARCH 42 99\r\n{tag} OK done\r\n')
+            elif upper.startswith('UID SEARCH '):
+                if 'TEXT "FALLBACK"' in upper:
+                    write(f'* SEARCH 42 99\r\n{tag} OK done\r\n')
+                elif 'TEXT "ALLQUERY"' in upper:
                     match = re.search(r'UID 1:(\d+)', upper)
                     last = int(match.group(1)) if match else 235
                     ids = ' '.join(str(i) for i in range(1, min(last, 235) + 1))

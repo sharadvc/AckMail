@@ -1,28 +1,13 @@
 import AppKit
 import Darwin
 import Foundation
+import Network
 import SwiftUI
 import ServiceManagement
 
-private final class SameHostHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let oldURL = task.currentRequest?.url, let newURL = request.url,
-              oldURL.scheme?.lowercased() == "https", newURL.scheme?.lowercased() == "https",
-              oldURL.host?.caseInsensitiveCompare(newURL.host ?? "") == .orderedSame,
-              newURL.port == nil || newURL.port == 443 else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-}
-
 /// Reject unsubscribe hosts that resolve to loopback, private, link-local, documentation,
 /// or other non-public address ranges before allowing an automated POST.
-private func validatePublicUnsubscribeHost(_ host: String) throws {
+private func resolvePublicUnsubscribeHost(_ host: String) throws -> NWEndpoint.Host {
     var hints = addrinfo(ai_flags: AI_ADDRCONFIG, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM,
                          ai_protocol: IPPROTO_TCP, ai_addrlen: 0, ai_canonname: nil,
                          ai_addr: nil, ai_next: nil)
@@ -34,6 +19,7 @@ private func validatePublicUnsubscribeHost(_ host: String) throws {
     defer { freeaddrinfo(first) }
 
     var checkedAddress = false
+    var pinnedEndpoint: NWEndpoint.Host?
     var current: UnsafeMutablePointer<addrinfo>? = first
     while let entry = current {
         let info = entry.pointee
@@ -51,6 +37,9 @@ private func validatePublicUnsubscribeHost(_ host: String) throws {
                 && !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
                 && !(a == 203 && b == 0 && c == 113)
             guard isPublic else { throw MailError("The unsubscribe host resolves to a non-public address.") }
+            let numeric = bytes.map { String($0) }.joined(separator: ".")
+            guard let endpoint = IPv4Address(numeric) else { throw MailError("The unsubscribe host address is invalid.") }
+            if pinnedEndpoint == nil { pinnedEndpoint = .ipv4(endpoint) }
             checkedAddress = true
         } else if info.ai_family == AF_INET6, let address = info.ai_addr {
             let ipv6 = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
@@ -59,16 +48,117 @@ private func validatePublicUnsubscribeHost(_ host: String) throws {
                 throw MailError("The unsubscribe host resolves to a non-public address.")
             }
             let isDocumentation = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8
-            let isReserved2001 = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] <= 0x01
+            // Reject the full IETF special-purpose 2001::/23 block, including
+            // Teredo/benchmarking/ORCHID allocations, not just the first /32s.
+            let isReserved2001 = bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] <= 0x01
             let is6to4 = bytes[0] == 0x20 && bytes[1] == 0x02
-            guard !isDocumentation, !isReserved2001, !is6to4 else {
+            let isDiscardOnly = bytes[0] == 0x01 && bytes[1] == 0x00
+            let isDocumentation3fff = bytes[0] == 0x3F && bytes[1] == 0xFF
+            guard !isDocumentation, !isReserved2001, !is6to4, !isDiscardOnly, !isDocumentation3fff else {
                 throw MailError("The unsubscribe host resolves to a non-public address.")
             }
+            var storage = ipv6
+            var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, &storage, &buffer, socklen_t(buffer.count)) != nil,
+                  let endpoint = IPv6Address(String(cString: buffer)) else {
+                throw MailError("The unsubscribe host address is invalid.")
+            }
+            if pinnedEndpoint == nil { pinnedEndpoint = .ipv6(endpoint) }
             checkedAddress = true
         }
         current = info.ai_next
     }
-    guard checkedAddress else { throw MailError("The unsubscribe host has no public address.") }
+    guard checkedAddress, let pinnedEndpoint else { throw MailError("The unsubscribe host has no public address.") }
+    return pinnedEndpoint
+}
+
+/// Sends the one-click POST over TLS to the exact public address that passed validation.
+/// The certificate check still uses the original DNS hostname via TLS SNI.
+private func sendPinnedUnsubscribe(_ url: URL, endpoint: NWEndpoint.Host) throws -> (status: Int, location: String?) {
+    guard let host = url.host, let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        throw MailError("The unsubscribe URL is invalid.")
+    }
+    let tls = NWProtocolTLS.Options()
+    host.withCString { sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, $0) }
+    let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+    let connection = NWConnection(to: .hostPort(host: endpoint, port: 443), using: parameters)
+    let queue = DispatchQueue(label: "com.sharad.boop.unsubscribe")
+    let ready = DispatchSemaphore(value: 0)
+    let state = UnsubscribeConnectionState()
+    connection.stateUpdateHandler = { connectionState in
+        switch connectionState {
+        case .ready: ready.signal()
+        case .failed(let error): state.error = error; ready.signal()
+        default: break
+        }
+    }
+    connection.start(queue: queue)
+    guard ready.wait(timeout: .now() + 15) == .success, state.error == nil else {
+        connection.cancel()
+        throw MailError("Could not connect securely to the unsubscribe host.")
+    }
+    defer { connection.cancel() }
+
+    var target = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+    if let query = components.percentEncodedQuery { target += "?\(query)" }
+    let body = "List-Unsubscribe=One-Click"
+    let request = "POST \(target) HTTP/1.1\r\nHost: \(host)\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+    let sent = DispatchSemaphore(value: 0)
+    connection.send(content: Data(request.utf8), completion: .contentProcessed { error in
+        state.error = error
+        sent.signal()
+    })
+    guard sent.wait(timeout: .now() + 10) == .success, state.error == nil else {
+        throw MailError("The unsubscribe request could not be sent.")
+    }
+
+    let response = UnsubscribeResponseState()
+    while !response.isComplete && response.count <= 65_536 {
+        let received = DispatchSemaphore(value: 0)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, isComplete, error in
+            response.append(data, complete: isComplete, error: error)
+            received.signal()
+        }
+        guard received.wait(timeout: .now() + 15) == .success else {
+            throw MailError("The unsubscribe host took too long to respond.")
+        }
+        if let error = response.error, !response.isComplete { throw MailError("The unsubscribe host closed the secure connection: \(error.localizedDescription)") }
+    }
+    guard response.count <= 65_536,
+          let header = String(data: response.data.prefix(4096), encoding: .isoLatin1),
+          let status = header.components(separatedBy: "\r\n").first?.split(separator: " ").dropFirst().first.flatMap({ Int($0) }) else {
+        throw MailError("The unsubscribe host returned an invalid response.")
+    }
+    let location = header.components(separatedBy: "\r\n").dropFirst()
+        .first(where: { $0.lowercased().hasPrefix("location:") })?
+        .dropFirst("location:".count).trimmingCharacters(in: .whitespaces)
+    return (status, location)
+}
+
+private final class UnsubscribeConnectionState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedError: NWError?
+    var error: NWError? {
+        get { lock.lock(); defer { lock.unlock() }; return storedError }
+        set { lock.lock(); storedError = newValue; lock.unlock() }
+    }
+}
+
+private final class UnsubscribeResponseState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedData = Data()
+    private var storedComplete = false
+    private var storedError: NWError?
+    var data: Data { lock.lock(); defer { lock.unlock() }; return storedData }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return storedData.count }
+    var isComplete: Bool { lock.lock(); defer { lock.unlock() }; return storedComplete }
+    var error: NWError? { lock.lock(); defer { lock.unlock() }; return storedError }
+    func append(_ data: Data?, complete: Bool, error: NWError?) {
+        lock.lock(); defer { lock.unlock() }
+        if let data { storedData.append(data) }
+        storedComplete = complete
+        storedError = error
+    }
 }
 
 private struct AgentMoveGroup {
@@ -97,6 +187,11 @@ final class AppModel: ObservableObject {
     enum Detail: Equatable { case empty, message(String), compose, addAccount, settings, scheduled, snoozed, subscriptions, calendar, followUpReminders, important, otherMail, waitingReplies, chat, home }
 
     @Published var accounts: [Account] = []
+    @Published private(set) var mailOrganization: MailOrganization = {
+        guard let data = UserDefaults.standard.data(forKey: "ackmail.mailOrganization.v1"),
+              let value = try? JSONDecoder().decode(MailOrganization.self, from: data) else { return MailOrganization() }
+        return value
+    }()
     @Published var filter: UUID?                       // nil = all accounts
     @Published var folder: FolderRole = .inbox
     @Published var folders: [UUID: [Folder]] = [:]
@@ -129,7 +224,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var searchStatus = ""
     @Published private(set) var searching = false
     private var searchGeneration = UUID()
-    @Published var allowImages = true
+    @Published var allowImages: Bool {
+        didSet { UserDefaults.standard.set(allowImages, forKey: "allowRemoteEmailImages") }
+    }
     @Published var peek: MailMessage?
     @Published private(set) var recentArrivals: [String] = []
     @Published var notchEnabled: Bool { didSet { UserDefaults.standard.set(notchEnabled, forKey: "notchEnabled") } }
@@ -261,9 +358,46 @@ final class AppModel: ObservableObject {
     var waitingReplies: [MailMessage] { scoped(waitingReplySnapshot) }
     var subscriptions: [MailSubscription] { subscriptionsSnapshot }
 
+    func category(for message: MailMessage) -> MailCategory {
+        mailOrganization.categories[MailOrganization.key(for: message)] ?? message.smartCategory
+    }
+    func labels(for message: MailMessage) -> [String] {
+        mailOrganization.messageLabels[MailOrganization.key(for: message)] ?? []
+    }
+    private func saveOrganization() {
+        if let data = try? JSONEncoder().encode(mailOrganization) { UserDefaults.standard.set(data, forKey: "ackmail.mailOrganization.v1") }
+    }
+    func setCategory(_ category: MailCategory?, for message: MailMessage) {
+        mailOrganization.categories[MailOrganization.key(for: message)] = category
+        saveOrganization()
+        rebuild()
+    }
+    func addLabel(_ name: String) {
+        let label = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
+        guard !label.isEmpty, !mailOrganization.labels.contains(where: { $0.localizedCaseInsensitiveCompare(label) == .orderedSame }) else { return }
+        mailOrganization.labels.append(label)
+        mailOrganization.labels.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        saveOrganization()
+    }
+    func toggleLabel(_ label: String, for message: MailMessage) {
+        let key = MailOrganization.key(for: message)
+        var labels = mailOrganization.messageLabels[key] ?? []
+        if labels.contains(label) { labels.removeAll { $0 == label } } else { labels.append(label) }
+        mailOrganization.messageLabels[key] = labels.isEmpty ? nil : labels
+        saveOrganization()
+    }
+    func deleteLabel(_ label: String) {
+        mailOrganization.labels.removeAll { $0 == label }
+        for key in Array(mailOrganization.messageLabels.keys) {
+            mailOrganization.messageLabels[key]?.removeAll { $0 == label }
+            if mailOrganization.messageLabels[key]?.isEmpty == true { mailOrganization.messageLabels[key] = nil }
+        }
+        saveOrganization()
+    }
+
     private func refreshDerivedSnapshots(inbox: [MailMessage]) {
-        importantInboxSnapshot = inbox.filter { $0.priority == .important && snoozed[$0.id] == nil }
-        otherInboxSnapshot = inbox.filter { $0.priority == .other && snoozed[$0.id] == nil }
+        importantInboxSnapshot = inbox.filter { category(for: $0) != .promotions && snoozed[$0.id] == nil }
+        otherInboxSnapshot = inbox.filter { category(for: $0) == .promotions && snoozed[$0.id] == nil }
         importantCountsByAccount = Dictionary(grouping: importantInboxSnapshot, by: \.accountID).mapValues(\.count)
         otherCountsByAccount = Dictionary(grouping: otherInboxSnapshot, by: \.accountID).mapValues(\.count)
 
@@ -395,7 +529,7 @@ final class AppModel: ObservableObject {
     static var testingStoreDirectory: URL?
     private static var storeURL: URL {
         let dir = testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? PrivateFileStore.secureDirectory(dir)
         return dir.appendingPathComponent("accounts.json")
     }
     private static var scheduleURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("scheduled.json") }
@@ -454,6 +588,7 @@ final class AppModel: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
+        allowImages = d.object(forKey: "allowRemoteEmailImages") as? Bool ?? false
         notchEnabled = d.object(forKey: "notchEnabled") as? Bool ?? true
         let r = d.double(forKey: "refreshSeconds")
         refreshSeconds = r == 0 ? 10 : r
@@ -463,7 +598,7 @@ final class AppModel: ObservableObject {
         codexEffort = d.string(forKey: "codexEffort") ?? ""
         assistantInstructions = d.string(forKey: "assistantInstructions") ?? ""
         aiModels = d.dictionary(forKey: "aiModels") as? [String: String] ?? [:]
-        assistantReadsBodies = d.object(forKey: "assistantReadsBodies") as? Bool ?? true
+        assistantReadsBodies = d.object(forKey: "assistantReadsBodies") as? Bool ?? false
         if let data = try? Data(contentsOf: Self.scheduleURL), let s = try? JSONDecoder().decode([ScheduledMail].self, from: data) { scheduled = s }
         if let data = try? Data(contentsOf: Self.snoozeURL), let s = try? JSONDecoder().decode([String: SnoozedMail].self, from: data) { snoozed = s }
         if let data = try? Data(contentsOf: Self.followUpURL), let reminders = try? JSONDecoder().decode([FollowUpReminder].self, from: data) { followUpReminders = reminders }
@@ -514,7 +649,7 @@ final class AppModel: ObservableObject {
     }
 
     private func save() {
-        if let d = try? JSONEncoder().encode(accounts) { try? d.write(to: Self.storeURL, options: .atomic) }
+        if let d = try? JSONEncoder().encode(accounts) { try? PrivateFileStore.writeAtomically(d, to: Self.storeURL) }
     }
 
     private func saveCache() {
@@ -529,13 +664,13 @@ final class AppModel: ObservableObject {
         let watermarkURL = Self.inboxWatermarkURL
         cacheWriteQueue.async {
             if let data = try? JSONEncoder().encode(cacheSnapshot) {
-                try? data.write(to: cacheURL, options: .atomic)
+                try? PrivateFileStore.writeAtomically(data, to: cacheURL)
             }
             if let data = try? JSONEncoder().encode(validitySnapshot) {
-                try? data.write(to: validityURL, options: .atomic)
+                try? PrivateFileStore.writeAtomically(data, to: validityURL)
             }
             if let data = try? JSONEncoder().encode(watermarkSnapshot) {
-                try? data.write(to: watermarkURL, options: .atomic)
+                try? PrivateFileStore.writeAtomically(data, to: watermarkURL)
             }
         }
     }
@@ -553,7 +688,7 @@ final class AppModel: ObservableObject {
     }
 
     private func saveSnoozed() {
-        do { try JSONEncoder().encode(snoozed).write(to: Self.snoozeURL, options: .atomic) }
+        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(snoozed), to: Self.snoozeURL) }
         catch { actionError = "Could not save snoozed mail: \(error.localizedDescription)" }
     }
 
@@ -595,7 +730,7 @@ final class AppModel: ObservableObject {
         var next = followUpReminders.filter { $0.id != message.id }
         next.append(FollowUpReminder(message: message, due: Date().addingTimeInterval(interval)))
         do {
-            try JSONEncoder().encode(next).write(to: Self.followUpURL, options: .atomic)
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.followUpURL)
             followUpReminders = next
             showActionNotice("Follow-up reminder set")
         } catch { actionError = "Could not save reminder: \(error.localizedDescription)" }
@@ -604,7 +739,7 @@ final class AppModel: ObservableObject {
     func removeFollowUpReminder(_ id: String) {
         let next = followUpReminders.filter { $0.id != id }
         do {
-            try JSONEncoder().encode(next).write(to: Self.followUpURL, options: .atomic)
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.followUpURL)
             followUpReminders = next
         } catch { actionError = "Could not remove reminder: \(error.localizedDescription)" }
     }
@@ -649,7 +784,7 @@ final class AppModel: ObservableObject {
         var next = followUpReminders
         next[index].state = state; next[index].lastChecked = Date(); next[index].error = error
         do {
-            try JSONEncoder().encode(next).write(to: Self.followUpURL, options: .atomic)
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.followUpURL)
             followUpReminders = next
         } catch { actionError = "Could not update reminder: \(error.localizedDescription)" }
     }
@@ -666,7 +801,7 @@ final class AppModel: ObservableObject {
         var connected = a
         connected.addedAt = Date()
         let updatedAccounts = accounts + [connected]
-        do { try JSONEncoder().encode(updatedAccounts).write(to: Self.storeURL, options: .atomic) }
+        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(updatedAccounts), to: Self.storeURL) }
         catch {
             Keychain.delete(a.id.uuidString)
             Keychain.delete(OAuth.keychainKey(a))
@@ -679,6 +814,16 @@ final class AppModel: ObservableObject {
     }
 
     func removeAccount(_ a: Account) {
+        OfflineBodyStore.remove(accountID: a.id)
+        let accountMessagePrefix = a.id.uuidString + "-"
+        let cachedMessageIDs = parsedBodyCache.keys.filter { $0.hasPrefix(accountMessagePrefix) }
+        for messageID in cachedMessageIDs { parsedBodyCache[messageID] = nil }
+        parsedBodyOrder.removeAll { $0.hasPrefix(accountMessagePrefix) }
+        if case .message(let messageID) = detail, messageID.hasPrefix(accountMessagePrefix) {
+            readerGeneration = UUID()
+            detail = .empty
+            body = nil; bodyError = nil; bodyLoading = false
+        }
         let removedSubscriptionIDs = subscriptions.filter { $0.accountID == a.id }.map(\.id)
         unsubscribedSubscriptionIDs.subtract(removedSubscriptionIDs)
         UserDefaults.standard.set(Array(unsubscribedSubscriptionIDs), forKey: "unsubscribedSubscriptionIDs")
@@ -835,7 +980,7 @@ final class AppModel: ObservableObject {
                     if let newest = arrivals.first(where: { message in
                         (accountFilter.isEmpty || message.accountID.uuidString == accountFilter)
                             && (senderFilter.isEmpty || message.fromAddr.localizedCaseInsensitiveContains(senderFilter) || message.sender.localizedCaseInsensitiveContains(senderFilter))
-                            && (!importantOnly || message.priority == .important)
+                            && (!importantOnly || category(for: message) != .promotions)
                     }) { peek = newest }
                 } else {
                     let changed = apply(s, role: s.role)
@@ -917,7 +1062,7 @@ final class AppModel: ObservableObject {
         guard bodyPrefetchTask == nil else { return }
         // Warm only bodies already on disk. Fetching full messages in the background
         // competes with an explicit open request and can make the selected email slower.
-        let targets = Array(inboxMessages.prefix(15)).filter { OfflineBodyStore.contains($0.id) }
+        let targets = Array(inboxMessages.prefix(15)).filter { OfflineBodyStore.contains($0.id, accountID: $0.accountID) }
         guard !targets.isEmpty else { return }
         bodyPrefetchTask = Task { [weak self] in
             defer { self?.bodyPrefetchTask = nil }
@@ -925,7 +1070,7 @@ final class AppModel: ObservableObject {
             for message in targets {
                 guard !Task.isCancelled else { return }
                 guard self.parsedBodyCache[message.id] == nil,
-                      let raw = try? await Self.background({ OfflineBodyStore.read(message.id) }),
+                      let raw = try? await Self.background({ OfflineBodyStore.read(message.id, accountID: message.accountID) }),
                       OfflineBodyStore.matches(raw, expectedMessageID: message.messageID),
                       let parsed = try? await Self.background({ MIME.parse(raw) }) else { continue }
                 self.rememberParsedBody(parsed, for: message.id)
@@ -1119,13 +1264,18 @@ final class AppModel: ObservableObject {
     private func loaded(_ role: FolderRole) -> [MailMessage] {
         var result: [MailMessage] = []
         for (accountID, mailboxes) in cache {
-            let knownFolders = folders[accountID] ?? []
+            // Resolve mailbox roles once per account. Looking up each mailbox
+            // with first(where:) repeatedly made every rebuild do a nested
+            // linear scan of the folder list before it even touched messages.
+            let rolesByMailbox = Dictionary((folders[accountID] ?? []).map { ($0.name, $0.role) }, uniquingKeysWith: { first, _ in first })
             for (mailbox, byUID) in mailboxes {
-                let mailboxRole = knownFolders.first(where: { $0.name == mailbox })?.role
+                let mailboxRole = rolesByMailbox[mailbox]
                     ?? (mailbox.caseInsensitiveCompare("INBOX") == .orderedSame ? .inbox : byUID.values.first?.role)
                     ?? .other
                 guard mailboxRole == role else { continue }
-                result.append(contentsOf: byUID.values.filter { !isMoveHidden($0) })
+                for message in byUID.values where !isMoveHidden(message) {
+                    result.append(message)
+                }
             }
         }
         return result.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
@@ -1230,7 +1380,8 @@ final class AppModel: ObservableObject {
     }
 
     private func validatedUnsubscribeURL(_ raw: String) throws -> URL {
-        guard let components = URLComponents(string: raw),
+        guard raw.utf8.count <= 16_384,
+              let components = URLComponents(string: raw),
               components.scheme?.lowercased() == "https",
               components.user == nil, components.password == nil,
               let host = components.host?.lowercased(), host.contains("."),
@@ -1245,24 +1396,32 @@ final class AppModel: ObservableObject {
     }
 
     private func performOneClickUnsubscribe(_ url: URL) async throws {
-        guard let host = url.host else { throw MailError("The unsubscribe link has no host.") }
-        try await Self.background { try validatePublicUnsubscribeHost(host) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.timeoutIntervalForRequest = 20
-        let delegate = SameHostHTTPSRedirectDelegate()
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("List-Unsubscribe=One-Click".utf8)
-        let (_, response) = try await session.data(for: request)
-        if let host = request.url?.host { ConnectionAudit.record(host: host, port: request.url?.port ?? 443, purpose: "One-click unsubscribe", succeeded: true) }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard let originalHost = url.host else { throw MailError("The unsubscribe link has no host.") }
+        let result = try await Self.background {
+            var currentURL = url
+            for hop in 0...3 {
+                guard let host = currentURL.host,
+                      currentURL.scheme?.lowercased() == "https",
+                      host.caseInsensitiveCompare(originalHost) == .orderedSame,
+                      currentURL.port == nil || currentURL.port == 443,
+                      currentURL.user == nil, currentURL.password == nil else {
+                    throw MailError("The unsubscribe provider redirected to an unsafe destination.")
+                }
+                let endpoint = try resolvePublicUnsubscribeHost(host)
+                let response = try sendPinnedUnsubscribe(currentURL, endpoint: endpoint)
+                guard [307, 308].contains(response.status), let location = response.location else {
+                    return response.status
+                }
+                guard hop < 3, location.utf8.count <= 16_384,
+                      let redirected = URL(string: location, relativeTo: currentURL)?.absoluteURL else {
+                    throw MailError("The unsubscribe provider redirected too many times.")
+                }
+                currentURL = redirected
+            }
+            throw MailError("The unsubscribe provider redirected too many times.")
+        }
+        ConnectionAudit.record(host: originalHost, port: 443, purpose: "One-click unsubscribe", succeeded: (200..<300).contains(result))
+        guard (200..<300).contains(result) else {
             throw MailError("The unsubscribe provider did not accept the request.")
         }
     }
@@ -1439,7 +1598,7 @@ final class AppModel: ObservableObject {
             var cached = instantBody
             if cached == nil {
                 cached = try? await Self.background { () -> MIME.Parsed? in
-                    guard let raw = OfflineBodyStore.read(m.id) else { return nil }
+                    guard let raw = OfflineBodyStore.read(m.id, accountID: m.accountID) else { return nil }
                     guard OfflineBodyStore.matches(raw, expectedMessageID: m.messageID) else { return nil }
                     return MIME.parse(raw)
                 }
@@ -1459,7 +1618,7 @@ final class AppModel: ObservableObject {
                 if cached == nil || m.messageID.isEmpty {
                     let needMarkRead = !m.isRead
                     let result = try await Self.background { try IMAPSession.bodyWithRaw(a, p, uid: m.uid, mailbox: m.mailbox, markRead: false) }
-                    bodyWriteQueue.async { OfflineBodyStore.write(result.raw, for: m.id) }
+                    bodyWriteQueue.async { OfflineBodyStore.write(result.raw, for: m.id, accountID: m.accountID) }
                     guard readerGeneration == generation, detail == .message(m.id) else { return }
                     rememberParsedBody(result.parsed, for: m.id)
                     body = result.parsed
@@ -1511,7 +1670,7 @@ final class AppModel: ObservableObject {
         senderOpenCounts["\(subscription.accountID.uuidString)|\(subscription.fromAddr.lowercased())"] ?? 0
     }
 
-    func hasOfflineCopy(_ message: MailMessage) -> Bool { OfflineBodyStore.contains(message.id) }
+    func hasOfflineCopy(_ message: MailMessage) -> Bool { OfflineBodyStore.contains(message.id, accountID: message.accountID) }
 
     func composeFollowUp(_ message: MailMessage) {
         let recipients = MIME.emailAddresses(message.toAddresses ?? "")
@@ -1598,7 +1757,7 @@ final class AppModel: ObservableObject {
         if detail == .message(m.id), let body {
             return body.text ?? MIME.stripTags(body.html ?? "")
         }
-        if let raw = OfflineBodyStore.read(m.id) {
+        if let raw = OfflineBodyStore.read(m.id, accountID: m.accountID) {
             let cached = MIME.parse(raw)
             return cached.text ?? MIME.stripTags(cached.html ?? "")
         }
@@ -1753,7 +1912,7 @@ final class AppModel: ObservableObject {
                 unreadPopoverSnapshot.removeAll { $0.id == m.id }
                 threadIndex[m.threadKey]?.removeAll { $0.id == m.id }
                 if m.role == .inbox {
-                    if m.priority == .important { importantCountsByAccount[m.accountID] = max(0, (importantCountsByAccount[m.accountID] ?? 0) - 1) }
+                    if category(for: m) != .promotions { importantCountsByAccount[m.accountID] = max(0, (importantCountsByAccount[m.accountID] ?? 0) - 1) }
                     else { otherCountsByAccount[m.accountID] = max(0, (otherCountsByAccount[m.accountID] ?? 0) - 1) }
                 }
                 pendingMoveIDs.remove(m.id)
@@ -1932,7 +2091,7 @@ final class AppModel: ObservableObject {
             var next = scheduled
             next.append(item)
             next.sort { $0.sendAt < $1.sendAt }
-            try JSONEncoder().encode(next).write(to: Self.scheduleURL, options: .atomic)
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
             scheduled = next
             pendingSendID = item.id
             draft = Draft(); draftError = nil; detail = .empty
@@ -1954,7 +2113,7 @@ final class AppModel: ObservableObject {
         restored.fromAddress = item.fromAddress; restored.replyToAddress = item.replyToAddress; restored.signature = item.signature
         let next = scheduled.filter { $0.id != item.id }
         do {
-            try JSONEncoder().encode(next).write(to: Self.scheduleURL, options: .atomic)
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
             scheduled = next
             if pendingSendID == item.id { pendingSendID = nil }
             draft = restored; detail = .compose
@@ -2005,7 +2164,7 @@ final class AppModel: ObservableObject {
                                   to: d.to, cc: d.cc, bcc: d.bcc, attachments: d.attachments, html: d.html,
                                   subject: d.subject, body: d.body, inReplyTo: d.inReplyTo, sendAt: date))
         next.sort { $0.sendAt < $1.sendAt }
-        do { try JSONEncoder().encode(next).write(to: Self.scheduleURL, options: .atomic) }
+        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL) }
         catch { return "Could not save the send queue: \(error.localizedDescription)" }
         scheduled = next
         return nil
@@ -2015,14 +2174,14 @@ final class AppModel: ObservableObject {
         guard sendingItemID != s.id else { return }
         let next = scheduled.filter { $0.id != s.id }
         do {
-            try JSONEncoder().encode(next).write(to: Self.scheduleURL, options: .atomic)
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
             scheduled = next
             if pendingSendID == s.id { pendingSendID = nil }
         } catch { actionError = "Could not update send queue: \(error.localizedDescription)" }
     }
 
     private func saveScheduled() {
-        if let d = try? JSONEncoder().encode(scheduled) { try? d.write(to: Self.scheduleURL, options: .atomic) }
+        if let d = try? JSONEncoder().encode(scheduled) { try? PrivateFileStore.writeAtomically(d, to: Self.scheduleURL) }
     }
 
     private var sendingDue = false
@@ -2051,7 +2210,7 @@ final class AppModel: ObservableObject {
             }
             sendingItemID = item.id
             scheduled[index].lastTried = Date()
-            do { try JSONEncoder().encode(scheduled).write(to: Self.scheduleURL, options: .atomic) }
+            do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(scheduled), to: Self.scheduleURL) }
             catch { scheduled[index].lastTried = nil; sendingItemID = nil; actionError = "Could not save send queue: \(error.localizedDescription)"; continue }
             if pendingSendID == item.id { pendingSendID = nil }
             let to = Self.addresses(item.to), cc = Self.addresses(item.cc), bcc = Self.addresses(item.bcc ?? "")
@@ -2379,12 +2538,12 @@ extension AppModel {
         guard let account = account(message.accountID) else { throw MailError("Account disconnected.") }
         let password = pw(account)
         return try await Self.background {
-            if let raw = OfflineBodyStore.read(message.id), OfflineBodyStore.matches(raw, expectedMessageID: message.messageID) { return raw }
+            if let raw = OfflineBodyStore.read(message.id, accountID: message.accountID), OfflineBodyStore.matches(raw, expectedMessageID: message.messageID) { return raw }
             let result = try IMAPSession.bodyWithRaw(account, password, uid: message.uid, mailbox: message.mailbox, markRead: false)
             guard OfflineBodyStore.matches(result.raw, expectedMessageID: message.messageID) else {
                 throw MailError("The message changed before it could be indexed.")
             }
-            OfflineBodyStore.write(result.raw, for: message.id)
+            OfflineBodyStore.write(result.raw, for: message.id, accountID: message.accountID)
             return result.raw
         }
     }
@@ -2819,7 +2978,7 @@ extension AppModel {
             let parsed: MIME.Parsed
             do {
                 parsed = try await Self.background {
-                    if let raw = OfflineBodyStore.read(m.id), OfflineBodyStore.matches(raw, expectedMessageID: m.messageID) {
+                    if let raw = OfflineBodyStore.read(m.id, accountID: m.accountID), OfflineBodyStore.matches(raw, expectedMessageID: m.messageID) {
                         return MIME.parse(raw)
                     }
                     return try IMAPSession.body(a, password, uid: m.uid, mailbox: m.mailbox, markRead: false)
@@ -2850,7 +3009,7 @@ extension AppModel {
         case "read_message":
             guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope. Use list_messages or search_messages first." }
             guard assistantReadsBodies else { return "Reading message bodies is turned off in Settings → AI Assistant." }
-            if let raw = OfflineBodyStore.read(m.id) {
+            if let raw = OfflineBodyStore.read(m.id, accountID: m.accountID) {
                 let parsed = MIME.parse(raw)
                 let text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
                 return "\(headerLine(m))\n" + String(text.prefix(4000))

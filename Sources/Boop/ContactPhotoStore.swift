@@ -39,7 +39,7 @@ final class ContactPhotoStore {
         }
     }
 
-    func image(for email: String, completion: @escaping (NSImage?) -> Void) {
+    func image(for email: String, allowGravatar: Bool, completion: @escaping (NSImage?) -> Void) {
         let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { completion(nil); return }
 
@@ -55,7 +55,12 @@ final class ContactPhotoStore {
                 self.lock.lock()
                 // Double-check after acquiring lock
                 if let image = self.contactCache[key] { self.lock.unlock(); completion(image); return }
-                if self.contactMisses.contains(key) { self.lock.unlock(); self.fetchGravatar(key: key, completion: completion); return }
+                if self.contactMisses.contains(key) {
+                    self.lock.unlock()
+                    if allowGravatar { self.fetchGravatar(key: key, completion: completion) }
+                    else { DispatchQueue.main.async { completion(nil) } }
+                    return
+                }
                 self.lock.unlock()
 
                 let contactStore = CNContactStore()
@@ -67,11 +72,16 @@ final class ContactPhotoStore {
                 let image = data.flatMap(NSImage.init(data:))
                 self.lock.lock()
                 if let image { self.contactCache[key] = image; self.lock.unlock(); DispatchQueue.main.async { completion(image) } }
-                else { self.contactMisses.insert(key); self.lock.unlock(); self.fetchGravatar(key: key, completion: completion) }
+                else {
+                    self.contactMisses.insert(key)
+                    self.lock.unlock()
+                    if allowGravatar { self.fetchGravatar(key: key, completion: completion) }
+                    else { DispatchQueue.main.async { completion(nil) } }
+                }
             }
         } else {
-            // No Contacts access — go straight to Gravatar
-            fetchGravatar(key: key, completion: completion)
+            if allowGravatar { fetchGravatar(key: key, completion: completion) }
+            else { completion(nil) }
         }
     }
 

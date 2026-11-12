@@ -106,6 +106,14 @@ enum Assistant {
     }
 
     private final class DataBox { var data = Data() }
+    private final class FlagBox {
+        private let lock = NSLock()
+        private var storage = false
+        var value: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return storage }
+            set { lock.lock(); storage = newValue; lock.unlock() }
+        }
+    }
 
     /// `codex exec` writes progress and the assembled prompt to stdout in some
     /// releases. Its last-message file is the only channel that is safe to show
@@ -122,6 +130,25 @@ enum Assistant {
                                         "~/.claude/local", "~/.codex/bin", "/opt/homebrew/bin", "/usr/local/bin",
                                         "/opt/local/bin", "/usr/bin", "/bin"]
         .map { NSString(string: $0).expandingTildeInPath }
+
+    /// Keep model CLIs functional while preventing unrelated app environment values
+    /// (tokens, proxy settings, diagnostics) from being inherited by child processes.
+    private static func cliEnvironment(executable: String? = nil) -> [String: String] {
+        let source = ProcessInfo.processInfo.environment
+        var paths = searchDirs
+        if let executable {
+            let directory = URL(fileURLWithPath: executable).deletingLastPathComponent().path
+            if !paths.contains(directory) { paths.insert(directory, at: 0) }
+        }
+        var result: [String: String] = [
+            "PATH": paths.joined(separator: ":"),
+            "HOME": source["HOME"] ?? NSHomeDirectory(),
+        ]
+        for key in ["TMPDIR", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "CODEX_HOME"] {
+            if let value = source[key] { result[key] = value }
+        }
+        return result
+    }
 
     static func path(for e: Engine) -> String? {
         let environmentPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
@@ -149,9 +176,7 @@ enum Assistant {
                 func run(_ arguments: [String]) -> String? {
                     let process = Process(); process.executableURL = URL(fileURLWithPath: executable)
                     process.arguments = arguments
-                    var env = ProcessInfo.processInfo.environment
-                    env["PATH"] = (searchDirs + [env["PATH"] ?? ""]).joined(separator: ":")
-                    process.environment = env
+                    process.environment = cliEnvironment(executable: executable)
                     let output = Pipe(); process.standardOutput = output
                     process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
                     do { try process.run() } catch { return nil }
@@ -205,9 +230,7 @@ enum Assistant {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = ["list"]
-                var environment = ProcessInfo.processInfo.environment
-                environment["PATH"] = (searchDirs + [environment["PATH"] ?? ""]).joined(separator: ":")
-                process.environment = environment
+                process.environment = cliEnvironment(executable: executable)
                 let output = Pipe()
                 process.standardOutput = output
                 process.standardError = FileHandle.nullDevice
@@ -249,8 +272,7 @@ enum Assistant {
         if e == .ollama, (e.model ?? "").isEmpty {
             throw AIError.failed("Choose an installed Ollama model in the assistant model picker first.")
         }
-        let env = ProcessInfo.processInfo.environment
-        let pathVar = (searchDirs + [env["PATH"] ?? ""]).joined(separator: ":")
+        let childEnvironment = cliEnvironment(executable: exe)
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
@@ -265,42 +287,56 @@ enum Assistant {
                 // Give it the prompt through its documented `-` input mode so the empty GUI stdin
                 // cannot leak a diagnostic block into the assistant's answer.
                 p.arguments = e.arguments(e == .codex ? "-" : prompt, outputFile: finalMessageURL?.path)
-                var environment = env
-                environment["PATH"] = pathVar
-                p.environment = environment
+                p.environment = childEnvironment
                 let out = Pipe(), err = Pipe()
                 p.standardOutput = out
                 p.standardError = err
                 let input = e == .codex ? Pipe() : nil
                 p.standardInput = input?.fileHandleForReading ?? FileHandle.nullDevice
                 do { try p.run() } catch { cont.resume(throwing: error); return }
-                if let input {
-                    do { try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8)) }
-                    catch { p.terminate(); cont.resume(throwing: error); return }
-                    try? input.fileHandleForWriting.close()
-                }
-                let limit = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 180, execute: limit)
-                // Drain stderr concurrently: Codex writes progress there and can otherwise fill the pipe and stall.
-                let stderr = DataBox()
+                // Start draining both output pipes before writing stdin. A large
+                // mail context can otherwise fill stderr while Codex is still
+                // reading stdin, deadlocking the request before its timeout starts.
+                let output = DataBox(), stderr = DataBox(), timedOut = FlagBox()
                 let drained = DispatchGroup()
+                drained.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    output.data = out.fileHandleForReading.readDataToEndOfFile()
+                    drained.leave()
+                }
                 drained.enter()
                 DispatchQueue.global(qos: .utility).async {
                     stderr.data = err.fileHandleForReading.readDataToEndOfFile()
                     drained.leave()
                 }
-                let data = out.fileHandleForReading.readDataToEndOfFile()
+                let limit = DispatchWorkItem {
+                    guard p.isRunning else { return }
+                    timedOut.value = true
+                    p.terminate()
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 180, execute: limit)
+                let wroteInput = DispatchGroup()
+                if let input {
+                    wroteInput.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        defer { try? input.fileHandleForWriting.close(); wroteInput.leave() }
+                        try? input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
+                    }
+                }
                 p.waitUntilExit()
                 drained.wait()
-                let errData = stderr.data
+                wroteInput.wait()
                 limit.cancel()
-                let stdout = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let errData = stderr.data
+                let stdout = String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalMessage = finalMessageURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 // Never fall back to Codex stdout: it may be a pretty-printed
                 // execution transcript containing the user's prompt.
                 let text = e == .codex ? (finalMessage ?? "") : stdout
-                if p.terminationStatus == 0, !text.isEmpty, !isRunTranscript(text) {
+                if timedOut.value {
+                    cont.resume(throwing: AIError.failed("AckAI timed out after 3 minutes. Your message was not completed; try a shorter request or a faster model."))
+                } else if p.terminationStatus == 0, !text.isEmpty, !isRunTranscript(text) {
                     cont.resume(returning: text)
                 } else {
                     let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

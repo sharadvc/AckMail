@@ -67,7 +67,22 @@ enum ConnectionAudit {
 }
 
 struct ConnectionAuditView: View {
-    @State private var entries = ConnectionAudit.entries()
+    @State private var entries: [ConnectionAuditEntry] = []
+    @State private var loading = true
+    @State private var visibleCount = 50
+    @State private var loadID = UUID()
+
+    private func reload() {
+        loading = true
+        let id = UUID()
+        loadID = id
+        Task {
+            let snapshot = await Task.detached(priority: .utility) { ConnectionAudit.entries() }.value
+            guard loadID == id else { return }
+            entries = snapshot
+            loading = false
+        }
+    }
 
     var body: some View {
         Form {
@@ -75,20 +90,24 @@ struct ConnectionAuditView: View {
                 Text("AckMail records its direct network connections to mail servers and services. It stores host, port, purpose, time, and result only—not message contents, email addresses, or credentials. AI providers launched as separate command-line apps are outside this log.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Button("Refresh") { entries = ConnectionAudit.entries() }
+                    Button("Refresh") { reload() }.disabled(loading)
                     Button("Clear history", role: .destructive) {
+                        loadID = UUID()
                         ConnectionAudit.clear()
                         entries = []
+                        loading = false
                     }
                     Spacer()
                     Text("Last 500 connections").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section {
-                if entries.isEmpty {
+                if loading {
+                    ProgressView("Loading connections…")
+                } else if entries.isEmpty {
                     ContentUnavailableView("No connections yet", systemImage: "network", description: Text("Connections will appear here when AckMail syncs or contacts a service."))
                 } else {
-                    ForEach(entries) { entry in
+                    ForEach(Array(entries.prefix(visibleCount))) { entry in
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: entry.result == "Failed" ? "exclamationmark.circle.fill" : "network")
                                 .foregroundStyle(entry.result == "Failed" ? Theme.warning : Theme.accent)
@@ -104,10 +123,13 @@ struct ConnectionAuditView: View {
                             }
                         }.padding(.vertical, 4)
                     }
+                    if visibleCount < entries.count {
+                        Button("Show more") { visibleCount += 50 }
+                    }
                 }
             } header: { Text("Recent") }
         }
         .formStyle(.grouped)
-        .onAppear { entries = ConnectionAudit.entries() }
+        .onAppear { reload() }
     }
 }

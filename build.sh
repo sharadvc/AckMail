@@ -40,11 +40,11 @@ PLIST
 # Sign with a stable identity so Keychain access survives rebuilds. Ad-hoc signing ("-") changes every build.
 IDENTITY=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)
 if [ -n "$IDENTITY" ]; then
-  codesign --force --sign "$IDENTITY" "$APP/Contents/Frameworks/libboop_core.dylib"
-  codesign --force --sign "$IDENTITY" "$APP"
+  codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/Frameworks/libboop_core.dylib"
+  codesign --force --options runtime --sign "$IDENTITY" "$APP"
 else
   echo "warning: no Apple Development identity found; falling back to ad-hoc signing"
-  codesign --force --sign - "$APP/Contents/Frameworks/libboop_core.dylib"
-  codesign --force --sign - "$APP"
+  codesign --force --options runtime --sign - "$APP/Contents/Frameworks/libboop_core.dylib"
+  codesign --force --options runtime --sign - "$APP"
 fi
 echo "Built $APP"

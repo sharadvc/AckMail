@@ -32,11 +32,10 @@ enum MailCalendarIndex {
     static func events(in messages: [MailMessage], suppliedBodies: [String: Data] = [:]) -> [MailCalendarEvent] {
         var events: [String: MailCalendarEvent] = [:]
         var versions: [String: (sequence: Int, stamp: Date)] = [:]
-        let cachedKeys = OfflineBodyStore.cachedKeys()
         for message in messages.sorted(by: { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }) {
             let supplied = suppliedBodies[message.id]
-            guard supplied != nil || cachedKeys.contains(OfflineBodyStore.cacheKey(for: message.id)) else { continue }
-            guard let raw = supplied ?? OfflineBodyStore.read(message.id), OfflineBodyStore.matches(raw, expectedMessageID: message.messageID) else { continue }
+            guard supplied != nil || OfflineBodyStore.cachedKeys(accountID: message.accountID).contains(OfflineBodyStore.cacheKey(for: message.id, accountID: message.accountID)) else { continue }
+            guard let raw = supplied ?? OfflineBodyStore.read(message.id, accountID: message.accountID), OfflineBodyStore.matches(raw, expectedMessageID: message.messageID) else { continue }
             let parsed = MIME.parse(raw)
             let files = parsed.calendars + parsed.attachments.filter { $0.name.lowercased().hasSuffix(".ics") }.map(\.data)
             for data in files {

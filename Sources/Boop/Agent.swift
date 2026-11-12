@@ -15,13 +15,10 @@ enum MascotMood {
 struct AckMascot: View {
     var thinking = false
     var size: CGFloat = 32
-    var animateEntrance = true
     var mood: MascotMood = .neutral
-    var animateEyes = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animated = false
     @State private var blinking = false
-    @State private var bobbing = false
 
     private static let artwork: NSImage? = {
         guard let url = Bundle.main.url(forResource: "AckMascot", withExtension: "png"),
@@ -44,27 +41,16 @@ struct AckMascot: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.25, style: .continuous))
-        .scaleEffect(reduceMotion || (!thinking && !animateEntrance) ? 1 : (thinking ? (animated ? 1.04 : 0.96) : (animated ? 1 : 0.86)))
-        .rotationEffect(.degrees(reduceMotion || (!thinking && !animateEntrance) ? 0 : (thinking ? (animated ? 3 : -3) : (animated ? 0 : -7))))
-        .offset(y: reduceMotion ? 0 : (thinking ? (animated ? -1 : 1) : (bobbing ? -1.25 : 1.25)))
+        .scaleEffect(thinking && !reduceMotion ? (animated ? 1.025 : 0.985) : 1)
+        .rotationEffect(.degrees(thinking && !reduceMotion ? (animated ? 1.2 : -1.2) : 0))
+        .offset(y: thinking && !reduceMotion ? (animated ? -0.75 : 0.75) : 0)
         .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
         .accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion else { animated = true; return }
-            if thinking {
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { animated = true }
-            } else {
-                if animateEntrance {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.65)) { animated = true }
-                } else {
-                    animated = true
-                }
-                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { bobbing = true }
-            }
-        }
-        .task(id: (animateEyes || thinking) && !reduceMotion) {
+        .task(id: thinking && !reduceMotion) {
+            animated = false
             blinking = false
-            guard (animateEyes || thinking) && !reduceMotion else { return }
+            guard thinking && !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { animated = true }
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 4_800_000_000) } catch { return }
                 withAnimation(.easeInOut(duration: 0.10)) { blinking = true }
@@ -250,9 +236,11 @@ final class ChatModel: ObservableObject {
         busy = true
         status = "Preparing your mail…"
         Task {
+            defer {
+                busy = false
+                status = ""
+            }
             await run()
-            busy = false
-            status = ""
         }
     }
 
@@ -360,6 +348,7 @@ final class ChatModel: ObservableObject {
         var sources: [String] = []
         var retriedToolProtocol = false
         var retriedIncompleteAnswer = false
+        var retriedContextWindow = false
         for _ in 0..<12 {
             let prompt = model.agentPrompt(transcript: transcript, referenceDate: requestStartedAt)
             status = "Thinking…"
@@ -367,6 +356,22 @@ final class ChatModel: ObservableObject {
             do {
                 reply = try await Assistant.run(prompt, engine: model.aiEngine)
             } catch {
+                if !retriedContextWindow && SummaryBudget.isContextFailure(error.localizedDescription) {
+                    retriedContextWindow = true
+                    // Mail headers, prior tool output, and a user-attached PDF
+                    // can collectively exceed a provider's context limit. Retry
+                    // once with the current request and recent evidence intact.
+                    var compacted = transcript.suffix(6).map { entry -> String in
+                        if entry.hasPrefix("User-selected PDF") { return String(entry.suffix(2_000)) }
+                        return String(entry.suffix(1_600))
+                    }
+                    if !compacted.contains(where: { $0 == "User: \(lines.last?.text ?? "")" }) {
+                        compacted.append("User: \(lines.last?.text ?? "")")
+                    }
+                    transcript = compacted
+                    status = "Retrying with a smaller context…"
+                    continue
+                }
                 lines.append(Line(role: .system, text: error.localizedDescription))
                 return
             }
@@ -698,11 +703,50 @@ private struct TranscriptBottomKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+private struct TranscriptScrollInteraction: ViewModifier {
+    let onUserScroll: () -> Void
+    let onScrollIdle: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting || phase == .decelerating {
+                    onUserScroll()
+                } else if phase == .idle {
+                    onScrollIdle()
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct TranscriptBottomTracking: ViewModifier {
+    let onDistanceToBottom: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
+            } action: { _, distance in
+                onDistanceToBottom(distance)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var chat: ChatModel
     @ObservedObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atTranscriptBottom = true
+    @State private var followsActiveTurn = false
+    @State private var userControlsTranscript = false
+    @State private var pendingInitialTranscriptPosition = false
+    @State private var transcriptScrollGeneration = 0
     @State private var input = ""
     @State private var showModels = false
     @State private var ollamaModels: [String] = []
@@ -785,7 +829,7 @@ struct ChatView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            AckMascot(thinking: chat.busy, size: 30, mood: mascotMood, animateEyes: true)
+            AckMascot(size: 30, mood: mascotMood)
             VStack(alignment: .leading, spacing: 1) {
                 Text("AckAI").font(.system(size: 15, weight: .semibold))
                 Text(chat.busy ? (chat.status.isEmpty ? "Working with your mail" : chat.status) : assistantScopeLabel)
@@ -879,7 +923,7 @@ struct ChatView: View {
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
-                    AckMascot(size: 32, mood: mascotMood, animateEyes: true)
+                    AckMascot(size: 32, mood: mascotMood)
                     Text(greeting).font(.system(size: 30, weight: .medium, design: .serif)).foregroundStyle(.white)
                 }
                 Text("Ask about what matters, get a draft, or make a plan. AckAI checks mail before it makes a claim or takes an action.")
@@ -967,29 +1011,67 @@ struct ChatView: View {
                     .padding(.horizontal, 24).padding(.vertical, 22)
                 }
                 .coordinateSpace(name: "assistant-transcript")
+                .modifier(TranscriptBottomTracking { distance in
+                    updateTranscriptBottom(distance: distance, proxy: proxy)
+                })
                 .onPreferenceChange(TranscriptBottomKey.self) { bottom in
-                    let isNearBottom = bottom <= viewport.size.height + 80
-                    if isNearBottom != atTranscriptBottom { atTranscriptBottom = isNearBottom }
+                    if #available(macOS 15.0, *) { return }
+                    // Treat the transcript as pinned only when the sentinel is
+                    // actually at the viewport edge. A large cushion mistakes
+                    // a deliberate partial scroll for the bottom and resumes
+                    // auto-follow while the user is reading.
+                    updateTranscriptBottom(distance: max(0, bottom - viewport.size.height), proxy: proxy)
                 }
+                .modifier(TranscriptScrollInteraction(onUserScroll: {
+                    if !userControlsTranscript {
+                        // A real gesture always wins over auto-follow. Invalidate
+                        // scrolls already queued by message/tool updates before
+                        // SwiftUI can apply them over the user's drag.
+                        transcriptScrollGeneration += 1
+                        pendingInitialTranscriptPosition = false
+                        followsActiveTurn = false
+                        atTranscriptBottom = false
+                    }
+                    userControlsTranscript = true
+                }, onScrollIdle: {
+                    userControlsTranscript = false
+                    if atTranscriptBottom {
+                        // Resume following only when the user deliberately
+                        // returned to the end of the transcript.
+                        followsActiveTurn = chat.busy
+                    }
+                }))
                 .onAppear {
+                    pendingInitialTranscriptPosition = true
                     atTranscriptBottom = true
-                    DispatchQueue.main.async { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+                    requestTranscriptBottom(proxy)
                 }
                 .onChange(of: chat.lines.count) { _, _ in
-                    guard atTranscriptBottom || chat.lines.last?.role == .user else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+                    guard chat.lines.last?.role == .user else { return }
+                    // Re-anchor once for a newly submitted prompt. Tool rows and
+                    // partial results add no scroll commands; turn completion
+                    // performs at most one final follow.
+                    followsActiveTurn = true
+                    atTranscriptBottom = true
+                    requestTranscriptBottom(proxy)
                 }
-                .onChange(of: chat.lines.last?.result) { _, _ in
-                    guard atTranscriptBottom else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+                .onChange(of: chat.busy) { _, busy in
+                    guard !busy, followsActiveTurn, !userControlsTranscript else { return }
+                    atTranscriptBottom = true
+                    requestTranscriptBottom(proxy)
                 }
                 .onChange(of: chat.activeConversationID) { _, _ in
+                    transcriptScrollGeneration += 1
+                    pendingInitialTranscriptPosition = true
+                    userControlsTranscript = false
+                    followsActiveTurn = false
                     atTranscriptBottom = true
-                    DispatchQueue.main.async { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+                    requestTranscriptBottom(proxy)
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if !atTranscriptBottom {
                         Button {
+                            atTranscriptBottom = true
                             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
                         } label: {
                             Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold))
@@ -1001,6 +1083,38 @@ struct ChatView: View {
                             .padding(14)
                     }
                 }
+            }
+        }
+    }
+
+    private func updateTranscriptBottom(distance: CGFloat, proxy: ScrollViewProxy) {
+        // The scroll geometry reports the actual remaining content below the
+        // viewport, avoiding sentinel estimates from lazy tool-card layouts.
+        let isAtBottom = distance <= 12
+        if pendingInitialTranscriptPosition, !userControlsTranscript {
+            if isAtBottom {
+                pendingInitialTranscriptPosition = false
+            } else {
+                requestTranscriptBottom(proxy)
+            }
+        }
+        if !(chat.busy && followsActiveTurn), isAtBottom != atTranscriptBottom {
+            atTranscriptBottom = isAtBottom
+        }
+    }
+
+    /// Coalesce layout-driven follow requests into one nonanimated scroll after
+    /// SwiftUI lays out the latest batch. User interaction increments the same
+    /// generation, cancelling a pending follow before it can override a drag.
+    private func requestTranscriptBottom(_ proxy: ScrollViewProxy) {
+        transcriptScrollGeneration += 1
+        let generation = transcriptScrollGeneration
+        DispatchQueue.main.async {
+            guard generation == transcriptScrollGeneration else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo("transcript-bottom", anchor: .bottom)
             }
         }
     }
@@ -1059,8 +1173,8 @@ struct ChatView: View {
     private func assistantBubble(_ line: ChatModel.Line) -> some View {
         let text = line.text
         return HStack(alignment: .top, spacing: 10) {
-            AckMascot(animateEntrance: chat.busy && line.id == chat.lines.last?.id,
-                      mood: MascotMood.forResponse(text), animateEyes: line.id == chat.lines.last?.id)
+            AckMascot(thinking: chat.busy && line.id == chat.lines.last?.id,
+                      mood: MascotMood.forResponse(text))
             VStack(alignment: .leading, spacing: 7) {
                 Text("ACKAI")
                     .font(.system(size: 9, weight: .bold)).tracking(1.0)

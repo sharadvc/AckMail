@@ -6,14 +6,15 @@ import Foundation
 final class MCPServer {
     private let model: AppModel
     private let outputLock = NSLock()
+    private let input = BoundedLineReader(handle: .standardInput, maximumLineBytes: 1_048_576)
 
     init(model: AppModel) { self.model = model }
 
     func start() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            while let line = readLine() {
-                guard let data = line.data(using: .utf8),
-                      let request = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            guard let self else { return }
+            while let line = try? self.input.readLine() {
+                guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
                 DispatchQueue.main.async { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -185,4 +186,39 @@ final class MCPServer {
         ["name": "send_reply", "description": "Send a reply after the user approves its exact contents. Requires mail-changing actions enabled. Check Sent before retrying uncertain failures.",
          "inputSchema": ["type": "object", "properties": ["id": ["type": "string"], "body": ["type": "string"], "confirm": ["type": "boolean"]], "required": ["id", "body", "confirm"]]]
     ]
+}
+
+/// Bounds each local MCP frame so a malformed or misbehaving client cannot grow
+/// an unbounded String through Swift's `readLine()` implementation.
+private final class BoundedLineReader: @unchecked Sendable {
+    private let handle: FileHandle
+    private let maximumLineBytes: Int
+    private var buffered = Data()
+    private let lock = NSLock()
+
+    init(handle: FileHandle, maximumLineBytes: Int) {
+        self.handle = handle
+        self.maximumLineBytes = maximumLineBytes
+    }
+
+    func readLine() throws -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        while true {
+            if let newline = buffered.firstIndex(of: 0x0A) {
+                let line = Data(buffered[..<newline])
+                buffered.removeSubrange(...newline)
+                guard line.count <= maximumLineBytes else { throw MailError("MCP request exceeded the 1 MiB limit.") }
+                return line.last == 0x0D ? Data(line.dropLast()) : line
+            }
+            guard buffered.count <= maximumLineBytes else { throw MailError("MCP request exceeded the 1 MiB limit.") }
+            guard let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty else {
+                guard !buffered.isEmpty else { return nil }
+                let line = buffered
+                buffered.removeAll(keepingCapacity: false)
+                guard line.count <= maximumLineBytes else { throw MailError("MCP request exceeded the 1 MiB limit.") }
+                return line
+            }
+            buffered.append(chunk)
+        }
+    }
 }
