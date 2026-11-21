@@ -3,7 +3,7 @@ import Foundation
 /// A single inventory drives parsing and the execution gate. Unknown tools fail closed.
 enum AssistantCapabilities {
     static let readOnly: Set<String> = [
-        "list_messages", "search_messages", "read_message", "read_pdf_attachment", "review_mail",
+        "search_local", "list_messages", "search_messages", "read_message", "read_pdf_attachment", "review_mail",
         "list_calendar_events", "list_subscriptions", "prepare_move_plan", "list_mail_activity",
         "list_scheduled", "list_follow_up_reminders", "list_snoozed", "list_labels", "list_drafts",
         "get_message_details", "get_sync_status", "sync_mail", "navigate"
@@ -17,7 +17,8 @@ enum AssistantCapabilities {
     static let all = readOnly.union(critical).union(["prepare_schedule"])
     static let toolGuide = """
     Additional native tools (all respect the selected account scope):
-    - review_mail {"query":"optional search or after:YYYY-MM-DD", "hours":48, "days":7, "unread_only":true, "folder":"inbox", "account":"optional email", "limit":30}: searches AND reads up to 40 matching messages in parallel batches, returns verified content excerpts, explicit coverage/failures and app activity. Use this for reviews/briefings/summaries/deadlines/unread checks; a search result is not a completed review. Read further pages when the excerpt is insufficient.
+    - search_local {"query":"...", "account":"optional email", "folder":"inbox|all|sent|...", "smart_label":"aiNews|finance|travel|updates", "category":"primary|updates|promotions", "unread_only":false, "limit":30}: DEFAULT fast (<100ms) local SQLite FTS5 search across cached headers, bodies, and attachment filenames/text. Supports from:, to:, subject:, body:, after:YYYY-MM-DD, before:YYYY-MM-DD, has:attachment, smart_label:, category:. Prefer search_local first; use search_messages only when older unindexed server history is needed.
+    - review_mail {"query":"optional search or after:YYYY-MM-DD", "hours":48, "days":7, "unread_only":true, "smart_label":"optional", "folder":"inbox", "account":"optional email", "limit":30}: searches AND reads up to 40 matching messages in parallel batches, returns verified content excerpts, explicit coverage/failures and app activity. Use this for reviews/briefings/summaries/deadlines/unread checks; a search result is not a completed review. Read further pages when the excerpt is insufficient.
     - list_mail_activity {"account":"optional email"}: actual scheduled sends, follow-up reminders, snoozed mail, local unsent draft and sync status. These features ARE available; inspect this tool before claiming otherwise.
     - list_scheduled {}, list_follow_up_reminders {}, list_snoozed {}, list_drafts {}, get_sync_status {}: narrower activity listings. Provider drafts use list_messages folder:drafts.
     - get_message_details {"id":"message id"}: labels, category, importance and message metadata.
