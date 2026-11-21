@@ -15,12 +15,13 @@ final class MCPServer {
             guard let self else { return }
             while let line = try? self.input.readLine() {
                 guard let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                DispatchQueue.main.async { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        if let response = await self.handle(request) { self.write(response) }
-                    }
+                let done = DispatchSemaphore(value: 0)
+                Task { @MainActor [weak self] in
+                    defer { done.signal() }
+                    guard let self else { return }
+                    if let response = await self.handle(request) { self.write(response) }
                 }
+                done.wait()
             }
             DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
         }
