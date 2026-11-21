@@ -545,59 +545,56 @@ struct HomeView: View {
 
     // MARK: - AckAI Hero Card
 
-    private let heroTop = Color(red: 0.36, green: 0.30, blue: 0.93)
-    private let heroBottom = Color(red: 0.55, green: 0.32, blue: 0.95)
-
     private var ackAICard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 12) {
-                AckMascot(size: 34, mood: mascotMood)
-                    .padding(5)
-                    .background(Color.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
+                AckMascot(size: 26, mood: mascotMood)
+                    .padding(4)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+                VStack(alignment: .leading, spacing: 1) {
                     Text("AckAI")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(aiAvailable ? Color(red: 0.45, green: 0.95, blue: 0.62) : Color.white.opacity(0.45))
+                            .fill(aiAvailable ? Color(red: 0.20, green: 0.76, blue: 0.42) : Theme.secondary.opacity(0.45))
                             .frame(width: 6, height: 6)
                         Text(aiAvailable ? "Ready" : "Not set up")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.78))
+                            .foregroundStyle(Theme.secondary)
                     }
                 }
                 Spacer(minLength: 0)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text("What should we handle today?")
-                    .font(.system(size: 19, weight: .bold, design: .rounded))
-                    .tracking(-0.3)
-                    .foregroundStyle(.white)
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .tracking(-0.2)
+                    .foregroundStyle(Theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Ask about your mail, or start with a suggestion.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.74))
+                    .foregroundStyle(Theme.secondary)
             }
 
             HStack(spacing: 8) {
                 Image(systemName: "sparkle")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(heroTop)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
                 TextField("Ask AckAI…", text: $askText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.black.opacity(0.85))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.ink)
                     .focused($askFocused)
                     .onSubmit(sendAsk)
                 Button(action: sendAsk) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(canAsk ? Theme.canvas : Theme.secondary)
                         .frame(width: 24, height: 24)
-                        .background(canAsk ? heroTop : Color.black.opacity(0.18), in: Circle())
+                        .background(canAsk ? Theme.ink : Theme.hairline, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canAsk)
@@ -606,10 +603,12 @@ struct HomeView: View {
             .padding(.leading, 12)
             .padding(.trailing, 6)
             .padding(.vertical, 6)
-            .background(Color.white.opacity(0.96), in: Capsule())
-            .overlay(Capsule().strokeBorder(askFocused ? Color.white : Color.white.opacity(0.0), lineWidth: 2))
-            .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
-            .opacity(aiAvailable ? 1 : 0.7)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(askFocused ? Theme.accent.opacity(0.65) : Theme.hairline, lineWidth: 1)
+            )
+            .opacity(aiAvailable ? 1 : 0.65)
             .disabled(!aiAvailable)
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
@@ -633,23 +632,17 @@ struct HomeView: View {
                         Text("Set up an AI engine in Settings")
                         Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
                     }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.accent)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(20)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            ZStack {
-                LinearGradient(colors: [heroTop, heroBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
-                RadialGradient(colors: [Color.white.opacity(0.22), .clear], center: .topTrailing, startRadius: 4, endRadius: 220)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        )
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-        .shadow(color: heroTop.opacity(0.30), radius: 18, y: 8)
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.04), radius: 10, y: 3)
     }
 
     private var canAsk: Bool {
@@ -667,17 +660,19 @@ struct HomeView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
                 Text(LocalizedStringKey(title))
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.ink)
                     .lineLimit(1)
             }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
     }
