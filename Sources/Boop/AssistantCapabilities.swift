@@ -13,7 +13,7 @@ enum AssistantCapabilities {
         "schedule_send", "move_message", "mark_read", "set_follow_up_reminder", "send_email",
         "cancel_scheduled", "reschedule_mail", "snooze_message", "wake_message", "remove_follow_up_reminder",
         "set_message_labels", "set_importance", "set_category", "forward_message", "respond_to_invitation", "save_reply_draft",
-        "create_user_rule"
+        "create_user_rule", "create_calendar_event"
     ]
     static let all = readOnly.union(critical).union(["prepare_schedule"])
     static let toolGuide = """

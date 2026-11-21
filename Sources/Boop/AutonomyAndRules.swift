@@ -37,7 +37,7 @@ enum AutonomyPolicy {
         "send_email", "send_reply", "forward_message", "execute_move_plan",
         "unsubscribe_subscriptions", "respond_to_invitation",
         "schedule_send", "cancel_scheduled", "reschedule_mail",
-        "draft_reply", "compose_draft", "save_reply_draft"
+        "draft_reply", "compose_draft", "save_reply_draft", "create_calendar_event"
     ]
 
     /// Low-risk reversible actions eligible for AUTO_WITH_UNDO when AutonomyMode == .autoWithUndo.

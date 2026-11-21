@@ -357,6 +357,11 @@ enum Main {
             catch { print("Phase 5 test failed: \(error.localizedDescription)"); exit(1) }
             return
         }
+        if CommandLine.arguments.contains("--phase6test") {
+            do { try AttachmentsAndCalendarTests.selfTest() }
+            catch { print("Phase 6 test failed: \(error.localizedDescription)"); exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--richreplytest") {
             do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }
             return

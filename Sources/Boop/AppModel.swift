@@ -3455,6 +3455,23 @@ extension AppModel {
                 }
             }
             return results.joined(separator: "\n")
+        case "create_calendar_event":
+            guard let approval, approval.consume(name: name, arguments: args, scope: AssistantAccountScope(accountID: assistantAccountFilter), context: agentActionDescription(name, args)) else {
+                return "Creating a calendar event requires explicit native confirmation."
+            }
+            let title = str("title").isEmpty ? "Meeting" : str("title")
+            let iso = ISO8601DateFormatter()
+            guard let start = iso.date(from: str("start")) else {
+                return "Provide start as an ISO8601 timestamp with timezone (e.g. 2026-11-22T15:00:00+05:30)."
+            }
+            let end = iso.date(from: str("end")) ?? start.addingTimeInterval(3600)
+            let loc = str("location").isEmpty ? nil : str("location")
+            let notes = str("notes").isEmpty ? nil : str("notes")
+            do {
+                return try await CalendarKitBridge.createEvent(title: title, start: start, end: end, location: loc, notes: notes)
+            } catch {
+                return "Could not create calendar event: \(error.localizedDescription)"
+            }
         case "lookup_contact":
             return await VoiceAndMemoryStore.lookupContact(query: str("query"))
         case "list_user_rules":
