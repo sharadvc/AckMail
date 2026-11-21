@@ -221,6 +221,7 @@ struct MailOrganization: Codable {
     var labels: [String] = []
     var messageLabels: [String: [String]] = [:]
     var categories: [String: MailCategory] = [:]
+    var importanceOverrides: [String: Bool]? = nil
 
     static func key(for message: MailMessage) -> String {
         let id = message.messageID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -253,6 +254,7 @@ struct MailRule: Codable, Identifiable, Hashable {
     var senderContains = ""
     var subjectContains = ""
     var bodyContains = ""
+    var mailingListContains: String? = nil
     var action: MailRuleAction = .archive
 
     var needsBody: Bool { !bodyContains.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -261,7 +263,9 @@ struct MailRule: Codable, Identifiable, Hashable {
         guard enabled, accountID.isEmpty || accountID == message.accountID.uuidString else { return false }
         let sender = senderContains.trimmingCharacters(in: .whitespacesAndNewlines)
         let subject = subjectContains.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sender.isEmpty || !subject.isEmpty || needsBody else { return false }
+        let mailingList = (mailingListContains ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sender.isEmpty || !subject.isEmpty || !mailingList.isEmpty || needsBody else { return false }
+        if !mailingList.isEmpty && !(message.listID ?? "").localizedCaseInsensitiveContains(mailingList) { return false }
         if !sender.isEmpty && !message.sender.localizedCaseInsensitiveContains(sender) && !message.fromAddr.localizedCaseInsensitiveContains(sender) { return false }
         if !subject.isEmpty && !message.subject.localizedCaseInsensitiveContains(subject) { return false }
         return true
@@ -365,23 +369,14 @@ struct MailMessage: Identifiable, Hashable, Codable {
     var listUnsubscribe: String? = nil
     var listUnsubscribePost: String? = nil
     var listID: String? = nil
+    var autoSubmitted: String? = nil
+    var precedence: String? = nil
+    var providerFlagged: Bool? = nil
     var sender: String { fromName.isEmpty ? fromAddr : fromName }
     /// Fast local tab classification. It uses message headers and text already
     /// downloaded to this Mac; it never changes server labels or folder state.
-    var smartCategory: MailCategory {
-        let haystack = "\(fromAddr) \(sender) \(subject) \(preview)".lowercased()
-        let hasUnsubscribe = !(listUnsubscribe?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let promotionSignals = ["newsletter", "marketing", "promotion", "promo", "special offer", "sale", "discount", "coupon", "deal of the", "save up to"]
-        let updateSignals = ["no-reply", "noreply", "notification", "security alert", "verification code", "receipt", "order confirmation", "shipping update", "delivery status", "weekly digest", "account update", "statement"]
-        let transactionalSignals = ["verification code", "security alert", "receipt", "order confirmation", "shipping update", "delivery status", "account update", "statement", "password reset", "one-time", "one time"]
-        if transactionalSignals.contains(where: haystack.contains) { return .updates }
-        if hasUnsubscribe || promotionSignals.contains(where: haystack.contains) { return .promotions }
-        if updateSignals.contains(where: haystack.contains) { return .updates }
-        return .primary
-    }
-    var priority: MailPriority {
-        smartCategory == .promotions ? .other : .important
-    }
+    var smartCategory: MailCategory { MailClassification.decide(self).category }
+    var priority: MailPriority { providerFlagged == true ? .important : .other }
     var threadKey: String {
         let source = references?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let first = source.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
@@ -455,13 +450,13 @@ struct FollowUpReminder: Codable, Identifiable {
     enum State: String, Codable { case waiting, ready, replied, checkFailed }
 }
 
-struct OutgoingAttachment: Codable, Hashable, Identifiable {
+struct OutgoingAttachment: Codable, Hashable, Identifiable, Sendable {
     var id = UUID()
     var name: String
     var data: Data
 }
 
-struct Draft {
+struct Draft: Codable, Sendable {
     var accountID: UUID?
     var fromAddress: String?
     var replyToAddress: String?

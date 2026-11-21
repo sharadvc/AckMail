@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 import Combine
+import Network
 
 private final class MenuBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -28,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var bag = Set<AnyCancellable>()
     private var accountShortcutMonitor: Any?
     private var didPrepareForLaunch = false
+    private let networkMonitor = NWPathMonitor()
+    private var networkFingerprint: String?
+    private var wakeObserver: Any?
+
 
     func applicationDidFinishLaunching(_ n: Notification) {
         prepareForLaunch()
@@ -52,10 +57,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         // A normal resizable window, so every section can be made bigger or smaller.
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
-                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.title = "AckMail"
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        w.titlebarSeparatorStyle = .none
         w.minSize = NSSize(width: 900, height: 560)
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -80,6 +88,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.model.commandPaletteOpen = true
                 return nil
             }
+            if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+               event.keyCode == UInt16(kVK_ANSI_Z), let self, self.model.pendingSendID != nil,
+               !(NSApp.keyWindow?.firstResponder is NSTextView), !(NSApp.keyWindow?.firstResponder is NSTextField) {
+                self.model.undoSend()
+                return nil
+            }
             guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
                   let self,
                   !(NSApp.keyWindow?.firstResponder is NSTextView),
@@ -92,6 +106,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.$unseen.sink { [weak self] _ in DispatchQueue.main.async { self?.updateIcon() } }.store(in: &bag)
         updateIcon()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.model.catchUpAfterInterruption() }
+        }
+        networkMonitor.pathUpdateHandler = { [weak self] path in
+            let fingerprint = "\(path.status)|" + path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map(\.name).sorted().joined(separator: ",")
+            let connected = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                let previous = self.networkFingerprint
+                self.networkFingerprint = fingerprint
+                if connected, let previous, previous != fingerprint { await self.model.catchUpAfterInterruption() }
+            }
+        }
+        networkMonitor.start(queue: DispatchQueue(label: "com.sharad.boop.connectivity", qos: .utility))
         show()
     }
 
@@ -133,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.flushComposerDraft()
+        networkMonitor.cancel()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let accountShortcutMonitor { NSEvent.removeMonitor(accountShortcutMonitor) }
     }
 
@@ -143,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func updateIcon() {
         let n = model.totalUnread
+        NSApp.dockTile.badgeLabel = n > 0 ? n.formatted() : nil
         let img = NSImage(systemSymbolName: n > 0 ? "envelope.badge.fill" : "envelope", accessibilityDescription: "AckMail")
         img?.isTemplate = true
         item.button?.image = img
@@ -294,6 +326,7 @@ enum Main {
             return
         }
         if CommandLine.arguments.contains("--selftest") { SelfTest.run(); return }
+        if CommandLine.arguments.contains("--labeldump") { LabelDump.run(); return }
         if CommandLine.arguments.contains("--richreplytest") {
             do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }
             return
@@ -301,6 +334,14 @@ enum Main {
         if CommandLine.arguments.contains("--featuretest") { SelfTest.featureTest(); return }
         if CommandLine.arguments.contains("--summarytest") {
             Task { @MainActor in await SelfTest.summaryTest(); exit(0) }
+            dispatchMain()
+        }
+        if CommandLine.arguments.contains("--queuetest") {
+            Task { @MainActor in await SelfTest.queueTest(); exit(0) }
+            dispatchMain()
+        }
+        if CommandLine.arguments.contains("--reviewtest") {
+            Task { @MainActor in await SelfTest.reviewTest(); exit(0) }
             dispatchMain()
         }
         if CommandLine.arguments.contains("--modeltest") {

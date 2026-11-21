@@ -76,7 +76,7 @@ struct CommandPalette: View {
                                     Image(systemName: command.symbol)
                                         .foregroundStyle(Theme.accent)
                                         .frame(width: 30, height: 30)
-                                        .background(Theme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                                        .background(Theme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     Text(command.title).font(.system(size: 13, weight: .medium))
                                     Spacer()
                                     Image(systemName: "arrow.up.left").font(.system(size: 10)).foregroundStyle(Theme.secondary)

@@ -1,0 +1,17 @@
+{
+  "chatgpt": {
+    "url": "https://chatgpt.com/cdn/assets/favicon-48x48.7d42b2e65f.png",
+    "file": "chatgpt-official.png",
+    "sha256": "b113a53f2188572f0b56eb6a923198426864d816c7deab16d1dcb3dc96da1771"
+  },
+  "gemini": {
+    "url": "https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png",
+    "file": "gemini-official.png",
+    "sha256": "5e7cfecaa53f4f65a313fe89b0f389548126544a78fad8489510c70ae641a4a1"
+  },
+  "claude": {
+    "url": "https://claude.com/icon.png",
+    "file": "claude-official.png",
+    "sha256": "733f24f4c52acb15eb0fbded1cf40eb42b4ba8e62b882acac70b6234b50919a8"
+  }
+}

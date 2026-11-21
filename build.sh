@@ -34,6 +34,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><false/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>AckMail adds an invitation to your calendar only when you click Add to Calendar. Existing events are not read.</string>
 <key>NSContactsUsageDescription</key><string>AckMail uses local Contacts photos to help you recognize email senders. Contact details and images stay on this Mac.</string>
 </dict></plist>
 PLIST

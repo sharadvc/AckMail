@@ -58,13 +58,12 @@ enum Assistant {
             }
         }
         /// Model names the user picked for this engine ("" or missing = the CLI's default).
-        /// Claude defaults to Haiku, the fastest model. Other engines use their own default.
+        /// CLI tools use their own configured model unless the user overrides it.
         var model: String? {
             let m = (UserDefaults.standard.dictionary(forKey: "aiModels") as? [String: String])?[rawValue]?
                 .trimmingCharacters(in: .whitespaces) ?? ""
             if !m.isEmpty { return m }
             switch self {
-            case .claude: return "claude-haiku-5-5"
             case .openAIAPI: return "gpt-6-astra"
             case .anthropicAPI: return "claude-sonnet-5-5"
             case .geminiAPI: return "gemini-3.8-flash"
@@ -150,19 +149,38 @@ enum Assistant {
         return result
     }
 
+    /// File discovery only: never invokes login shells or reads another app's credential files.
+    static func executablePath(named name: String, directories: [String]) -> String? {
+        for directory in directories {
+            let candidate = URL(fileURLWithPath: directory).appendingPathComponent(name).path
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory), !isDirectory.boolValue,
+               FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        return nil
+    }
+
     static func path(for e: Engine) -> String? {
+        guard !e.isAPI else { return nil }
         let environmentPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let nvm = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".nvm/versions/node")
+        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: nvm.path)) ?? []).sorted().reversed().prefix(32)
+        let nodeBins = versions.map { nvm.appendingPathComponent($0).appendingPathComponent("bin").path }
         var seen = Set<String>()
-        let dirs = (searchDirs + environmentPaths).filter { seen.insert($0).inserted }
-        return dirs.map { "\($0)/\(e.rawValue)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let dirs = (searchDirs + environmentPaths + nodeBins).filter { seen.insert($0).inserted }
+        return executablePath(named: e.rawValue, directories: dirs)
     }
 
     static var installed: [Engine] { Engine.allCases.filter { !$0.isAPI && path(for: $0) != nil } }
     static var selectable: [Engine] { installed + Engine.allCases.filter(\.isAPI) }
     static var configured: [Engine] { installed + Engine.allCases.filter { $0.apiKeyID.map { Keychain.get($0) != nil } ?? false } }
-    static var preferred: Engine? { configured.first }
+    static var preferred: Engine? {
+        installed.first ?? Engine.allCases.first { engine in
+            engine.isAPI && (engine.apiKeyID.flatMap(Keychain.get)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        }
+    }
     static func canRun(_ engine: Engine?) -> Bool {
-        guard let engine else { return !configured.isEmpty }
+        guard let engine else { return preferred != nil }
         if engine.isAPI { return engine.apiKeyID.map { Keychain.get($0) != nil } ?? false }
         return path(for: engine) != nil
     }
@@ -252,23 +270,30 @@ enum Assistant {
     }
 
     /// Runs one prompt through the chosen engine (or the first installed one) and returns its text output.
-    static func run(_ prompt: String, engine: Engine?) async throws -> String {
-        let e: Engine
-        if let engine {
-            if engine.isAPI {
-                guard let keyID = engine.apiKeyID, let key = Keychain.get(keyID), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw AIError.failed("Add an API key for \(engine.title) in Settings → AI Assistant. The key is stored in macOS Keychain.")
-                }
-                return try await runAPI(prompt, engine: engine, key: key)
-            }
-            guard path(for: engine) != nil else { throw AIError.failed("\(engine.title) is selected but is not installed or could not be found in PATH.") }
-            e = engine
-        } else if let first = preferred {
-            e = first
-        } else {
-            throw AIError.noEngine
+    static func run(_ prompt: String, engine: Engine?, timeout: TimeInterval = 180) async throws -> String {
+        let selected = engine ?? preferred
+        do {
+            let result = try await runRaw(prompt, engine: engine, timeout: timeout)
+            if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
+            if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
+            return result
+        } catch {
+            let notice = AssistantProviderNotice.parse(error.localizedDescription)
+            if let selected { await AssistantProviderStatus.shared.record(selected, notice: notice) }
+            throw AIError.failed(notice.message)
         }
-        guard let exe = path(for: e) else { throw AIError.noEngine }
+    }
+
+    private static func runRaw(_ prompt: String, engine: Engine?, timeout: TimeInterval = 180) async throws -> String {
+        let timeout = timeout.isFinite ? min(180, max(5, timeout)) : 180
+        guard let e = engine ?? preferred else { throw AIError.noEngine }
+        if e.isAPI {
+            guard let keyID = e.apiKeyID, let key = Keychain.get(keyID), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AIError.failed("Add an API key for \(e.title) in Settings → AI Assistant. The key is stored in macOS Keychain.")
+            }
+            return try await runAPI(prompt, engine: e, key: key, timeout: timeout)
+        }
+        guard let exe = path(for: e) else { throw AIError.failed("\(e.title) is selected but is not installed or could not be found in PATH.") }
         if e == .ollama, (e.model ?? "").isEmpty {
             throw AIError.failed("Choose an installed Ollama model in the assistant model picker first.")
         }
@@ -314,7 +339,7 @@ enum Assistant {
                     timedOut.value = true
                     p.terminate()
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 180, execute: limit)
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
                 let wroteInput = DispatchGroup()
                 if let input {
                     wroteInput.enter()
@@ -335,7 +360,7 @@ enum Assistant {
                 // execution transcript containing the user's prompt.
                 let text = e == .codex ? (finalMessage ?? "") : stdout
                 if timedOut.value {
-                    cont.resume(throwing: AIError.failed("AckAI timed out after 3 minutes. Your message was not completed; try a shorter request or a faster model."))
+                    cont.resume(throwing: AIError.failed("AckAI timed out after \(Int(timeout)) seconds. Your message was not completed; try a shorter request or a faster model."))
                 } else if p.terminationStatus == 0, !text.isEmpty, !isRunTranscript(text) {
                     cont.resume(returning: text)
                 } else {
@@ -346,20 +371,20 @@ enum Assistant {
                         cont.resume(throwing: AIError.failed("Codex returned run diagnostics instead of a final response. AckMail ignored it; please try again."))
                     } else {
                         let fallback = e == .codex && msg.isEmpty ? "Codex did not write a final response. No mail action was performed; please try again." : "\(e.title) returned nothing."
-                        cont.resume(throwing: AIError.failed(msg.isEmpty ? fallback : String(msg.prefix(300))))
+                        cont.resume(throwing: AIError.failed(msg.isEmpty ? fallback : AssistantProviderNotice.parse(msg + "\n" + stdout).message))
                     }
                 }
             }
         }
     }
 
-    private static func runAPI(_ prompt: String, engine: Engine, key: String) async throws -> String {
+    private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval) async throws -> String {
         guard let url = engine.endpointURL, let host = engine.endpointHost else { throw AIError.failed("Invalid endpoint for \(engine.title).") }
         let model = engine.model ?? ""
         guard !model.isEmpty else { throw AIError.failed("Enter a model ID for \(engine.title) in Settings → AI Assistant.") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 150
+        request.timeoutInterval = min(150, timeout)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var payload: [String: Any]
         switch engine {
@@ -387,7 +412,7 @@ enum Assistant {
                 let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 let error = object?["error"] as? [String: Any]
                 let message = (error?["message"] as? String) ?? (error?["status"] as? String) ?? "HTTP \(http?.statusCode ?? 0)"
-                throw AIError.failed("\(engine.title) request failed: \(String(message.prefix(260)))")
+                throw AIError.failed(AssistantProviderNotice.parse("HTTP \(http?.statusCode ?? 0): " + message + (http?.value(forHTTPHeaderField: "Retry-After").map { "\nRetry after " + $0 + " seconds" } ?? "")).message)
             }
             guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                 throw AIError.failed("\(engine.title) returned an unreadable response.")

@@ -1,11 +1,22 @@
 import SwiftUI
 
-/// The mail cockpit: a concise starting point for deciding what to do next.
+/// The mail cockpit: a refined, high-clarity starting point for deciding what to do next.
 struct HomeView: View {
     @ObservedObject var model: AppModel
-    private let successTint = Color(red: 0.25, green: 0.70, blue: 0.48)
+    @State private var aiAvailable = false
+    @State private var askText = ""
+    @State private var contentWidth: CGFloat = 1000
+    private var twoColumn: Bool { contentWidth >= 700 }
+    @FocusState private var askFocused: Bool
+    private var scopedAccounts: [Account] { model.accounts.filter { model.filter == nil || $0.id == model.filter } }
+    private var scopedErrors: [String] { scopedAccounts.compactMap { model.errors[$0.id] ?? model.backfillErrors[$0.id] } }
+    private let successTint = Color(red: 0.16, green: 0.68, blue: 0.44)
 
-    private var upcomingScheduled: [ScheduledMail] { model.scheduled.sorted { $0.sendAt < $1.sendAt } }
+    private var upcomingScheduled: [ScheduledMail] {
+        model.scheduled
+            .filter { $0.lastTried == nil && (model.filter == nil || $0.accountID == model.filter) }
+            .sorted { $0.sendAt < $1.sendAt }
+    }
     private var priorityUnread: [MailMessage] { Array(model.latestUnread.prefix(4)) }
     private var followUps: [MailMessage] { Array(model.waitingReplies.prefix(3)) }
     private var mascotMood: MascotMood {
@@ -16,39 +27,72 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 22) {
                 header
                 focusSummary
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 18) {
-                        priorityCard.frame(maxWidth: .infinity, alignment: .top)
-                        sidebarStack.frame(width: 310, alignment: .top)
+                smartLabelsStrip
+                if twoColumn {
+                    HStack(alignment: .top, spacing: 20) {
+                        VStack(spacing: 20) {
+                            priorityCard
+                            recentMailCard
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        railStack(includeAI: true)
+                            .frame(width: 320, alignment: .top)
                     }
-                    .frame(minWidth: 780)
-                    VStack(spacing: 18) {
+                } else {
+                    VStack(spacing: 20) {
+                        ackAICard
                         priorityCard
-                        sidebarStack
+                        recentMailCard
+                        railStack(includeAI: false)
                     }
                 }
             }
-            .padding(28)
-            .frame(maxWidth: 1060, alignment: .leading)
+            .padding(.horizontal, 26)
+            .padding(.top, 22)
+            .padding(.bottom, 34)
+            .frame(maxWidth: 1340, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { contentWidth = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, width in contentWidth = width }
+                }
+            )
         }
-        .background(Theme.canvas)
+        .scrollIndicators(.hidden)
+        .background(Theme.sidebar)
+        .task(id: model.aiEngine) {
+            let engine = model.aiEngine
+            aiAvailable = (try? await AppModel.background(qos: .utility) { Assistant.canRun(engine) }) ?? false
+        }
     }
 
+    // MARK: - Header
+
     private var header: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(greeting).font(.system(size: 28, weight: .bold, design: .rounded))
-                Text(Date().formatted(.dateTime.weekday(.wide).month(.wide).day()))
-                    .font(.system(size: 13)).foregroundStyle(Theme.secondary)
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(LocalizedStringKey(greeting))
+                    .font(.system(size: 27, weight: .bold, design: .rounded))
+                    .tracking(-0.4)
+                    .foregroundStyle(Color.primary)
+                Text(Date().formatted(.dateTime.weekday(.wide).month(.wide).day().locale(AppLanguage.locale(for: UserDefaults.standard.string(forKey: "ackmail.appLanguage") ?? "system"))))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: 16)
             syncStatus
             Button { model.compose() } label: {
-                Label("Compose", systemImage: "square.and.pencil").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 7) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("Compose")
+                        .font(.system(size: 13, weight: .semibold))
+                }
             }
             .buttonStyle(HomeActionButtonStyle(prominent: true))
             .help("Compose a new email")
@@ -57,21 +101,35 @@ struct HomeView: View {
 
     private var syncStatus: some View {
         HStack(spacing: 7) {
-            Image(systemName: model.loading ? "arrow.triangle.2.circlepath" : (model.errors.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(model.errors.isEmpty ? successTint : Theme.warning)
-            Text(syncLabel).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondary)
+            ZStack {
+                Circle()
+                    .fill((scopedErrors.isEmpty ? successTint : Theme.warning).opacity(0.18))
+                    .frame(width: 16, height: 16)
+                Circle()
+                    .fill(scopedErrors.isEmpty ? successTint : Theme.warning)
+                    .frame(width: 7, height: 7)
+            }
+            Text(LocalizedStringKey(syncLabel))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
-        .background(Theme.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.hairline))
-        .accessibilityLabel(syncLabel)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Theme.canvas, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.03), radius: 6, y: 2)
+        .accessibilityLabel(AppLanguage.text(syncLabel))
     }
 
     private var syncLabel: String {
-        if !model.errors.isEmpty { return "Sync needs attention" }
+        if scopedAccounts.isEmpty { return "No account connected" }
+        if !scopedErrors.isEmpty { return "Sync needs attention" }
         if model.loading { return "Syncing mail" }
-        return model.updated.map { "Synced \($0.formatted(.relative(presentation: .named)))" } ?? "Not synced yet"
+        if scopedAccounts.contains(where: { model.backfilling.contains($0.id) }) { return "Indexing mail history" }
+        guard scopedAccounts.allSatisfy({ model.lastAccountSync[$0.id] != nil }),
+              let date = scopedAccounts.compactMap({ model.lastAccountSync[$0.id] }).min() else { return "Waiting for inbox sync" }
+        return AppLanguage.format("Inbox updated %@", date.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: UserDefaults.standard.string(forKey: "ackmail.appLanguage") ?? "system"))))
     }
 
     private var greeting: String {
@@ -82,54 +140,73 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Decision layer
+    // MARK: - KPI Metric Cards
 
     private var focusSummary: some View {
-        HStack(spacing: 12) {
-            focusButton(value: actionCount.formatted(), label: "need your attention", symbol: "checklist", tint: Theme.accent) { model.show(.inbox) }
-            Divider().frame(height: 38)
-            focusButton(value: model.receivedTodayCount.formatted(), label: "received today", symbol: "tray.and.arrow.down", tint: successTint) { model.show(.inbox) }
-            Divider().frame(height: 38)
-            focusButton(value: upcomingScheduled.count.formatted(), label: upcomingScheduled.isEmpty ? "scheduled sends" : "scheduled to send", symbol: "clock.arrow.circlepath", tint: Theme.warning) { model.detail = .scheduled }
+        HStack(spacing: 14) {
+            HomeMetricTile(
+                value: actionCount.formatted(),
+                label: "Need attention",
+                caption: actionCount == 0 ? "All caught up" : "Priority & follow-ups",
+                symbol: "checklist",
+                tint: Theme.accent
+            ) { model.show(.inbox) }
+
+            HomeMetricTile(
+                value: model.receivedTodayCount.formatted(),
+                label: "Received today",
+                caption: scopedAccounts.count == 1 ? (scopedAccounts.first?.email ?? "Inbox") : "Across \(scopedAccounts.count) accounts",
+                symbol: "tray.and.arrow.down.fill",
+                tint: successTint
+            ) { model.show(.inbox) }
+
+            HomeMetricTile(
+                value: upcomingScheduled.count.formatted(),
+                label: upcomingScheduled.isEmpty ? "Scheduled sends" : "Scheduled to send",
+                caption: upcomingScheduled.first.map { "Next \($0.sendAt.formatted(date: .abbreviated, time: .shortened))" } ?? "Nothing queued",
+                symbol: "clock.fill",
+                tint: Theme.warning
+            ) { model.detail = .scheduled }
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline))
     }
 
     private var actionCount: Int { priorityUnread.count + followUps.count }
 
-    private func focusButton(value: String, label: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint)
-                    .frame(width: 24, height: 24)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(value).font(.system(size: 17, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text(label).font(.system(size: 11)).foregroundStyle(Theme.secondary).lineLimit(1)
+    // MARK: - Smart Labels Strip
+
+    private var smartLabelsStrip: some View {
+        HStack(spacing: 12) {
+            ForEach(SmartLabel.allCases) { label in
+                HomeSmartLabelTile(
+                    label: label,
+                    total: model.smartLabelCount(label, in: model.filter),
+                    unread: model.smartLabelUnreadCount(label, in: model.filter)
+                ) {
+                    model.showSmartLabel(label)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(HomeMetricButtonStyle())
-        .accessibilityLabel("\(value) \(label)")
     }
 
-    // MARK: - Main action queue
+    // MARK: - Main Action Queue
 
     private var priorityCard: some View {
         homeCard("Needs your attention", subtitle: prioritySubtitle) {
             if priorityUnread.isEmpty && followUps.isEmpty {
                 calmInbox
             } else {
-                if !priorityUnread.isEmpty {
-                    sectionLabel("Unread")
-                    priorityList(priorityUnread, badge: nil)
-                }
-                if !priorityUnread.isEmpty && !followUps.isEmpty { Divider().padding(.vertical, 4) }
-                if !followUps.isEmpty {
-                    sectionLabel("Waiting for reply")
-                    priorityList(followUps, badge: "Follow up")
+                VStack(alignment: .leading, spacing: 8) {
+                    if !priorityUnread.isEmpty {
+                        sectionLabel("Important unread")
+                        priorityList(priorityUnread, badge: nil, badgeTint: Theme.accent)
+                    }
+                    if !priorityUnread.isEmpty && !followUps.isEmpty {
+                        Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 6)
+                    }
+                    if !followUps.isEmpty {
+                        sectionLabel("Waiting for reply")
+                        priorityList(followUps, badge: "Follow up", badgeTint: Theme.warning)
+                    }
                 }
             }
         }
@@ -137,129 +214,426 @@ struct HomeView: View {
 
     private var prioritySubtitle: String {
         let total = actionCount
-        return total == 0 ? "Nothing needs a response right now" : "\(total) item\(total == 1 ? "" : "s") to review"
+        return total == 0 ? AppLanguage.text("No recent priority items found") : AppLanguage.format("%lld items to review", total)
     }
 
     private func sectionLabel(_ title: String) -> some View {
-        Text(title.uppercased()).font(.system(size: 10, weight: .bold)).tracking(0.8).foregroundStyle(Theme.secondary)
+        Text(AppLanguage.text(title).uppercased())
+            .font(.system(size: 10, weight: .bold))
+            .tracking(0.8)
+            .foregroundStyle(Theme.secondary.opacity(0.85))
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
     }
 
-    private func priorityList(_ messages: [MailMessage], badge: String?) -> some View {
-        VStack(spacing: 0) {
+    private func priorityList(_ messages: [MailMessage], badge: String?, badgeTint: Color) -> some View {
+        VStack(spacing: 2) {
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                mailRow(message, badge: badge)
-                if index < messages.count - 1 { Divider().padding(.leading, 52) }
+                mailRow(message, badge: badge, badgeTint: badgeTint)
+                if index < messages.count - 1 {
+                    Rectangle().fill(Theme.hairline.opacity(0.75)).frame(height: 1).padding(.leading, 54)
+                }
             }
         }
     }
 
     private var calmInbox: some View {
-        HStack(spacing: 11) {
-            Image(systemName: "checkmark.seal.fill").font(.system(size: 24)).foregroundStyle(successTint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("You’re caught up").font(.system(size: 13, weight: .semibold))
-                Text("No unread messages or follow-ups need attention.").font(.system(size: 12)).foregroundStyle(Theme.secondary)
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(successTint.opacity(0.12)).frame(width: 40, height: 40)
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(successTint)
             }
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text("No recent priority items")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text("Other unread mail may still be in your Inbox.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.secondary)
+            }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 
-    private func mailRow(_ message: MailMessage, badge: String?) -> some View {
+    private func mailRow(_ message: MailMessage, badge: String?, badgeTint: Color) -> some View {
         Button { model.open(message) } label: {
-            HStack(spacing: 11) {
-                MailAvatar(name: message.sender, email: message.fromAddr, size: 32)
+            HStack(spacing: 12) {
+                MailAvatar(name: message.sender, email: message.fromAddr, size: 34)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 7) {
-                        Text(message.subject.isEmpty ? "(no subject)" : message.subject).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        if !message.isRead && badge == nil {
+                            Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                        }
+                        Text(message.subject.isEmpty ? "(no subject)" : message.subject)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
                         if let badge {
-                            Text(badge).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.warning)
-                                .padding(.horizontal, 6).padding(.vertical, 2).background(Theme.warning.opacity(0.12), in: Capsule())
+                            Text(badge)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(badgeTint)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(badgeTint.opacity(0.12), in: Capsule())
+                                .fixedSize()
                         }
                     }
-                    Text(message.sender).font(.system(size: 11.5)).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(message.sender.isEmpty ? message.fromAddr : message.sender)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 10)
                 if let date = message.date {
-                    Text(date.formatted(.dateTime.month(.abbreviated).day().hour().minute())).font(.system(size: 10.5)).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(shortDate(date))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary.opacity(0.9))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary.opacity(0.7))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.secondary.opacity(0.45))
             }
-            .padding(.horizontal, 2).padding(.vertical, 10).contentShape(Rectangle())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .buttonStyle(HomeRowButtonStyle())
-        .accessibilityLabel("Open \(message.subject.isEmpty ? "untitled email" : message.subject)")
+        .accessibilityLabel(AppLanguage.format("Open %@", message.subject.isEmpty ? AppLanguage.text("Untitled email") : message.subject))
     }
 
-    // MARK: - Right rail
+    // MARK: - Right Rail
 
-    private var sidebarStack: some View {
+    private var sidebarStack: some View { railStack(includeAI: true) }
+
+    private func railStack(includeAI: Bool) -> some View {
         VStack(spacing: 18) {
-            if !upcomingScheduled.isEmpty { scheduledCard }
-            ackAICard
-            if !model.errors.isEmpty { syncIssueCard }
+            if includeAI { ackAICard }
+            scheduledCard
+            accountHealthCard
+            if !model.draft.to.isEmpty || !model.draft.subject.isEmpty || !model.draft.attachments.isEmpty { draftCard }
+            if !failedScheduled.isEmpty { deliveryReviewCard }
+            if !scopedErrors.isEmpty { syncIssueCard }
+        }
+    }
+
+    private var recentMailCard: some View {
+        homeCard("Recent inbox", subtitle: "Latest mail across your selected accounts", actionTitle: "Open inbox") { model.show(.inbox) } content: {
+            if model.homeRecentInbox.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: model.loading ? "arrow.triangle.2.circlepath" : "tray")
+                        .foregroundStyle(Theme.secondary)
+                    Text(model.loading ? "Fetching your inbox…" : "No inbox mail indexed yet")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .padding(.vertical, 14)
+                if model.accounts.isEmpty {
+                    Button("Connect an account") { model.detail = .addAccount }
+                        .buttonStyle(HomeActionButtonStyle())
+                }
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(Array(model.homeRecentInbox.enumerated()), id: \.element.id) { index, message in
+                        mailRow(message, badge: message.isRead ? nil : "Unread", badgeTint: Theme.accent)
+                        if index + 1 < model.homeRecentInbox.count {
+                            Rectangle().fill(Theme.hairline.opacity(0.75)).frame(height: 1).padding(.leading, 54)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var accountHealthCard: some View {
+        homeCard("Accounts & sync", actionTitle: "Manage") { model.detail = .settings } content: {
+            VStack(spacing: 10) {
+                ForEach(model.accounts.filter { model.filter == nil || $0.id == model.filter }) { account in
+                    let unread = model.unread(in: account.id)
+                    let hasError = model.errors[account.id] != nil
+                    HStack(alignment: .center, spacing: 11) {
+                        ProviderMark(preset: account.preset, size: 22)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            Text(account.email)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                            Text(model.errors[account.id] ?? model.backfillErrors[account.id] ?? model.syncProgress[account.id] ?? "\(model.loadedCount(for: account.id).formatted()) indexed")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(hasError ? Theme.warning : Theme.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if model.backfilling.contains(account.id) {
+                            ProgressView().controlSize(.mini)
+                        } else if unread > 0 {
+                            Text(unread.formatted())
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                                .monospacedDigit()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Theme.accent.opacity(0.11), in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Theme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+        }
+    }
+
+    private var draftCard: some View {
+        homeCard("Continue writing") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(model.draft.subject.isEmpty ? "Unfinished draft" : model.draft.subject)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(2)
+                if !model.draft.to.isEmpty {
+                    Text(model.draft.to)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Button("Resume draft") { model.compose() }
+                    .buttonStyle(HomeActionButtonStyle())
+            }
+        }
+    }
+
+    private var failedScheduled: [ScheduledMail] {
+        model.scheduled.filter { $0.lastTried != nil && $0.id != model.sendingItemID && (model.filter == nil || $0.accountID == model.filter) }
+    }
+
+    private var deliveryReviewCard: some View {
+        homeCard("Delivery needs review") {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("\(failedScheduled.count) queued message(s) need review", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.warning)
+                Text("Check Sent before retrying an uncertain delivery.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondary)
+                Button("Review scheduled mail") { model.detail = .scheduled }
+                    .buttonStyle(HomeActionButtonStyle())
+            }
         }
     }
 
     private var scheduledCard: some View {
         homeCard("Next scheduled sends", actionTitle: "View all") { model.detail = .scheduled } content: {
             if upcomingScheduled.isEmpty {
-                HStack(spacing: 9) {
-                    Image(systemName: "clock").foregroundStyle(Theme.secondary)
-                    Text("Nothing is scheduled to send.").font(.system(size: 12)).foregroundStyle(Theme.secondary)
-                }.padding(.vertical, 5)
+                HStack(spacing: 10) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.secondary.opacity(0.8))
+                        .frame(width: 28, height: 28)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Nothing scheduled")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color.primary.opacity(0.82))
+                        Text("Schedule sends from Compose or Reply")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
             } else {
-                ForEach(upcomingScheduled.prefix(3)) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.subject.isEmpty ? "(no subject)" : item.subject).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                        HStack(spacing: 5) {
-                            Image(systemName: item.lastError == nil ? "clock" : "exclamationmark.triangle")
-                            Text(item.lastError == nil ? item.sendAt.formatted(date: .abbreviated, time: .shortened) : "Needs attention")
-                            Spacer()
-                            Text(item.to).lineLimit(1)
+                VStack(spacing: 8) {
+                    ForEach(upcomingScheduled.prefix(3)) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.subject.isEmpty ? "(no subject)" : item.subject)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(1)
+                            HStack(spacing: 5) {
+                                Image(systemName: item.lastError == nil ? "clock" : "exclamationmark.triangle")
+                                Text(item.lastError == nil ? item.sendAt.formatted(date: .abbreviated, time: .shortened) : "Needs attention")
+                                Spacer()
+                                Text(item.to).lineLimit(1)
+                            }
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(item.lastError == nil ? Theme.secondary : Theme.warning)
                         }
-                        .font(.system(size: 10.5)).foregroundStyle(item.lastError == nil ? Theme.secondary : Theme.warning)
-                    }.padding(.vertical, 5)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Theme.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
                 }
             }
         }
     }
 
+    // MARK: - AckAI Hero Card
+
+    private let heroTop = Color(red: 0.36, green: 0.30, blue: 0.93)
+    private let heroBottom = Color(red: 0.55, green: 0.32, blue: 0.95)
+
     private var ackAICard: some View {
-        homeCard("AckAI") {
-            HStack(alignment: .top, spacing: 11) {
-                AckMascot(size: 38, mood: mascotMood)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Start with a mail plan").font(.system(size: 13, weight: .semibold))
-                    Text("AckAI spots decisions, deadlines, and current replies worth your time.")
-                        .font(.system(size: 11.5)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 12) {
+                AckMascot(size: 34, mood: mascotMood)
+                    .padding(5)
+                    .background(Color.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AckAI")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(aiAvailable ? Color(red: 0.45, green: 0.95, blue: 0.62) : Color.white.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                        Text(aiAvailable ? "Ready" : "Not set up")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("What should we handle today?")
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .tracking(-0.3)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Ask about your mail, or start with a suggestion.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.74))
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(heroTop)
+                TextField("Ask AckAI…", text: $askText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .focused($askFocused)
+                    .onSubmit(sendAsk)
+                Button(action: sendAsk) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(canAsk ? heroTop : Color.black.opacity(0.18), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canAsk)
+                .accessibilityLabel("Send to AckAI")
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.96), in: Capsule())
+            .overlay(Capsule().strokeBorder(askFocused ? Color.white : Color.white.opacity(0.0), lineWidth: 2))
+            .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+            .opacity(aiAvailable ? 1 : 0.7)
+            .disabled(!aiAvailable)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                aiQuickPromptChip("Plan my day", symbol: "sparkles") { startDailyPlan() }
+                aiQuickPromptChip("Summarize unread", symbol: "text.alignleft") {
+                    runQuickPrompt("Summarize my most important unread emails from the last 48 hours with clear bullets and sender names.")
+                }
+                aiQuickPromptChip("Find deadlines", symbol: "calendar.badge.clock") {
+                    runQuickPrompt("Check my recent emails for upcoming deadlines, bills due, meetings, or response dates and list them chronologically.")
+                }
+                aiQuickPromptChip("Needs a reply", symbol: "arrowshape.turn.up.left") {
+                    runQuickPrompt("Which recent emails are waiting for my reply? List them by urgency with sender and a one-line reason.")
                 }
             }
-            Button { startDailyPlan() } label: {
-                Label("Plan my mail today", systemImage: "sparkles").font(.system(size: 12.5, weight: .semibold)).frame(maxWidth: .infinity)
-            }
-            .buttonStyle(HomeActionButtonStyle(prominent: true))
-            .disabled(!Assistant.canRun(model.aiEngine) || model.chat.busy)
-            .help("Ask AckAI to create a focused plan from your mail")
-            if !Assistant.canRun(model.aiEngine) {
-                Text("Set up an AI engine in Settings to use AckAI.").font(.system(size: 10.5)).foregroundStyle(Theme.secondary)
+            .disabled(!aiAvailable || model.chat.busy)
+            .opacity(aiAvailable ? 1 : 0.6)
+
+            if !aiAvailable {
+                Button { model.detail = .settings } label: {
+                    HStack(spacing: 4) {
+                        Text("Set up an AI engine in Settings")
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
             }
         }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(
+            ZStack {
+                LinearGradient(colors: [heroTop, heroBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+                RadialGradient(colors: [Color.white.opacity(0.22), .clear], center: .topTrailing, startRadius: 4, endRadius: 220)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+        .shadow(color: heroTop.opacity(0.30), radius: 18, y: 8)
+    }
+
+    private var canAsk: Bool {
+        aiAvailable && !model.chat.busy && !askText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func sendAsk() {
+        let text = askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canAsk else { return }
+        askText = ""
+        runQuickPrompt(text)
+    }
+
+    private func aiQuickPromptChip(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(LocalizedStringKey(title))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func startDailyPlan() {
+        runQuickPrompt("Review my mail for today and give me a short action plan. Identify only: decisions I need to make, deadlines with dates, emails that need a reply, and scheduled sends or follow-ups that need attention. Read the relevant emails before answering, cite each item with its source, and say when there is nothing actionable. Do not send or schedule anything.")
+    }
+
+    private func runQuickPrompt(_ prompt: String) {
+        model.activeSmartLabel = nil
         model.detail = .chat
-        model.chat.send("Review my mail for today and give me a short action plan. Identify only: decisions I need to make, deadlines with dates, emails that need a reply, and scheduled sends or follow-ups that need attention. Read the relevant emails before answering, cite each item with its source, and say when there is nothing actionable. Do not send or schedule anything.")
+        model.chat.send(prompt)
     }
 
     private var syncIssueCard: some View {
         homeCard("Sync needs attention") {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(model.errors.values.first ?? "One or more accounts need to reconnect.")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.warning).lineLimit(3)
-                Button("Review accounts") { model.detail = .settings }.buttonStyle(HomeActionButtonStyle())
+            VStack(alignment: .leading, spacing: 8) {
+                Text(scopedErrors.first ?? "One or more accounts need to reconnect.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.warning)
+                    .lineLimit(3)
+                Button("Review accounts") { model.detail = .settings }
+                    .buttonStyle(HomeActionButtonStyle())
             }
         }
     }
+
+    // MARK: - Elevated Card Container
 
     private func homeCard<C: View>(
         _ title: String,
@@ -268,24 +642,158 @@ struct HomeView: View {
         action: (() -> Void)? = nil,
         @ViewBuilder content: () -> C
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    if let subtitle { Text(subtitle).font(.system(size: 11.5)).foregroundStyle(Theme.secondary) }
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(LocalizedStringKey(title))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                    if let subtitle {
+                        Text(AppLanguage.text(subtitle))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondary)
+                    }
                 }
                 Spacer()
                 if let actionTitle, let action {
-                    Button(actionTitle, action: action).font(.system(size: 11.5, weight: .medium)).buttonStyle(.plain).foregroundStyle(Theme.accent)
+                    Button(action: action) {
+                        HStack(spacing: 3) {
+                            Text(LocalizedStringKey(actionTitle))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             content()
         }
-        .padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline))
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.038), radius: 14, y: 4)
     }
 }
+
+// MARK: - Sculptural Metric & Smart Label Tiles
+
+private struct HomeMetricTile: View {
+    let value: String
+    let label: String
+    let caption: String
+    let symbol: String
+    let tint: Color
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Image(systemName: symbol)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 32, height: 32)
+                        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(hovered ? tint : Theme.secondary.opacity(0.35))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(value)
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.primary)
+                    Text(LocalizedStringKey(label))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .lineLimit(1)
+                    Text(caption)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(hovered ? tint.opacity(0.35) : Theme.hairline, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(hovered ? 0.06 : 0.035), radius: hovered ? 14 : 10, y: hovered ? 5 : 3)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovered)
+        .accessibilityLabel("\(value) \(AppLanguage.text(label))")
+    }
+}
+
+private struct HomeSmartLabelTile: View {
+    let label: SmartLabel
+    let total: Int
+    let unread: Int
+    let action: () -> Void
+    @State private var hovered = false
+
+    private var color: Color { Theme.color(label.colorHex) }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                SmartTagIcon(color: color, size: 15)
+                    .frame(width: 34, height: 34)
+                    .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(LocalizedStringKey(label.title))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                    Text("\(total.formatted()) mail")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if unread > 0 {
+                    Text(unread.formatted())
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(color)
+                        .monospacedDigit()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(color.opacity(0.12), in: Capsule())
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(hovered ? color.opacity(0.45) : Theme.hairline, lineWidth: 1)
+            )
+            .shadow(color: (hovered ? color : Color.black).opacity(hovered ? 0.10 : 0.032), radius: hovered ? 12 : 8, y: 3)
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovered)
+    }
+}
+
+// MARK: - Button Styles
 
 private struct HomeActionButtonStyle: ButtonStyle {
     var prominent = false
@@ -296,23 +804,16 @@ private struct HomeActionButtonStyle: ButtonStyle {
     }
 }
 
-private struct HomeMetricButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, 8).padding(.vertical, 7)
-            .background(configuration.isPressed ? Theme.selected.opacity(0.9) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
 private struct HomeRowButtonStyle: ButtonStyle {
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 8)
-            .background((configuration.isPressed ? Theme.selected.opacity(0.82) : (hovered ? Theme.selected.opacity(0.55) : .clear)), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                (configuration.isPressed ? Theme.selected : (hovered ? Theme.selected.opacity(0.55) : .clear)),
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.13), value: hovered)
     }
@@ -326,15 +827,33 @@ private struct HomeButtonBody: View {
 
     var body: some View {
         configuration.label
-            .foregroundStyle(prominent ? Theme.actionText : Color.primary)
-            .padding(.horizontal, 11).padding(.vertical, 8)
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 8.5)
             .background {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(prominent ? Theme.actionFill : Theme.canvas)
-                    .opacity(configuration.isPressed ? 0.72 : (hovered ? 0.85 : 1))
+                if prominent {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [Theme.accent, Theme.accent.opacity(0.88)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .opacity(configuration.isPressed ? 0.80 : (hovered ? 0.94 : 1))
+                } else {
+                    Capsule()
+                        .fill(Theme.canvas)
+                        .opacity(configuration.isPressed ? 0.78 : 1)
+                }
             }
-            .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(prominent ? Color.clear : Theme.hairline) }
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                Capsule()
+                    .strokeBorder(prominent ? Color.white.opacity(0.18) : (hovered ? Theme.accent.opacity(0.35) : Theme.hairline), lineWidth: 1)
+            }
+            .shadow(color: prominent ? Theme.accent.opacity(hovered ? 0.34 : 0.22) : Color.black.opacity(0.04),
+                    radius: prominent ? (hovered ? 12 : 8) : 4, y: prominent ? 4 : 2)
+            .contentShape(Capsule())
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.14), value: hovered)

@@ -240,6 +240,11 @@ final class NotchController {
 
     private func showNotification(_ notification: NotchNotification) {
         guard model.notchEnabled else { return }
+        let event = AckMailBridgeEvent(version: 1, id: UUID().uuidString, sender: String(notification.sender.prefix(160)), subject: String(notification.subject.prefix(240)), created: .now)
+        if !state.replying, !state.sending, let data = try? JSONEncoder().encode(event), AckMailBridgeProtocol.send(data) {
+            dismissPeek()
+            return
+        }
         if state.replying || state.sending {
             queuedNotification = notification
             return
@@ -456,7 +461,7 @@ struct NotchView: View {
                         .font(.system(size: 12)).scrollContentBackground(.hidden)
                         .focused($replyFocused).disabled(state.sending)
                         .frame(height: 68).padding(5)
-                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if replyText.isEmpty {
                         Text("Write a reply…").font(.system(size: 12)).foregroundStyle(.white.opacity(0.42))
                             .padding(.top, 11).padding(.leading, 10).allowsHitTesting(false)

@@ -32,8 +32,8 @@ enum AppearanceTheme: String, CaseIterable, Identifiable {
     // Canvas, sidebar, card, accent. Classic colors retain the original neutral look.
     var palette: (UInt32, UInt32, UInt32, UInt32) {
         switch self {
-        case .system: return (0xFFFFFF, 0xF6F6F8, 0xF3F3F6, 0x6B4DFF)
-        case .light: return (0xFFFFFF, 0xF8F8F8, 0xF6F6F6, 0x398FF2)
+        case .system: return (0xFFFFFF, 0xFAFAFB, 0xF4F5F7, 0x2B8BF2)
+        case .light: return (0xFFFFFF, 0xFAFAFB, 0xF4F5F7, 0x2B8BF2)
         case .glass: return (0xEAF0F7, 0xE3EAF2, 0xF4F7FB, 0x3978C5)
         case .dark: return (0x1C1C1C, 0x242424, 0x2E2E2E, 0xA690FF)
         case .lavender: return (0xFCFAFF, 0xF2ECFC, 0xF3EEFA, 0x7850CF)
@@ -62,7 +62,7 @@ enum Theme {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         })
     }
-    static var accent: Color { current == .system ? adaptive(NSColor(red: 0.42, green: 0.30, blue: 1, alpha: 1), NSColor(red: 0.65, green: 0.56, blue: 1, alpha: 1)) : color(current.palette.3) }
+    static var accent: Color { current == .system ? adaptive(NSColor(red: 0.17, green: 0.55, blue: 0.95, alpha: 1), NSColor(red: 0.35, green: 0.67, blue: 1.0, alpha: 1)) : color(current.palette.3) }
     /// Picks readable text for both dark and light theme accents.
     static var accentForeground: Color {
         guard current != .system else { return .white }
@@ -91,6 +91,25 @@ enum Theme {
 
 enum ListTab: String, Hashable { case all, primary, updates, promotions, unread }
 
+/// FiloMail-style diagonal outline tag with a tiny 4-point sparkle accent.
+struct SmartTagIcon: View {
+    let color: Color
+    var size: CGFloat = 14
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: "tag")
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(color)
+            Image(systemName: "sparkle")
+                .font(.system(size: size * 0.44, weight: .bold))
+                .foregroundStyle(color)
+                .offset(x: 2, y: -2)
+        }
+        .frame(width: size + 4, height: size + 4)
+    }
+}
+
 // MARK: - Window
 
 struct MainView: View {
@@ -99,18 +118,20 @@ struct MainView: View {
     @AppStorage("ackmail.appLanguage") private var appLanguage = "system"
     @AppStorage("boop.onboarding.completed") private var onboardingCompleted = false
     @AppStorage("ackmail.referenceDesignV1") private var referenceDesignV1 = false
-    @AppStorage("ackmail.mailSidebarExpanded.v1") private var mailSidebarExpanded = false
+    @AppStorage("ackmail.sidebarExpanded.filo") private var mailSidebarExpanded = true
+    @AppStorage("ackmail.listColumnWidth") private var listColumnWidth: Double = 320
     @State private var query = ""
-    @State private var tab: ListTab = .all
+    @State private var tab: ListTab = .primary
     @State private var showOnboarding = false
+    @State private var dragStartListWidth: Double?
     @AppStorage("ackmail.contactPhotosDefaultV1") private var contactPhotosDefaultV1 = false
 
     var body: some View {
         HStack(spacing: 0) {
             SidebarView(model: model, query: $query, expanded: $mailSidebarExpanded)
-                .frame(width: mailSidebarExpanded ? 260 : 60)
+                .frame(width: mailSidebarExpanded ? 204 : 62)
                 .animation(.easeInOut(duration: 0.2), value: mailSidebarExpanded)
-                .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline).frame(width: 1) }
+                .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline.opacity(0.65)).frame(width: 1) }
             Group {
             if model.detail == .home {
                 HomeView(model: model)
@@ -125,18 +146,36 @@ struct MainView: View {
             } else if model.detail == .calendar {
                 MailCalendarView(model: model)
                     .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
+            } else if model.detail == .empty {
+                ListColumn(model: model, query: $query, tab: $tab, wide: true)
+                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
             } else {
-                HSplitView {
-                    ListColumn(model: model, query: $query, tab: $tab)
-                        .frame(minWidth: 325, idealWidth: 430, maxWidth: 480)
-                    VStack(spacing: 0) {
-                        WorkspaceTopBar(model: model, query: $query, tab: $tab)
-                            .frame(height: 58)
-                            .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-                        DetailColumn(model: model, isSearching: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .frame(minWidth: 430, idealWidth: 760, maxWidth: .infinity)
-                            .layoutPriority(1)
-                    }
+                HStack(spacing: 0) {
+                    ListColumn(model: model, query: $query, tab: $tab, wide: false)
+                        .frame(width: max(288, min(420, listColumnWidth)))
+                    Rectangle()
+                        .fill(Theme.hairline.opacity(0.75))
+                        .frame(width: 1)
+                        .overlay {
+                            Color.clear
+                                .frame(width: 9)
+                                .contentShape(Rectangle())
+                                .onHover { inside in
+                                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                                }
+                                .gesture(
+                                    DragGesture(minimumDistance: 1)
+                                        .onChanged { value in
+                                            if dragStartListWidth == nil { dragStartListWidth = listColumnWidth }
+                                            let base = dragStartListWidth ?? listColumnWidth
+                                            listColumnWidth = max(288, min(420, base + value.translation.width))
+                                        }
+                                        .onEnded { _ in dragStartListWidth = nil }
+                                )
+                        }
+                    DetailColumn(model: model, isSearching: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .frame(minWidth: 480, maxWidth: .infinity)
+                        .layoutPriority(1)
                 }
             }
             }
@@ -157,7 +196,7 @@ struct MainView: View {
         .preferredColorScheme(Theme.scheme(appearanceTheme))
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, isPresented: $showOnboarding)
-                .frame(width: 760, height: 560)
+                .frame(width: 820, height: 640)
         }
         .sheet(isPresented: $model.commandPaletteOpen) {
             CommandPalette(model: model)
@@ -165,15 +204,10 @@ struct MainView: View {
         .onAppear {
             if !contactPhotosDefaultV1 {
                 contactPhotosDefaultV1 = true
-                UserDefaults.standard.set(true, forKey: "useContactPhotos")
-                if !ContactPhotoStore.isAuthorized {
-                    ContactPhotoStore.requestAccess { _, _ in
-                        NotificationCenter.default.post(name: .ackmailContactsAccessChanged, object: nil)
-                    }
-                }
+                // Contacts permission is requested only after an explicit user choice.
             }
             if !referenceDesignV1 { appearanceTheme = "light"; referenceDesignV1 = true }
-            if model.accounts.isEmpty && !onboardingCompleted {
+            if !onboardingCompleted {
                 showOnboarding = true
             }
         }
@@ -363,7 +397,7 @@ struct ReferenceRail: View {
             Image(systemName: expanded ? "sidebar.left" : "sidebar.right")
                 .font(.system(size: 12, weight: .medium))
                 .frame(width: 28, height: 28)
-                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(SidebarRowStyle(selected: false))
         .help(expanded ? "Collapse sidebar" : "Expand sidebar")
@@ -374,8 +408,8 @@ struct ReferenceRail: View {
         Image(systemName: symbol).font(.system(size: 14, weight: .medium))
             .foregroundStyle(selected ? Color.primary : Theme.secondary)
             .frame(width: 34, height: 34)
-            .background(selected ? Theme.canvas : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Theme.stroke : Color.clear))
+            .background(selected ? Theme.canvas : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? Theme.stroke : Color.clear))
     }
 
     private func railLabel(_ symbol: String, _ title: String, selected: Bool) -> some View {
@@ -428,11 +462,15 @@ struct ReferenceRail: View {
 // MARK: - Sidebar
 
 struct SidebarView: View {
+    @AppStorage("ackmail.appLanguage") private var appLanguage = "system"
     @ObservedObject var model: AppModel
     @Binding var query: String
     @Binding var expanded: Bool
     @FocusState private var searchFocused: Bool
     @State private var navigationQuery = ""
+    @State private var composeHover = false
+    @State private var showMoreFolders = false
+    @State private var expandedAccountID: UUID?
 
     private var scope: UUID? { model.filter }
     private var browsingMailbox: Bool {
@@ -452,138 +490,476 @@ struct SidebarView: View {
 
     private var expandedSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                brand
-                Spacer(minLength: 0)
+            HStack {
+                Spacer()
                 sidebarToggle
             }
+            .padding(.top, 10)
             .padding(.horizontal, 12)
-            .padding(.top, 14)
-            search
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
-            Button {
-                model.compose()
-            } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "square.and.pencil").font(.system(size: 14, weight: .medium))
-                    Text("Compose email").font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Text("+").font(.system(size: 17, weight: .medium)).foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 6).padding(.vertical, 3).background(Theme.accentForeground.opacity(0.13), in: Capsule())
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 13).padding(.vertical, 10).foregroundStyle(.white)
-            }
-            .buttonStyle(ComposeActionStyle())
-            .keyboardShortcut("n", modifiers: .command)
-            .disabled(model.accounts.isEmpty)
-            .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 7)
+            .frame(height: 36)
+
+            composeButton
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    sectionLabel("General")
-                    if navigationMatches("Home") { navRow("Home", "house.fill", selected: model.detail == .home, count: 0) { model.detail = .home } }
-                    if navigationMatches("Calendar") { navRow("Calendar", "calendar", selected: model.detail == .calendar, count: 0) { model.detail = .calendar } }
-                    if navigationMatches("AckAI") { navRow("AckAI", "sparkles", selected: model.detail == .chat, count: 0) { model.detail = .chat } }
-                    sectionLabel("Folders")
-                    ForEach(mailboxRoles.filter { navigationMatches($0.title) }) { role in
-                        navRow(role.title, role.symbol, selected: browsingMailbox && model.folder == role, count: role == .inbox ? model.unread(in: scope) : 0) {
-                            model.show(role)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    ackAIRow
+                    homeRow
+                    inboxRow
+                    navRow("To-do", "checklist", selected: model.detail == .followUpReminders, count: toDoCount) {
+                        model.activeSmartLabel = nil
+                        model.detail = .followUpReminders
+                    }
+                    navRow("Calendar", "calendar", selected: model.detail == .calendar, count: 0) {
+                        model.activeSmartLabel = nil
+                        model.detail = .calendar
+                    }
+
+                    sectionLabel("VIEWS")
+                    navRow("Scheduled", "clock", selected: model.detail == .scheduled, count: model.scheduled.count) {
+                        model.activeSmartLabel = nil
+                        model.detail = .scheduled
+                    }
+                    navRow("Snoozed", "moon.zzz", selected: model.detail == .snoozed, count: model.snoozed.count) {
+                        model.activeSmartLabel = nil
+                        model.detail = .snoozed
+                    }
+                    navRow("Subscriptions", "envelope.badge", selected: model.detail == .subscriptions, count: model.subscriptionCount) {
+                        model.activeSmartLabel = nil
+                        model.detail = .subscriptions
+                    }
+
+                    sectionLabel("ACCOUNTS")
+                    if !model.accounts.isEmpty {
+                        ForEach(model.accounts) { account in
+                            accountRow(account)
+                            if expandedAccountID == account.id {
+                                accountFolderTree(account)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+                    } else {
+                        demoAccountRow("Gmail", .gmail, 2)
+                        demoAccountRow("Outlook", .outlook, 6)
+                        demoAccountRow("iCloud", .icloud, 0)
+                        demoAccountRow("Yahoo", .yahoo, 0)
+                        demoAccountRow("QQ Mail", .custom, 0)
+                    }
+
+                    sectionLabel("SMART LABELS")
+                    ForEach(SmartLabel.allCases) { label in
+                        smartLabelRow(
+                            label.title,
+                            color: Theme.color(label.colorHex),
+                            selected: browsingMailbox && model.activeSmartLabel == label,
+                            count: model.smartLabelCount(label, in: scope)
+                        ) {
+                            query = ""
+                            model.showSmartLabel(label)
                         }
                     }
-                    if model.roles(in: scope).contains(.inbox) {
-                        if navigationMatches("Important") { navRow("Important", "person.crop.circle.badge.checkmark", selected: model.detail == .important, count: model.importantCount) {
-                            model.showPriority(.important)
-                        } }
-                        if navigationMatches("Other") { navRow("Other", "tray.2", selected: model.detail == .otherMail, count: model.otherCount) {
-                            model.showPriority(.other)
-                        } }
-                    }
-                    if navigationMatches("Waiting for Reply") { navRow("Waiting for Reply", "clock.arrow.circlepath", selected: model.detail == .waitingReplies, count: model.waitingReplyCount) {
-                        model.openWaitingReplies()
-                    } }
-                    if !model.accounts.isEmpty {
-                        sectionLabel("More mail")
-                        if navigationMatches("Scheduled") { navRow("Scheduled", "clock", selected: model.detail == .scheduled, count: model.scheduled.count) { model.detail = .scheduled } }
-                        if navigationMatches("Snoozed") { navRow("Snoozed", "moon.zzz", selected: model.detail == .snoozed, count: model.snoozed.count) { model.detail = .snoozed } }
-                        if navigationMatches("Subscriptions") { navRow("Subscriptions", "envelope.badge", selected: model.detail == .subscriptions, count: model.subscriptionCount) { model.detail = .subscriptions } }
-                    }
-                    if navigationMatches("Follow-up reminders") { navRow("Follow-up reminders", "bell.badge", selected: model.detail == .followUpReminders, count: model.followUpReminders.filter { $0.state == .ready && (model.filter == nil || $0.message.accountID == model.filter) }.count) { model.detail = .followUpReminders } }
-                    if navigationMatches("Add account") { navRow("Add account", "plus.circle", selected: model.detail == .addAccount, count: 0) { model.detail = .addAccount } }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 14)
             }
             .scrollIndicators(.hidden)
-            Spacer(minLength: 0)
-            navRow("Settings", "gearshape", selected: model.detail == .settings, count: 0) { model.detail = .settings }
-                .padding(.horizontal, 8).padding(.bottom, 5)
-            HStack(spacing: 6) {
-                Circle().fill(model.errors.isEmpty ? Color.green.opacity(0.75) : Theme.warning).frame(width: 6, height: 6)
-                Text(model.errors.isEmpty
-                     ? (model.updated.map { "Updated \($0.formatted(.relative(presentation: .named)))" } ?? "Syncing in background")
-                     : "Connection needs attention")
-                    .font(.system(size: 10)).foregroundStyle(Theme.secondary).lineLimit(1)
-                Spacer(minLength: 0)
+
+            brand
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+        }
+    }
+
+    private func accountFolderTree(_ account: Account) -> some View {
+        let unread = model.unseen[account.id] ?? 0
+        return VStack(alignment: .leading, spacing: 1) {
+            Button {
+                query = ""
+                model.filter = account.id
+                model.show(.inbox)
+            } label: {
+                HStack(spacing: 8) {
+                    MailAvatar(name: account.email, email: account.email, size: 17)
+                    Text(account.email)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    if unread > 0 {
+                        Text(unread.formatted())
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.secondary.opacity(0.85))
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.leading, 22)
+                .padding(.trailing, 10)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
+            .buttonStyle(.plain)
+
+            nestedFolderRow("All Mail", "tray.full", selected: browsingMailbox && model.filter == account.id && model.folder == .inbox && model.activeSmartLabel == nil) {
+                query = ""; model.filter = account.id; model.show(.inbox)
+            }
+            nestedFolderRow("Starred", "star", selected: model.detail == .important && model.filter == account.id) {
+                query = ""; model.filter = account.id; model.showPriority(.important)
+            }
+            nestedFolderRow("Snoozed", "clock", selected: model.detail == .snoozed && model.filter == account.id, count: model.snoozed.values.filter { $0.message.accountID == account.id }.count) {
+                model.filter = account.id; model.activeSmartLabel = nil; model.detail = .snoozed
+            }
+            nestedFolderRow("Scheduled", "paperplane.circle", selected: model.detail == .scheduled && model.filter == account.id, count: model.scheduled.filter { $0.accountID == account.id }.count) {
+                model.filter = account.id; model.activeSmartLabel = nil; model.detail = .scheduled
+            }
+            nestedFolderRow("Draft", "doc.text", selected: browsingMailbox && model.filter == account.id && model.folder == .drafts) {
+                query = ""; model.filter = account.id; model.show(.drafts)
+            }
+            nestedFolderRow("Sent", "paperplane", selected: browsingMailbox && model.filter == account.id && model.folder == .sent) {
+                query = ""; model.filter = account.id; model.show(.sent)
+            }
+            nestedFolderRow("Archive", "archivebox", selected: browsingMailbox && model.filter == account.id && model.folder == .archive) {
+                query = ""; model.filter = account.id; model.show(.archive)
+            }
+            nestedFolderRow("Spam", "exclamationmark.circle", selected: browsingMailbox && model.filter == account.id && model.folder == .junk) {
+                query = ""; model.filter = account.id; model.show(.junk)
+            }
+            nestedFolderRow("Trash", "trash", selected: browsingMailbox && model.filter == account.id && model.folder == .trash) {
+                query = ""; model.filter = account.id; model.show(.trash)
+            }
+
+            Menu {
+                Button("Home", systemImage: "house") { model.activeSmartLabel = nil; model.detail = .home }
+                Button("Calendar", systemImage: "calendar") { model.activeSmartLabel = nil; model.detail = .calendar }
+                Button("Subscriptions", systemImage: "envelope.badge") { model.activeSmartLabel = nil; model.detail = .subscriptions }
+                Button("Waiting for Reply", systemImage: "clock.arrow.circlepath") { model.filter = account.id; model.openWaitingReplies() }
+            } label: {
+                Text("More")
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(Theme.secondary)
+                    .padding(.leading, 22)
+                    .padding(.vertical, 5)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
         }
         .padding(.bottom, 4)
     }
 
-    private var collapsedSidebar: some View {
-        VStack(spacing: 7) {
-            brand
-                .padding(.top, 11)
-            sidebarToggle
+    private func nestedFolderRow(_ title: String, _ symbol: String, selected: Bool, count: Int = 0, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(selected ? Theme.accent : Color.primary.opacity(0.72))
+                    .frame(width: 16)
+                Text(LocalizedStringKey(title))
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Theme.accent : Color.primary.opacity(0.88))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if count > 0 {
+                    Text(count.formatted())
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary.opacity(0.85))
+                        .monospacedDigit()
+                }
+            }
+            .padding(.leading, 22)
+            .padding(.trailing, 10)
+            .padding(.vertical, 5.5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(selected ? Theme.selected : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var homeRow: some View {
+        let selected = model.detail == .home
+        return rowChrome(selected: selected, action: {
+            query = ""
+            model.activeSmartLabel = nil
+            model.detail = .home
+        }) {
+            Image(systemName: selected ? "house.fill" : "house")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(selected ? Theme.accent : Theme.secondary)
+                .frame(width: 18)
+            Text(LocalizedStringKey("Home"))
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+        }
+        .help("Home dashboard")
+    }
+
+    private var inboxRow: some View {
+        let selected = browsingMailbox && model.activeSmartLabel == nil && model.folder == .inbox
+        let unread = model.unread(in: scope)
+        return rowChrome(selected: selected, action: {
+            query = ""
+            model.show(.inbox)
+        }) {
+            Image(systemName: selected ? "tray.fill" : "tray")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(selected ? Theme.accent : Theme.secondary)
+                .frame(width: 18)
+            Text(LocalizedStringKey("Inbox"))
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if unread > 0 {
+                sidebarBadge(unread.formatted(), tinted: true)
+            }
+        }
+        .help("Inbox")
+    }
+
+    private func smartLabelRow(_ title: String, color: Color, selected: Bool = false, count: Int, action: @escaping () -> Void) -> some View {
+        rowChrome(selected: selected, action: action) {
+            SmartTagIcon(color: color, size: 13.5)
+                .frame(width: 18)
+            Text(LocalizedStringKey(title))
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if count > 0 {
+                sidebarBadge(count.formatted())
+            }
+        }
+        .help(Text(LocalizedStringKey(title)))
+    }
+
+    private var composeButton: some View {
+        HStack {
             Button { model.compose() } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                HStack(spacing: 7) {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 13.5, weight: .medium))
+                        Image(systemName: "sparkle")
+                            .font(.system(size: 6.5, weight: .bold))
+                            .offset(x: 2, y: 1)
+                    }
+                    .foregroundStyle(Theme.accent)
+                    Text("Compose")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Theme.canvas, in: Capsule())
+                .overlay(Capsule().stroke(composeHover ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1))
+                .shadow(color: Color.black.opacity(composeHover ? 0.08 : 0.045), radius: composeHover ? 6 : 4, y: 1.5)
             }
             .buttonStyle(.plain)
-            .disabled(model.accounts.isEmpty)
-            .help("Compose email")
-            .accessibilityLabel("Compose email")
+            .onHover { composeHover = $0 }
+            .animation(.easeOut(duration: 0.14), value: composeHover)
             .keyboardShortcut("n", modifiers: .command)
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { expanded = true }
-                searchFocused = true
-            } label: { compactGlyph("magnifyingglass") }
-                .buttonStyle(.plain)
-                .help("Search folders")
-                .accessibilityLabel("Search folders")
-            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 2)
+            .disabled(model.accounts.isEmpty)
+            .opacity(model.accounts.isEmpty ? 0.5 : 1)
+            .help("Compose a new message (⌘N)")
+            .accessibilityLabel("Compose")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+        .padding(.bottom, 10)
+    }
+
+    private func demoAccountRow(_ title: String, _ preset: Preset, _ count: Int) -> some View {
+        rowChrome(selected: false, action: { model.detail = .addAccount }) {
+            ProviderMark(preset: preset, size: 19)
+            Text(title).font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if count > 0 {
+                Text(count.formatted()).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.secondary).monospacedDigit()
+            }
+        }
+    }
+
+    private var toDoCount: Int {
+        model.followUpReminders.filter { $0.state == .ready && (scope == nil || $0.message.accountID == scope) }.count
+    }
+
+    private var ackAIRow: some View {
+        let selected = model.detail == .chat
+        return rowChrome(selected: selected, action: {
+            model.activeSmartLabel = nil
+            model.detail = .chat
+        }) {
+            AckMascot(size: 19, mood: mascotMood)
+                .frame(width: 19, height: 19)
+            Text("AckAI")
+                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if model.chat.busy {
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .help("Ask AckAI about your mail")
+    }
+
+    private var bottomNav: some View {
+        HStack(spacing: 2) {
+            compactIcon("Home", "house", selected: model.detail == .home) { model.detail = .home }
+            compactIcon("Calendar", "calendar", selected: model.detail == .calendar) { model.detail = .calendar }
+            compactIcon("Settings", "gearshape", selected: model.detail == .settings) { model.detail = .settings }
+            Spacer(minLength: 0)
+            Circle()
+                .fill(model.errors.isEmpty ? Color.green.opacity(0.75) : Theme.warning)
+                .frame(width: 6, height: 6)
+                .help(syncStatusText)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 7)
+    }
+
+    private func compactIcon(_ title: String, _ symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(selected ? Theme.accent : Theme.secondary)
+                .frame(width: 27, height: 26)
+                .background(selected ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(Text(LocalizedStringKey(title)))
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
+    }
+
+    private var collapsedSidebar: some View {
+        VStack(spacing: 6) {
+            sidebarToggle
+                .padding(.top, 11)
+
+            Button { model.compose() } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 14, weight: .medium))
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 6.5, weight: .bold))
+                        .offset(x: 2, y: 1)
+                }
+                .foregroundStyle(Theme.accent)
+                .frame(width: 36, height: 36)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(composeHover ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1))
+                .shadow(color: Color.black.opacity(composeHover ? 0.08 : 0.045), radius: composeHover ? 6 : 4, y: 1.5)
+            }
+            .buttonStyle(.plain)
+            .onHover { composeHover = $0 }
+            .animation(.easeOut(duration: 0.14), value: composeHover)
+            .disabled(model.accounts.isEmpty)
+            .opacity(model.accounts.isEmpty ? 0.5 : 1)
+            .help("Compose a new message (⌘N)")
+            .accessibilityLabel("Compose")
+            .keyboardShortcut("n", modifiers: .command)
+            .padding(.top, 2)
+
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 3)
+
             ScrollView(.vertical) {
                 VStack(spacing: 4) {
-                    compactRow("Home", "house.fill", selected: model.detail == .home) { model.detail = .home }
-                    compactRow("Calendar", "calendar", selected: model.detail == .calendar) { model.detail = .calendar }
-                    compactRow("AckAI", "sparkles", selected: model.detail == .chat) { model.detail = .chat }
-                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 3)
-                    ForEach(mailboxRoles) { role in
-                        compactRow(role.title, role.symbol, selected: browsingMailbox && model.folder == role,
-                                   count: role == .inbox ? model.unread(in: scope) : 0) { model.show(role) }
+                    compactRow("AckAI", "sparkles", selected: model.detail == .chat) {
+                        model.activeSmartLabel = nil
+                        model.detail = .chat
                     }
-                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 3)
-                    if model.roles(in: scope).contains(.inbox) {
-                        compactRow("Important", "person.crop.circle.badge.checkmark", selected: model.detail == .important, count: model.importantCount) { model.showPriority(.important) }
-                        compactRow("Other", "tray.2", selected: model.detail == .otherMail, count: model.otherCount) { model.showPriority(.other) }
+                    compactRow("Home", model.detail == .home ? "house.fill" : "house", selected: model.detail == .home) {
+                        query = ""
+                        model.activeSmartLabel = nil
+                        model.detail = .home
                     }
-                    compactRow("Waiting for Reply", "clock.arrow.circlepath", selected: model.detail == .waitingReplies, count: model.waitingReplyCount) { model.openWaitingReplies() }
+                    compactRow("Inbox", (browsingMailbox && model.activeSmartLabel == nil && model.folder == .inbox) ? "tray.fill" : "tray",
+                               selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .inbox,
+                               count: model.unread(in: scope)) {
+                        query = ""
+                        model.show(.inbox)
+                    }
+                    compactRow("To-do", "checklist", selected: model.detail == .followUpReminders, count: toDoCount) {
+                        model.activeSmartLabel = nil
+                        model.detail = .followUpReminders
+                    }
+                    compactRow("Calendar", "calendar", selected: model.detail == .calendar) {
+                        model.activeSmartLabel = nil
+                        model.detail = .calendar
+                    }
+
+                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 3)
+                    compactRow("Scheduled", "clock", selected: model.detail == .scheduled, count: model.scheduled.count) {
+                        model.activeSmartLabel = nil
+                        model.detail = .scheduled
+                    }
+                    compactRow("Snoozed", "moon.zzz", selected: model.detail == .snoozed, count: model.snoozed.count) {
+                        model.activeSmartLabel = nil
+                        model.detail = .snoozed
+                    }
+                    compactRow("Subscriptions", "envelope.badge", selected: model.detail == .subscriptions, count: model.subscriptionCount) {
+                        model.activeSmartLabel = nil
+                        model.detail = .subscriptions
+                    }
+
                     if !model.accounts.isEmpty {
-                        compactRow("Scheduled", "clock", selected: model.detail == .scheduled, count: model.scheduled.count) { model.detail = .scheduled }
-                        compactRow("Snoozed", "moon.zzz", selected: model.detail == .snoozed, count: model.snoozed.count) { model.detail = .snoozed }
-                        compactRow("Subscriptions", "envelope.badge", selected: model.detail == .subscriptions, count: model.subscriptionCount) { model.detail = .subscriptions }
+                        Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 3)
+                        ForEach(model.accounts) { a in
+                            let selected = scope == a.id
+                            let unread = model.unread(in: a.id)
+                            Button { selectAccount(a.id) } label: {
+                                ProviderMark(preset: providerPreset(for: a), size: 20)
+                                    .frame(width: 38, height: 36)
+                                    .frame(maxWidth: .infinity)
+                                    .background(selected ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(alignment: .topTrailing) {
+                                        if unread > 0 {
+                                            Circle().fill(Theme.accent).frame(width: 6, height: 6).padding(4)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .help(unread > 0 ? "\(a.email) · \(unread.formatted()) unread" : a.email)
+                            .accessibilityLabel(a.email)
+                        }
                     }
-                    compactRow("Follow-up reminders", "bell.badge", selected: model.detail == .followUpReminders,
-                               count: model.followUpReminders.filter { $0.state == .ready && (scope == nil || $0.message.accountID == scope) }.count) { model.detail = .followUpReminders }
-                    compactRow("Add account", "plus.circle", selected: model.detail == .addAccount) { model.detail = .addAccount }
+
+                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 3)
+                    ForEach(SmartLabel.allCases) { label in
+                        let selected = browsingMailbox && model.activeSmartLabel == label
+                        let count = model.smartLabelCount(label, in: scope)
+                        Button {
+                            query = ""
+                            model.showSmartLabel(label)
+                        } label: {
+                            SmartTagIcon(color: Theme.color(label.colorHex), size: 14)
+                                .frame(width: 38, height: 36)
+                                .frame(maxWidth: .infinity)
+                                .background(selected ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(count > 0 ? "\(label.title) · \(count.formatted())" : label.title)
+                        .accessibilityLabel(label.title)
+                    }
                 }
             }
             .scrollIndicators(.hidden)
+
             Spacer(minLength: 0)
-            compactRow("Settings", "gearshape", selected: model.detail == .settings) { model.detail = .settings }
+
+            brand
+                .padding(.top, 2)
+            compactRow("Settings", "gearshape", selected: model.detail == .settings) {
+                model.activeSmartLabel = nil
+                model.detail = .settings
+            }
             Circle()
                 .fill(model.errors.isEmpty ? Color.green.opacity(0.75) : Theme.warning)
                 .frame(width: 6, height: 6)
@@ -600,10 +976,10 @@ struct SidebarView: View {
             withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
         } label: {
             Image(systemName: expanded ? "sidebar.left" : "sidebar.right")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.secondary)
-                .frame(width: 34, height: 34)
-                .background(Theme.canvas.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(Color.primary.opacity(0.75))
+                .frame(width: 28, height: 28)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .help(expanded ? "Collapse sidebar" : "Expand sidebar")
@@ -640,13 +1016,13 @@ struct SidebarView: View {
             }
         }
         .buttonStyle(.plain)
-        .help(count > 0 ? "\(title) · \(count.formatted())" : title)
+        .help(Text(count > 0 ? "\(AppLanguage.text(title)) · \(count.formatted())" : AppLanguage.text(title)))
         .accessibilityLabel(count > 0 ? "\(title), \(count.formatted())" : title)
     }
 
     private var syncStatusText: String {
         model.errors.isEmpty
-            ? (model.updated.map { "Updated \($0.formatted(.relative(presentation: .named)))" } ?? "Syncing in background")
+            ? (model.updated.map { AppLanguage.format("Updated %@", $0.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: appLanguage)))) } ?? AppLanguage.text("Syncing in background"))
             : "Connection needs attention"
     }
 
@@ -666,75 +1042,284 @@ struct SidebarView: View {
     }
 
     @State private var showAccountSwitcher = false
+    @State private var brandHovered = false
+    @State private var settingsHovered = false
 
     private var brand: some View {
-        Button {
-            showAccountSwitcher.toggle()
-        } label: {
-            if expanded {
-                HStack(spacing: 10) {
-                    accountGlyph(size: 32)
-                        .frame(width: 34, height: 34)
-                        .background(Theme.canvas.opacity(0.8), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline.opacity(0.8)))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(selectedAccount.map { providerPreset(for: $0).title } ?? "All accounts")
-                            .font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                        Text(selectedAccount?.email ?? allAccountsSubtitle)
-                            .font(.system(size: 10.5)).foregroundStyle(Theme.secondary).lineLimit(1)
+        let activeAccount = selectedAccount ?? model.accounts.first
+        return HStack(spacing: 4) {
+            Button {
+                showAccountSwitcher.toggle()
+            } label: {
+                if expanded {
+                    HStack(spacing: 9) {
+                        ZStack(alignment: .bottomTrailing) {
+                            ZStack {
+                                Circle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.87, green: 0.86, blue: 0.98), Color(red: 0.82, green: 0.90, blue: 0.99)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                Text(userInitials)
+                                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(Color(red: 0.25, green: 0.30, blue: 0.56))
+                            }
+                            .frame(width: 32, height: 32)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.05), radius: 2, y: 1)
+
+                            if let activeAccount {
+                                ProviderMark(preset: providerPreset(for: activeAccount), size: 11)
+                                    .frame(width: 15, height: 15)
+                                    .background(Theme.canvas, in: Circle())
+                                    .overlay(Circle().strokeBorder(Theme.hairline.opacity(0.75), lineWidth: 0.75))
+                                    .shadow(color: Color.black.opacity(0.10), radius: 2, y: 0.5)
+                                    .offset(x: 2, y: 2)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            HStack(spacing: 4) {
+                                Text(userName)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if model.accounts.count > 1 && model.filter == nil {
+                                    Text("\(model.accounts.count)")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(Theme.accent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                                }
+                            }
+                            Text(activeAccount?.email ?? userSubtitle)
+                                .font(.system(size: 10, weight: .regular))
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "ellipsis.vertical")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.secondary)
-                        .frame(width: 24, height: 30)
-                }
-                .padding(.horizontal, 9).padding(.vertical, 7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.canvas.opacity(0.72), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Theme.hairline))
-            } else {
-                accountGlyph(size: 25)
-                    .frame(width: 38, height: 38)
-                    .background(Theme.canvas.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline))
-            }
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showAccountSwitcher, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
-                Button {
-                    model.filter = nil
-                    showAccountSwitcher = false
-                } label: {
-                    Label("All accounts", systemImage: model.filter == nil ? "checkmark.circle.fill" : "person.2")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                ForEach(model.accounts) { account in
-                    Button {
-                        model.filter = account.id
-                        showAccountSwitcher = false
-                    } label: {
-                        HStack(spacing: 8) {
-                            ProviderMark(preset: providerPreset(for: account), size: 22)
-                            Text(account.email).lineLimit(1)
-                            Spacer()
-                            if model.filter == account.id { Image(systemName: "checkmark") }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                } else {
+                    ZStack(alignment: .bottomTrailing) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(red: 0.87, green: 0.86, blue: 0.98), Color(red: 0.82, green: 0.90, blue: 0.99)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            Text(userInitials)
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color(red: 0.25, green: 0.30, blue: 0.56))
+                        }
+                        .frame(width: 32, height: 32)
+                        if let activeAccount {
+                            ProviderMark(preset: providerPreset(for: activeAccount), size: 10.5)
+                                .frame(width: 14, height: 14)
+                                .background(Theme.canvas, in: Circle())
+                                .overlay(Circle().strokeBorder(Theme.hairline.opacity(0.75), lineWidth: 0.75))
+                                .offset(x: 2, y: 2)
                         }
                     }
                 }
-                Divider()
-                Button {
-                    showAccountSwitcher = false
-                    model.detail = .addAccount
-                } label: { Label("Add account", systemImage: "plus") }
             }
             .buttonStyle(.plain)
-            .padding(14)
-            .frame(width: 250)
+            .popover(isPresented: $showAccountSwitcher, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("ACCOUNTS")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(Theme.secondary.opacity(0.8))
+                        .padding(.horizontal, 10)
+                        .padding(.top, 4)
+                        .padding(.bottom, 2)
+                    Button {
+                        showAccountSwitcher = false
+                        model.filter = nil
+                        if !browsingMailbox {
+                            model.show(.inbox)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            HStack(spacing: -5) {
+                                ForEach(Array(model.accounts.prefix(3))) { acc in
+                                    ProviderMark(preset: providerPreset(for: acc), size: 13)
+                                        .frame(width: 18, height: 18)
+                                        .background(Theme.canvas, in: Circle())
+                                        .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 0.75))
+                                }
+                            }
+                            .frame(minWidth: 22, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("All accounts")
+                                    .font(.system(size: 12.5, weight: model.filter == nil ? .semibold : .medium))
+                                    .foregroundStyle(Color.primary)
+                                Text("\(model.accounts.count) connected")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Theme.secondary)
+                            }
+                            Spacer()
+                            if model.filter == nil {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(model.filter == nil ? Theme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    ForEach(model.accounts) { account in
+                        let isSelected = model.filter == account.id
+                        let unread = model.unseen[account.id] ?? 0
+                        Button {
+                            showAccountSwitcher = false
+                            model.filter = account.id
+                            model.show(.inbox)
+                        } label: {
+                            HStack(spacing: 10) {
+                                ProviderMark(preset: providerPreset(for: account), size: 20)
+                                    .frame(width: 24, height: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(accountDisplayName(for: account))
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(Color.primary)
+                                        .lineLimit(1)
+                                    Text(account.email)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Theme.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer(minLength: 6)
+                                if unread > 0 {
+                                    Text(unread.formatted())
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(Theme.accent)
+                                        .monospacedDigit()
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.accent.opacity(0.11), in: Capsule())
+                                }
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(isSelected ? Theme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                    }
+                    Divider().padding(.vertical, 4)
+                    Button {
+                        showAccountSwitcher = false
+                        model.activeSmartLabel = nil
+                        model.detail = .settings
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                            .font(.system(size: 12.5))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    Button {
+                        showAccountSwitcher = false
+                        model.activeSmartLabel = nil
+                        model.detail = .addAccount
+                    } label: {
+                        Label("Add another account", systemImage: "plus.circle")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(10)
+                .frame(width: 268)
+            }
+            .help(scopeTitle)
+            .accessibilityLabel(scopeTitle)
+
+            if expanded {
+                Button {
+                    model.activeSmartLabel = nil
+                    model.detail = .settings
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(model.detail == .settings ? Theme.accent : (settingsHovered ? Color.primary : Theme.secondary))
+                        .frame(width: 26, height: 26)
+                        .background(settingsHovered ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { settingsHovered = $0 }
+                .padding(.trailing, 6)
+                .help("Settings")
+                .accessibilityLabel("Settings")
+            }
         }
-        .help(scopeTitle)
-        .accessibilityLabel(scopeTitle)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(expanded ? Theme.canvas : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(expanded ? (brandHovered ? Theme.accent.opacity(0.30) : Theme.hairline) : Color.clear, lineWidth: 1)
+        )
+        .shadow(color: expanded ? Color.black.opacity(brandHovered ? 0.065 : 0.035) : .clear, radius: brandHovered ? 10 : 6, y: 2)
+        .onHover { brandHovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: brandHovered)
+    }
+
+    private func accountDisplayName(for account: Account) -> String {
+        let prefix = account.email.split(separator: "@").first.map(String.init) ?? account.preset.title
+        let cleaned = prefix.replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: "_", with: " ")
+            .trimmingCharacters(in: CharacterSet.decimalDigits.union(.whitespaces))
+        return (cleaned.isEmpty ? prefix : cleaned).capitalized
+    }
+
+    private var userName: String {
+        if let account = selectedAccount ?? model.accounts.first {
+            let prefix = account.email.split(separator: "@").first.map(String.init) ?? "AckMail"
+            let cleaned = prefix.replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: "_", with: " ")
+                .trimmingCharacters(in: CharacterSet.decimalDigits.union(.whitespaces))
+            return (cleaned.isEmpty ? prefix : cleaned).capitalized
+        }
+        return "AckMail"
+    }
+
+    private var userSubtitle: String {
+        if let account = selectedAccount {
+            return account.email
+        }
+        return model.accounts.isEmpty ? "AckMail Plus" : allAccountsSubtitle
+    }
+
+    private var userInitials: String {
+        let name = userName
+        let parts = name.split(separator: " ").filter { !$0.isEmpty }
+        if parts.count >= 2, let f = parts.first?.first, let l = parts.last?.first {
+            return "\(f)\(l)".uppercased()
+        }
+        return String(name.prefix(2)).uppercased()
     }
 
     @ViewBuilder private func accountGlyph(size: CGFloat) -> some View {
@@ -747,7 +1332,7 @@ struct SidebarView: View {
 
     private var allAccountsSubtitle: String {
         let count = model.accounts.count
-        return count == 1 ? "1 connected account" : "\(count) connected accounts"
+        return count == 1 ? "1 account" : "\(count) accounts"
     }
 
     @ViewBuilder private func allAccountsGlyph(size: CGFloat) -> some View {
@@ -804,58 +1389,92 @@ struct SidebarView: View {
     }
 
     private func navigationMatches(_ title: String) -> Bool {
-        navigationQuery.isEmpty || title.localizedCaseInsensitiveContains(navigationQuery)
+        navigationQuery.isEmpty || title.localizedCaseInsensitiveContains(navigationQuery) || AppLanguage.text(title).localizedCaseInsensitiveContains(navigationQuery)
     }
 
     private func sectionLabel(_ text: String) -> some View {
         Text(LocalizedStringKey(text.uppercased()))
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(Theme.secondary)
-            .padding(.horizontal, 10)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
+            .foregroundStyle(Theme.secondary.opacity(0.70))
+            .tracking(0.9)
+            .padding(.horizontal, 11)
+            .padding(.top, 20)
+            .padding(.bottom, 5)
     }
 
-    private func navRow(_ title: String, _ symbol: String, selected: Bool, count: Int, action: @escaping () -> Void) -> some View {
+    private func sidebarBadge(_ text: String, tinted: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .regular))
+            .monospacedDigit()
+            .foregroundStyle(Theme.secondary.opacity(0.85))
+    }
+
+    private func navRow(_ title: String, _ symbol: String, selected: Bool, count: Int, extraSuffix: String = "", action: @escaping () -> Void) -> some View {
         rowChrome(selected: selected, action: action) {
             Group {
                 if title == "AckAI" {
-                    AckMascot(size: 19, mood: mascotMood)
+                    AckMascot(size: 18, mood: mascotMood)
                         .frame(width: 18, height: 18)
                 } else {
                     Image(systemName: symbol)
-                        .font(.system(size: 13))
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(selected ? Theme.accent : Theme.secondary)
                         .frame(width: 18)
                 }
             }
-            Text(LocalizedStringKey(title)).font(.system(size: 13, weight: selected ? .medium : .regular))
+            Text(LocalizedStringKey(title)).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Theme.accent : Color.primary)
                 .lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 2)
-            if count > 0 {
-                Text(count.formatted()).font(.system(size: 11)).foregroundStyle(Theme.secondary).monospacedDigit()
+            if count > 0 || !extraSuffix.isEmpty {
+                let badgeText = count > 0 ? "\(count.formatted())\(extraSuffix.isEmpty ? "" : " " + extraSuffix)" : extraSuffix
+                sidebarBadge(badgeText)
             }
-        }.help(title)
+        }.help(Text(LocalizedStringKey(title)))
+    }
+
+    private func selectAccount(_ accountID: UUID?) {
+        query = ""
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if let accountID {
+                expandedAccountID = (expandedAccountID == accountID && model.filter == accountID) ? nil : accountID
+            } else {
+                expandedAccountID = nil
+            }
+        }
+        model.filter = accountID
+        model.show(.inbox)
     }
 
     private func accountRow(_ a: Account) -> some View {
         let selected = scope == a.id
-        return rowChrome(selected: selected, action: { model.filter = selected ? nil : a.id }) {
-            ProviderMark(preset: a.preset, size: 18)
-            Text(a.email).font(.system(size: 12.5)).lineLimit(1).truncationMode(.middle)
+        return rowChrome(selected: selected, action: { selectAccount(a.id) }) {
+            ProviderMark(preset: providerPreset(for: a), size: 19)
+            Text(accountLabel(a)).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 2)
             let unread = model.unseen[a.id] ?? 0
             if unread > 0 {
-                Text(unread.formatted()).font(.system(size: 11)).foregroundStyle(Theme.secondary).monospacedDigit()
+                sidebarBadge(unread.formatted(), tinted: true)
             }
         }
+        .help(a.email)
+    }
+
+    /// Shows the provider name the way the reference does, adding the address only when
+    /// two accounts share a provider and the label would otherwise be ambiguous.
+    private func accountLabel(_ a: Account) -> String {
+        let title = providerPreset(for: a).title
+        let sameProvider = model.accounts.filter { providerPreset(for: $0).title == title }.count
+        return sameProvider > 1 ? a.email : AppLanguage.text(title)
     }
 
     private func rowChrome<C: View>(selected: Bool, action: @escaping () -> Void, @ViewBuilder _ content: () -> C) -> some View {
         Button(action: action) {
             HStack(spacing: 10) { content() }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
                 .contentShape(Rectangle())
         }
         .buttonStyle(SidebarRowStyle(selected: selected))
@@ -872,7 +1491,7 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(LocalizedStringKey(!model.errors.isEmpty ? "Sync problem" : (!model.backfilling.isEmpty ? "Loading all mail…" : (!model.backfillErrors.isEmpty ? "Background sync retrying" : (model.loading ? "Syncing…" : "Up to date")))))
                     .font(.system(size: 12, weight: .medium))
-                Text(model.errors.values.first ?? model.backfillStatus.values.first.map { "Loading \($0)" } ?? (!model.backfillErrors.isEmpty ? "Retrying automatically · details in Home" : nil) ?? model.updated.map { "Updated \($0.formatted(.relative(presentation: .named)))" } ?? "Not synced yet")
+                Text(model.errors.values.first ?? model.backfillStatus.values.first.map { "Loading \($0)" } ?? (!model.backfillErrors.isEmpty ? "Retrying automatically · details in Home" : nil) ?? model.updated.map { AppLanguage.format("Updated %@", $0.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: appLanguage)))) } ?? "Not synced yet")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
@@ -1008,15 +1627,18 @@ private struct SidebarRowBody: View {
     var body: some View {
         configuration.label
             .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Theme.accent.opacity(0.13) : ((hovered || configuration.isPressed) ? Theme.selected : .clear))
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(selected ? Theme.accent.opacity(0.11) : ((hovered || configuration.isPressed) ? Color.primary.opacity(0.05) : .clear))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(selected ? Theme.accent.opacity(0.22) : .clear)
+                if selected {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(Theme.accent.opacity(0.10), lineWidth: 1)
+                }
             }
-            .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.12), value: hovered)
+            .animation(.easeOut(duration: 0.16), value: selected)
+            .onHover { hovered = $0 }
     }
 }
 
@@ -1048,7 +1670,7 @@ private struct WorkspaceTopBar: View {
                     categoryItem("Unread", .unread)
                 } label: {
                     HStack(spacing: 6) {
-                        Text(tab == .all ? "All categories" : tabTitle(tab))
+                        Text(LocalizedStringKey(tab == .all ? "All categories" : tabTitle(tab)))
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                     }
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondary)
@@ -1083,7 +1705,7 @@ private struct WorkspaceTopBar: View {
         Button {
             tab = value
         } label: {
-            if tab == value { Label(title, systemImage: "checkmark") } else { Text(title) }
+            if tab == value { Label(LocalizedStringKey(title), systemImage: "checkmark") } else { Text(LocalizedStringKey(title)) }
         }
     }
 
@@ -1136,27 +1758,67 @@ struct ListColumn: View {
     @ObservedObject var model: AppModel
     @Binding var query: String
     @Binding var tab: ListTab
+    var wide: Bool = false
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var visibleRowLimit = 120
     @State private var selectedLabel: String?
+    @State private var smartLabelUnreadOnly = false
+    private enum FlatListRow: Identifiable {
+        case header(title: String, isFirst: Bool)
+        case message(MailMessage)
+
+        var id: String {
+            switch self {
+            case .header(let title, _): return "hdr:\(title)"
+            case .message(let m): return m.id
+            }
+        }
+    }
+
+    @State private var cachedItems: [MailMessage] = []
+    @State private var cachedRows: [FlatListRow] = []
+    @State private var cachedLastVisibleID: String?
     private var searchActive: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var searchPending: Bool { searchActive && (model.searching || model.searchStatus.isEmpty) }
 
-    private var items: [MailMessage] {
+    private func computeItems() -> [MailMessage] {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let source: [MailMessage]
-        if searching { source = model.searchResults }
-        else {
-            switch model.detail {
-            case .important: source = model.importantMessages
-            case .otherMail: source = model.otherMessages
-            case .waitingReplies: source = model.waitingReplies
-            default: source = model.visible
+        if searching {
+            return model.searchResults.filter { message in
+                guard !model.isMoveHidden(message) else { return false }
+                if let selectedLabel, !model.labels(for: message).contains(selectedLabel) { return false }
+                return true
             }
         }
-        let available = source.filter { !model.isMoveHidden($0) }
-        return available.filter { message in
+        if let smartLabel = model.activeSmartLabel {
+            let source = model.smartLabelMessages(smartLabel)
+            if selectedLabel == nil && !smartLabelUnreadOnly { return source }
+            return source.filter { message in
+                if let selectedLabel, !model.labels(for: message).contains(selectedLabel) { return false }
+                return smartLabelUnreadOnly ? !message.isRead : true
+            }
+        }
+        // Fast path: use background-precomputed Inbox category buckets (zero 47k-item scan on MainActor!)
+        if model.folder == .inbox,
+           model.detail != .important, model.detail != .otherMail, model.detail != .waitingReplies,
+           selectedLabel == nil {
+            switch tab {
+            case .primary: return model.inboxMessages(for: .primary)
+            case .updates: return model.inboxMessages(for: .updates)
+            case .promotions: return model.inboxMessages(for: .promotions)
+            case .all: return model.visible
+            case .unread: return model.visible.filter { !$0.isRead }
+            }
+        }
+        let source: [MailMessage]
+        switch model.detail {
+        case .important: source = model.importantMessages
+        case .otherMail: source = model.otherMessages
+        case .waitingReplies: source = model.waitingReplies
+        default: source = model.visible
+        }
+        return source.filter { message in
             if let selectedLabel, !model.labels(for: message).contains(selectedLabel) { return false }
             switch tab {
             case .all: return true
@@ -1168,29 +1830,95 @@ struct ListColumn: View {
         }
     }
 
+    private func refreshCachedList() {
+        let all = computeItems()
+        let visible = Array(all.prefix(visibleRowLimit))
+        let groups = dayGroups(visible)
+        var flat: [FlatListRow] = []
+        flat.reserveCapacity(visible.count + groups.count)
+        for (index, group) in groups.enumerated() {
+            flat.append(.header(title: group.title, isFirst: index == 0))
+            for message in group.messages {
+                flat.append(.message(message))
+            }
+        }
+        cachedItems = all
+        cachedRows = flat
+        cachedLastVisibleID = visible.last?.id
+    }
+
     private var listScopeKey: String {
         let category: String
-        switch model.detail {
-        case .important: category = "important"
-        case .otherMail: category = "other"
-        case .waitingReplies: category = "waiting"
-        default: category = "mailbox"
+        if let smartLabel = model.activeSmartLabel {
+            category = "smart:\(smartLabel.rawValue):\(smartLabelUnreadOnly ? "unread" : "all")"
+        } else {
+            switch model.detail {
+            case .important: category = "important"
+            case .otherMail: category = "other"
+            case .waitingReplies: category = "waiting"
+            default: category = "mailbox"
+            }
         }
         return "\(category)|\(model.folder.rawValue)|\(model.filter?.uuidString ?? "all")|\(query)|\(tab.rawValue)|\(selectedLabel ?? "")"
     }
 
+    private var listRefreshKey: String {
+        "\(listScopeKey)|\(model.listDataRevision)|\(visibleRowLimit)|\(model.messages.count)|\(model.searchResults.count)|\(model.pendingMoveIDs.count)|\(model.snoozed.count)"
+    }
+
     var body: some View {
-        let allItems = items
-        let visibleItems = allItems.prefix(visibleRowLimit)
-        let allSelected = !allItems.isEmpty && allItems.allSatisfy { selectedIDs.contains($0.id) }
+        let allItems = cachedItems
+        let flatRows = cachedRows
+        let allSelected = selecting && !allItems.isEmpty && allItems.allSatisfy { selectedIDs.contains($0.id) }
         VStack(alignment: .leading, spacing: 0) {
-            header(messageCount: allItems.count)
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-            tabs
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+            if wide {
+                HStack(spacing: 10) {
+                    searchBar
+                        .frame(maxWidth: 340)
+                    Menu {
+                        Picker("Tab", selection: $tab) {
+                            Text("Important").tag(ListTab.primary)
+                            Text("Updates").tag(ListTab.updates)
+                            Text("Promotions").tag(ListTab.promotions)
+                            Text("All Mail").tag(ListTab.all)
+                            Text("Unread").tag(ListTab.unread)
+                        }
+                        Divider()
+                        Button(selecting ? "Done Selecting" : "Select Messages") {
+                            selecting.toggle()
+                            if !selecting { selectedIDs.removeAll() }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color.primary.opacity(0.75))
+                            .frame(width: 34, height: 34)
+                            .background(Theme.canvas, in: Circle())
+                            .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.03), radius: 2, y: 1)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Filter mail")
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
+                Text(wideHeading)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+            } else {
+                searchBar
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                    .padding(.bottom, 12)
+                tabs
+            }
             if selecting {
                 HStack {
                     Text("\(selectedIDs.count) selected").font(.system(size: 11)).foregroundStyle(Theme.secondary)
@@ -1212,16 +1940,40 @@ struct ListColumn: View {
                 }.font(.system(size: 11)).padding(.horizontal, 20).padding(.bottom, 8)
             }
             if searchActive, !model.searchStatus.isEmpty, (!allItems.isEmpty || !searchPending) {
-                Text(model.searchStatus).font(.system(size: 10)).foregroundStyle(Theme.secondary)
-                    .lineLimit(3)
-                    .padding(.horizontal, 20).padding(.bottom, 6)
+                HStack(spacing: 7) {
+                    if model.searching {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    Text(model.searchStatus)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                    if let detail = model.searchErrorDetail {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.warning)
+                            .help(detail)
+                    }
+                    Spacer(minLength: 4)
+                    Button("Clear") { query = "" }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
             }
-            ForEach(banners, id: \.self) { text in
-                Text(text)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.warning)
-                    .lineLimit(2)
-                    .padding(.horizontal, 20)
+            if !banners.isEmpty {
+                SyncIssueChip(model: model, issues: banners)
+                    .padding(.horizontal, 12)
                     .padding(.bottom, 6)
             }
             if allItems.isEmpty {
@@ -1229,24 +1981,45 @@ struct ListColumn: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(visibleItems) { message in
-                            HStack(spacing: 2) {
-                                if selecting {
-                                    Button {
-                                        if selectedIDs.contains(message.id) { selectedIDs.remove(message.id) }
-                                        else { selectedIDs.insert(message.id) }
-                                    } label: {
-                                        Image(systemName: selectedIDs.contains(message.id) ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selectedIDs.contains(message.id) ? Theme.accent : Theme.secondary)
-                                    }.buttonStyle(.plain).padding(.leading, 5).help("Select message")
-                                }
-                                MailRow(model: model, m: message, selected: model.detail == .message(message.id))
-                                    .onAppear {
-                                        if message.id == visibleItems.last?.id, visibleRowLimit < allItems.count {
-                                            visibleRowLimit = min(allItems.count, visibleRowLimit + 120)
-                                        }
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(flatRows) { row in
+                            switch row {
+                            case .header(let title, let isFirst):
+                                Text(title)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Theme.secondary.opacity(0.85))
+                                    .padding(.horizontal, 12)
+                                    .padding(.top, isFirst ? 10 : 18)
+                                    .padding(.bottom, 6)
+                            case .message(let message):
+                                HStack(spacing: 2) {
+                                    if selecting {
+                                        Button {
+                                            if selectedIDs.contains(message.id) { selectedIDs.remove(message.id) }
+                                            else { selectedIDs.insert(message.id) }
+                                        } label: {
+                                            Image(systemName: selectedIDs.contains(message.id) ? "checkmark.circle.fill" : "circle")
+                                                .foregroundStyle(selectedIDs.contains(message.id) ? Theme.accent : Theme.secondary)
+                                        }.buttonStyle(.plain).padding(.leading, 5).help("Select message")
                                     }
+                                    if wide {
+                                        WideMailRow(model: model, m: message, selected: model.detail == .message(message.id))
+                                            .equatable()
+                                            .onAppear {
+                                                if message.id == cachedLastVisibleID, visibleRowLimit < allItems.count {
+                                                    visibleRowLimit = min(allItems.count, visibleRowLimit + 120)
+                                                }
+                                            }
+                                    } else {
+                                        MailRow(model: model, m: message, selected: model.detail == .message(message.id))
+                                            .equatable()
+                                            .onAppear {
+                                                if message.id == cachedLastVisibleID, visibleRowLimit < allItems.count {
+                                                    visibleRowLimit = min(allItems.count, visibleRowLimit + 120)
+                                                }
+                                            }
+                                    }
+                                }
                             }
                         }
                         if visibleRowLimit < allItems.count {
@@ -1261,72 +2034,106 @@ struct ListColumn: View {
                             .foregroundStyle(Theme.secondary)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, wide ? 16 : 8)
+                    .padding(.bottom, 14)
                 }
                 .scrollIndicators(.hidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.canvas)
+        .onAppear { refreshCachedList() }
         .onChange(of: listScopeKey) { _, _ in
             visibleRowLimit = 120
             selectedIDs.removeAll()
+        }
+        .onChange(of: listRefreshKey) { _, _ in
+            refreshCachedList()
         }
         .onChange(of: model.mailOrganization.labels) { _, labels in
             if let selectedLabel, !labels.contains(selectedLabel) { self.selectedLabel = nil }
         }
     }
 
-    private func header(messageCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 11) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(dayGreeting)
-                        .font(.system(size: 18, weight: .semibold, design: .rounded))
-                        .lineLimit(1).minimumScaleFactor(0.85)
-                    Text(selectedLabel.map { "\(listTitle) · \($0)" } ?? listTitle)
-                        .font(.system(size: 11.5)).foregroundStyle(Theme.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 3)
-                Text("\((searchActive ? model.searchResults.count : messageCount).formatted()) emails")
-                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.secondary)
-                    .lineLimit(1).fixedSize()
-                Menu {
-                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
-                    Button(selecting ? "Done selecting" : "Select messages", systemImage: "checkmark.circle") { selecting.toggle(); selectedIDs.removeAll() }
-                    if !model.mailOrganization.labels.isEmpty {
-                        Menu("Filter by label") {
-                            Button("All labels") { selectedLabel = nil }
-                            ForEach(model.mailOrganization.labels, id: \.self) { label in
-                                Button { selectedLabel = label } label: {
-                                    if selectedLabel == label { Label(label, systemImage: "checkmark") } else { Text(label) }
-                                }
-                            }
-                        }
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                Task { await model.refresh() }
+            } label: {
+                Image(systemName: model.loading ? "arrow.triangle.2.circlepath" : "arrow.counterclockwise")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.75))
+                    .frame(width: 34, height: 34)
+                    .background(Theme.canvas, in: Circle())
+                    .overlay(Circle().strokeBorder(Theme.hairline, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.03), radius: 2, y: 1)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.loading)
+            .help("Refresh mail")
+            .accessibilityLabel("Refresh mail")
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                TextField("Search mail", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.secondary)
                     }
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondary)
-                        .frame(width: 29, height: 29)
-                        .background(Theme.surface.opacity(0.72), in: Circle())
-                        .overlay(Circle().strokeBorder(Theme.hairline))
+                    .buttonStyle(.plain)
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Message list actions")
             }
-            if searchActive || model.folder != .inbox {
-                Text(searchActive ? "\(model.searchResults.count.formatted()) search results" : "\(listTitle) · \(messageCount.formatted()) messages")
-                    .font(.system(size: 10)).foregroundStyle(Theme.secondary).lineLimit(1)
-            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Theme.surface, in: Capsule())
         }
-        .padding(.horizontal, 7).padding(.bottom, 3)
     }
 
-    private var dayGreeting: String {
-        let hour = Calendar.current.component(.hour, from: .now)
-        if hour < 12 { return "Good morning" }
-        if hour < 17 { return "Good afternoon" }
-        return "Good evening"
+    private func dayGroups(_ items: [MailMessage]) -> [(title: String, messages: [MailMessage])] {
+        let calendar = Calendar.current
+        let now = Date()
+        let startOfToday = calendar.startOfDay(for: now)
+        let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday.addingTimeInterval(-86_400)
+        let currentYear = calendar.component(.year, from: now)
+        let todayLabel = AppLanguage.text("Today")
+        let yesterdayLabel = AppLanguage.text("Yesterday")
+        let olderLabel = AppLanguage.text("Older")
+
+        var order: [String] = []
+        var buckets: [String: [MailMessage]] = [:]
+        for message in items {
+            let key: String
+            if let date = message.date {
+                if date >= startOfToday { key = todayLabel }
+                else if date >= startOfYesterday { key = yesterdayLabel }
+                else if calendar.component(.year, from: date) == currentYear {
+                    key = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+                } else {
+                    key = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
+                }
+            } else {
+                key = olderLabel
+            }
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(message)
+        }
+        return order.map { ($0, buckets[$0] ?? []) }
+    }
+
+    private var wideHeading: String {
+        if let smart = model.activeSmartLabel { return smart.title }
+        if let filter = model.filter, let acc = model.account(filter) {
+            return acc.preset.title
+        }
+        return model.folder.title
     }
 
     private var listTitle: String {
@@ -1338,36 +2145,93 @@ struct ListColumn: View {
         }
     }
 
-    private var tabs: some View {
-        HStack(spacing: 7) {
-            HStack(spacing: 2) {
-                tabButton("All", .all)
-                tabButton("Primary", .primary)
-                tabButton("Updates", .updates)
-                tabButton("Promos", .promotions)
-            }
-            .padding(3)
-            .frame(maxWidth: .infinity, minHeight: 38)
-            .background(Theme.surface.opacity(0.72), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Theme.hairline))
+    @ViewBuilder private var tabs: some View {
+        if !searchActive, let smartLabel = model.activeSmartLabel {
+            let labelColor = Theme.color(smartLabel.colorHex)
+            let total = model.smartLabelCount(smartLabel, in: model.filter)
+            let unread = model.smartLabelUnreadCount(smartLabel, in: model.filter)
+            VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    HStack(spacing: 6) {
+                        SmartTagIcon(color: labelColor, size: 13)
+                        Text(LocalizedStringKey(smartLabel.title))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                    }
+                    .padding(.bottom, 7)
 
-            Button { selectTab(tab == .unread ? .all : .unread) } label: {
-                Image(systemName: tab == .unread ? "envelope.badge.fill" : "envelope.badge")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(tab == .unread ? Theme.accent : Theme.secondary)
-                    .frame(width: 38, height: 38)
-                    .background(tab == .unread ? Theme.accent.opacity(0.12) : Theme.surface.opacity(0.72),
-                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(tab == .unread ? Theme.accent.opacity(0.28) : Theme.hairline))
-                    .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    smartFilterPill("All (\(total))", selected: !smartLabelUnreadOnly, accent: labelColor) {
+                        smartLabelUnreadOnly = false
+                    }
+                    smartFilterPill("Unread (\(unread))", selected: smartLabelUnreadOnly, accent: labelColor) {
+                        smartLabelUnreadOnly = true
+                    }
+                    Spacer(minLength: 0)
+                    listMenu
+                        .opacity(0.45)
+                        .padding(.bottom, 5)
+                }
+                .padding(.horizontal, 14)
+                Rectangle().fill(Theme.hairline.opacity(0.8)).frame(height: 1)
             }
-            .buttonStyle(.plain)
-            .help(tab == .unread ? "Show all mail" : "Show unread mail")
-            .accessibilityLabel(tab == .unread ? "Show all mail" : "Unread mail")
-            .accessibilityAddTraits(tab == .unread ? .isSelected : [])
+        } else {
+            VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    tabButton("Important", .primary)
+                    tabButton("Updates", .updates)
+                    tabButton("Promotions", .promotions)
+                    Spacer(minLength: 4)
+                    listMenu
+                        .opacity(0.45)
+                }
+                .padding(.horizontal, 14)
+                Rectangle().fill(Theme.hairline.opacity(0.8)).frame(height: 1)
+            }
         }
-        .frame(maxWidth: .infinity)
+    }
+
+    private func smartFilterPill(_ title: String, selected: Bool, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Color.primary : Theme.secondary)
+                    .lineLimit(1)
+                Rectangle()
+                    .fill(selected ? accent : Color.clear)
+                    .frame(height: 2)
+                    .cornerRadius(1)
+            }
+            .animation(.easeOut(duration: 0.14), value: selected)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var listMenu: some View {
+        Menu {
+            Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+            Button(selecting ? "Done selecting" : "Select messages", systemImage: "checkmark.circle") {
+                selecting.toggle(); selectedIDs.removeAll()
+            }
+            if !model.mailOrganization.labels.isEmpty {
+                Menu("Filter by label") {
+                    Button("All labels") { selectedLabel = nil }
+                    ForEach(model.mailOrganization.labels, id: \.self) { label in
+                        Button { selectedLabel = label } label: {
+                            if selectedLabel == label { Label(label, systemImage: "checkmark") } else { Text(label) }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: 22, height: 24)
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Message list actions")
     }
 
     private func selectTab(_ value: ListTab) {
@@ -1376,13 +2240,30 @@ struct ListColumn: View {
     }
 
     private func bulk(_ action: AppModel.BulkAction) {
-        let targets = items.filter { selectedIDs.contains($0.id) }
+        let targets = cachedItems.filter { selectedIDs.contains($0.id) }
         Task { await model.performBulk(targets, action: action); selectedIDs.removeAll() }
     }
 
     private func tabButton(_ title: String, _ t: ListTab) -> some View {
-        let selected = tab == t && (model.folder != .archive || searchActive)
-        return SegmentedMailTab(title: title, selected: selected) { selectTab(t) }
+        let selected = (tab == t) || (t == .primary && tab == .all)
+        return Button { selectTab(t) } label: {
+            VStack(spacing: 7) {
+                Text(LocalizedStringKey(title))
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Color.primary : Theme.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Rectangle()
+                    .fill(selected ? Theme.accent : Color.clear)
+                    .frame(height: 2)
+                    .cornerRadius(1)
+            }
+            .animation(.easeOut(duration: 0.14), value: selected)
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var banners: [String] {
@@ -1414,6 +2295,12 @@ struct ListColumn: View {
             }
         } else if model.loading {
             ProgressView().controlSize(.small)
+        } else if let smartLabel = model.activeSmartLabel {
+            ContentUnavailableView {
+                Label(smartLabelUnreadOnly ? "No unread \(smartLabel.title)" : "No \(smartLabel.title) mail", systemImage: "tag")
+            } description: {
+                Text(smartLabel.subtitle)
+            }
         } else {
             ContentUnavailableView {
                 Label(emptyTabTitle, systemImage: model.folder.symbol)
@@ -1432,73 +2319,166 @@ struct ListColumn: View {
     }
 }
 
-struct MailRow: View {
-    @ObservedObject var model: AppModel
+struct MailRow: View, Equatable {
+    let model: AppModel
     let m: MailMessage
     let selected: Bool
     @State private var hovering = false
 
+    static func == (lhs: MailRow, rhs: MailRow) -> Bool {
+        lhs.selected == rhs.selected
+            && lhs.m.id == rhs.m.id
+            && lhs.m.isRead == rhs.m.isRead
+            && lhs.m.subject == rhs.m.subject
+            && lhs.m.sender == rhs.m.sender
+            && lhs.m.date == rhs.m.date
+            && lhs.m.preview == rhs.m.preview
+    }
+
     private var account: Account? { model.account(m.accountID) }
 
     var body: some View {
+        let snippet = m.subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (m.preview.isEmpty ? "(No subject)" : m.preview)
+            : m.subject
         Button { model.open(m) } label: {
-            HStack(alignment: .top, spacing: 10) {
-                ZStack(alignment: .bottomTrailing) {
-                    MailAvatar(name: m.sender, email: m.fromAddr, size: 34)
-                    if let account {
-                        ProviderMark(preset: account.preset, size: 13)
-                            .background(Theme.canvas, in: Circle())
-                            .overlay(Circle().strokeBorder(Theme.canvas, lineWidth: 1))
-                            .offset(x: 3, y: 3)
-                    }
-                }
-                .frame(width: 37, height: 37)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(m.sender)
-                            .font(.system(size: 12.5, weight: m.isRead ? .medium : .semibold))
+            HStack(alignment: .top, spacing: 11) {
+                MailAvatar(name: m.sender, email: m.fromAddr, size: 32)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        if !m.isRead {
+                            Circle().fill(Theme.accent).frame(width: 5.5, height: 5.5).accessibilityLabel("Unread")
+                        }
+                        Text(m.sender.isEmpty ? m.fromAddr : m.sender)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.primary)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(shortDate(m.date))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Theme.secondary)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(Theme.secondary.opacity(0.9))
                             .lineLimit(1)
                             .fixedSize()
                     }
-                    HStack(spacing: 5) {
-                        if !m.isRead { Circle().fill(Color.teal).frame(width: 5, height: 5).accessibilityLabel("Unread") }
-                        Text(m.subject.isEmpty ? "(No subject)" : m.subject)
-                            .font(.system(size: 13, weight: m.isRead ? .regular : .semibold))
-                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if !m.preview.isEmpty {
-                        Text(m.preview).font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
-                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if !model.labels(for: m).isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(Array(model.labels(for: m).prefix(2)), id: \.self) { label in
-                                Text(label).font(.system(size: 9, weight: .medium))
-                                    .lineLimit(1).padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Theme.accent.opacity(0.14), in: Capsule())
-                            }
-                        }.foregroundStyle(Theme.accent)
-                    }
+                    Text(snippet)
+                        .font(.system(size: 12, weight: m.isRead ? .regular : .medium))
+                        .foregroundStyle(Color.primary.opacity(m.isRead ? 0.68 : 0.86))
+                        .lineLimit(2)
+                        .lineSpacing(1.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(selected ? Theme.selected.opacity(0.7) : (hovering ? Theme.selected.opacity(0.4) : Color.clear))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? Theme.selected : (hovering ? Theme.selected.opacity(0.45) : Color.clear))
             )
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 39)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            MailOrganizationActions(model: model, message: m)
+            Divider()
+            Button(m.isRead ? "Mark as Unread" : "Mark as Read") { model.toggleRead(m) }
+            Button("Reply") { model.open(m); model.compose(reply: m) }
+            Menu("Snooze") {
+                Button("For one hour") { model.snooze(m, until: Date().addingTimeInterval(3600)) }
+                Button("Until tomorrow") { model.snooze(m, until: Date().addingTimeInterval(86400)) }
             }
-            .contentShape(Rectangle())
+            Divider()
+            Button("Archive") { model.move(m, to: .archive) }
+            Button("Move to Junk") { model.move(m, to: .junk) }
+            if m.role != .trash {
+                Button("Move to Trash", role: .destructive) { model.move(m, to: .trash) }
+            }
+        }
+    }
+}
+
+private struct WideMailRow: View, Equatable {
+    let model: AppModel
+    let m: MailMessage
+    let selected: Bool
+    @State private var hovering = false
+
+    static func == (lhs: WideMailRow, rhs: WideMailRow) -> Bool {
+        lhs.selected == rhs.selected
+            && lhs.m.id == rhs.m.id
+            && lhs.m.isRead == rhs.m.isRead
+            && lhs.m.subject == rhs.m.subject
+            && lhs.m.sender == rhs.m.sender
+            && lhs.m.date == rhs.m.date
+            && lhs.m.providerFlagged == rhs.m.providerFlagged
+    }
+
+    var body: some View {
+        let snippet = m.subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (m.preview.isEmpty ? "(No subject)" : m.preview)
+            : m.subject
+        let smartLabel = model.smartLabels(for: m).first
+        let isStarred = m.providerFlagged == true
+        Button { model.open(m) } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    MailAvatar(name: m.sender, email: m.fromAddr, size: 30)
+
+                    Text(m.sender.isEmpty ? m.fromAddr : m.sender)
+                        .font(.system(size: 13, weight: m.isRead ? .regular : .semibold))
+                        .foregroundStyle(m.isRead ? Theme.secondary : Color.primary)
+                        .lineLimit(1)
+                        .frame(width: 165, alignment: .leading)
+
+                    Text(snippet)
+                        .font(.system(size: 13, weight: m.isRead ? .regular : .semibold))
+                        .foregroundStyle(m.isRead ? Theme.secondary : Color.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let smartLabel {
+                        let tint = Theme.color(smartLabel.colorHex)
+                        Text(smartLabel.title)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .fixedSize()
+                    }
+
+                    if isStarred {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(red: 0.96, green: 0.76, blue: 0.16))
+                    }
+
+                    Text(shortDate(m.date))
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(Theme.secondary.opacity(0.9))
+                        .lineLimit(1)
+                        .frame(minWidth: 58, alignment: .trailing)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(selected ? Theme.selected : (hovering ? Theme.selected.opacity(0.55) : Color.clear))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                if !selected && !hovering {
+                    Rectangle()
+                        .fill(Theme.hairline.opacity(0.55))
+                        .frame(height: 1)
+                        .padding(.leading, 54)
+                        .padding(.trailing, 12)
+                }
+            }
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -1522,16 +2502,41 @@ struct MailRow: View {
 }
 
 private struct MailOrganizationActions: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     let message: MailMessage
     var body: some View {
+        Menu("Importance") {
+            Text(model.importanceReason(for: message) ?? "No strong importance signal. You can mark it yourself.")
+            Button("Mark as Important") { model.setImportance(true, for: message) }
+            Button("Not Important") { model.setImportance(false, for: message) }
+            Button("Use Automatic Importance") { model.setImportance(nil, for: message) }
+        }
         Menu("Category") {
+            Text(model.categoryReason(for: message))
             Button("Automatic") { model.setCategory(nil, for: message) }
             ForEach(MailCategory.allCases, id: \.self) { category in
                 Button { model.setCategory(category, for: message) } label: {
                     if model.category(for: message) == category { Label(category.title, systemImage: "checkmark") }
-                    else { Text(category.title) }
+                    else { Text(LocalizedStringKey(category.title)) }
                 }
+            }
+        }
+        Menu("Smart Labels") {
+            let matched = model.smartLabels(for: message)
+            ForEach(SmartLabel.allCases) { label in
+                Button {
+                    model.toggleLabel(label.title, for: message)
+                } label: {
+                    if matched.contains(label) {
+                        Label(label.title, systemImage: "checkmark")
+                    } else {
+                        Text(label.title)
+                    }
+                }
+            }
+            if let first = matched.first, let reason = model.smartLabelReason(for: message, label: first) {
+                Divider()
+                Text(reason)
             }
         }
         Menu("Labels") {
@@ -1581,35 +2586,116 @@ struct MailAvatar: View {
     var email: String? = nil
     var size: CGFloat = 32
     @AppStorage("useContactPhotos") private var useContactPhotos = true
-    @AppStorage("useGravatarPhotos") private var useGravatarPhotos = false
+    @AppStorage("useGravatarPhotos") private var useGravatarPhotos = true
+    @AppStorage("useBrandLogos") private var useBrandLogos = true
     @State private var contactImage: NSImage?
+    @State private var isLogo = false
+
+    private var initials: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            if let email, !email.isEmpty {
+                return String(email.prefix(2)).uppercased()
+            }
+            return "?"
+        }
+        let parts = trimmed.split(separator: " ").filter { !$0.isEmpty }
+        if parts.count >= 2, let f = parts.first?.first, let l = parts.last?.first {
+            return "\(f)\(l)".uppercased()
+        }
+        return String(trimmed.prefix(2)).uppercased()
+    }
+
+    private var avatarPalette: (bg: Color, fg: Color) {
+        let key = (email?.isEmpty == false ? email! : name).lowercased()
+        let hash = key.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let palettes: [(Color, Color)] = [
+            (Color(red: 0.89, green: 0.87, blue: 0.97), Color(red: 0.34, green: 0.30, blue: 0.58)), // soft lavender (MT in reference)
+            (Color(red: 0.86, green: 0.93, blue: 0.99), Color(red: 0.16, green: 0.42, blue: 0.72)), // sky blue
+            (Color(red: 0.87, green: 0.95, blue: 0.89), Color(red: 0.18, green: 0.49, blue: 0.30)), // mint green
+            (Color(red: 0.99, green: 0.92, blue: 0.85), Color(red: 0.65, green: 0.38, blue: 0.14)), // warm peach
+            (Color(red: 0.98, green: 0.88, blue: 0.92), Color(red: 0.64, green: 0.24, blue: 0.42)), // soft rose
+            (Color(red: 0.87, green: 0.95, blue: 0.95), Color(red: 0.14, green: 0.48, blue: 0.48))  // soft teal
+        ]
+        let pair = palettes[abs(hash) % palettes.count]
+        return (pair.0, pair.1)
+    }
 
     var body: some View {
         ZStack {
-            if useContactPhotos, let contactImage {
+            if let contactImage, isLogo {
+                Color.white
+                Image(nsImage: contactImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .padding(size * 0.14)
+            } else if useContactPhotos, let contactImage {
                 Image(nsImage: contactImage).resizable().scaledToFill()
             } else {
-                Text(String(name.first.map(String.init) ?? "?").uppercased())
-                    .font(.system(size: size * 0.4, weight: .semibold))
-                    .foregroundStyle(.white)
+                Text(initials)
+                    .font(.system(size: size * 0.36, weight: .semibold))
+                    .foregroundStyle(avatarPalette.fg)
                     .frame(width: size, height: size)
-                    .background(Tint.pick(name))
+                    .background(avatarPalette.bg)
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.black.opacity(isLogo ? 0.06 : 0), lineWidth: 0.5))
         .onAppear(perform: loadContactImage)
-        .onChange(of: email) { _, _ in contactImage = nil; loadContactImage() }
+        .onChange(of: email) { _, _ in contactImage = nil; isLogo = false; loadContactImage() }
+        .onChange(of: useBrandLogos) { _, _ in contactImage = nil; isLogo = false; loadContactImage() }
         .onChange(of: useContactPhotos) { _, _ in contactImage = nil; loadContactImage() }
         .onChange(of: useGravatarPhotos) { _, _ in contactImage = nil; loadContactImage() }
-        .onReceive(NotificationCenter.default.publisher(for: .ackmailContactsAccessChanged)) { _ in contactImage = nil; loadContactImage() }
+        .onReceive(NotificationCenter.default.publisher(for: .ackmailContactsAccessChanged)) { _ in
+            ContactPhotoStore.refreshAuthorizationCache()
+            contactImage = nil
+            loadContactImage()
+        }
     }
 
     private func loadContactImage() {
-        guard useContactPhotos, let email, !email.isEmpty else { contactImage = nil; return }
-        ContactPhotoStore.shared.image(for: email, allowGravatar: useGravatarPhotos) { [self] img in
-            // Only set if this email is still current (avoid races)
-            if self.email == email { self.contactImage = img }
+        guard let email, !email.isEmpty else {
+            if contactImage != nil { contactImage = nil }
+            return
+        }
+        let domain = BrandLogoStore.registrableDomain(fromEmail: email)
+        let brandCapable = useBrandLogos && domain.map { !BrandLogoStore.isFreeMail($0) } == true
+        // Fast synchronous paths (no queue hops while scrolling).
+        if useContactPhotos, let cached = ContactPhotoStore.shared.cachedImage(for: email, allowGravatar: !brandCapable && useGravatarPhotos) {
+            isLogo = false
+            if contactImage !== cached { contactImage = cached }
+            return
+        }
+        if brandCapable, let domain, let logo = BrandLogoStore.shared.cachedImage(forDomain: domain) {
+            isLogo = true
+            if contactImage !== logo { contactImage = logo }
+            return
+        }
+        let wantsContact = useContactPhotos && ContactPhotoStore.isAuthorized
+        let current = email
+        // Chain: Contacts → brand logo (company senders) → Gravatar.
+        func gravatarStep() {
+            guard useGravatarPhotos else { return }
+            ContactPhotoStore.shared.image(for: current, allowGravatar: true) { img in
+                if self.email == current, let img { self.isLogo = false; self.contactImage = img }
+            }
+        }
+        func logoStep() {
+            guard brandCapable, let domain else { gravatarStep(); return }
+            BrandLogoStore.shared.image(forDomain: domain) { img in
+                guard self.email == current else { return }
+                if let img { self.isLogo = true; self.contactImage = img } else { gravatarStep() }
+            }
+        }
+        if wantsContact {
+            ContactPhotoStore.shared.image(for: current, allowGravatar: false) { img in
+                guard self.email == current else { return }
+                if let img { self.isLogo = false; self.contactImage = img } else { logoStep() }
+            }
+        } else {
+            logoStep()
         }
     }
 }
@@ -1626,7 +2712,7 @@ struct DetailColumn: View {
             case .empty:
                 emptyDetail
             case .message(let id):
-                if let m = model.message(id) { ReaderPane(model: model, m: m).id(m.id) } else { emptyDetail }
+                if let m = model.message(id) { ReaderPane(model: model, m: m) } else { emptyDetail }
             case .compose:
                 ComposeView(model: model)
             case .addAccount:
@@ -1691,6 +2777,12 @@ struct ReaderPane: View {
     @State private var showLinkEditor = false
     @State private var showReplyEmoji = false
     @State private var replyLink = ""
+    @State private var aiReplyPrompt = ""
+    @AppStorage("ackmail.aiReplyTone") private var replyTone = AIWriteTone.friendly.rawValue
+    @AppStorage("ackmail.aiReplyLanguage") private var replyLanguage = "English"
+    @State private var rsvpChoice = "Accepted"
+    @State private var completedTaskIDs: Set<String> = []
+    @State private var cachedMeetURL: URL?
     private var replySignature: String { MailSignature.forAccount(m.accountID) }
 
     private var account: Account? { model.account(m.accountID) }
@@ -1726,72 +2818,192 @@ struct ReaderPane: View {
     private var readerContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             readerToolbar
-                .padding(.horizontal, 18)
-                .frame(height: 48)
-                .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-            header
-                .padding(.horizontal, 24)
-                .padding(.top, 17)
-                .padding(.bottom, 12)
-            let chronologicalThread = model.threadMessages(for: m)
-            let classicThread = MailThreadStyle.isClassic(for: m.accountID)
-            let thread = classicThread ? Array(chronologicalThread.reversed()) : chronologicalThread
-            if thread.count > 1 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        Text(classicThread ? "Classic" : "Conversation").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.secondary)
-                        ForEach(thread) { message in
-                            Button { model.open(message) } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(message.sender).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                                    Text(message.date.map { shortDate($0) } ?? "Unknown date")
-                                        .font(.system(size: 10)).foregroundStyle(Theme.secondary)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+            ZStack {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                        .padding(.horizontal, 26)
+                        .padding(.top, 2)
+                        .padding(.bottom, 12)
+                    let chronologicalThread = model.threadMessages(for: m)
+                    let classicThread = MailThreadStyle.isClassic(for: m.accountID)
+                    let thread = classicThread ? Array(chronologicalThread.reversed()) : chronologicalThread
+                    if thread.count > 1 {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                Text(classicThread ? "Classic" : "Conversation").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.secondary)
+                                ForEach(thread) { message in
+                                    Button { model.open(message) } label: {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(message.sender).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                                            Text(message.date.map { shortDate($0) } ?? "Unknown date")
+                                                .font(.system(size: 10)).foregroundStyle(Theme.secondary)
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 7)
+                                        .background(message.id == m.id ? Theme.accent.opacity(0.14) : Theme.surface,
+                                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(message.id == m.id ? Theme.accent.opacity(0.4) : Theme.stroke))
+                                    }.buttonStyle(.plain).disabled(message.id == m.id)
                                 }
-                                .padding(.horizontal, 10).padding(.vertical, 7)
-                                .background(message.id == m.id ? Theme.accent.opacity(0.14) : Theme.surface,
-                                            in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(message.id == m.id ? Theme.accent.opacity(0.4) : Theme.stroke))
-                            }.buttonStyle(.plain).disabled(message.id == m.id)
-                        }
-                    }.padding(.horizontal, 22).padding(.bottom, 10)
-                }.fixedSize(horizontal: false, vertical: true)
-            }
-            if let aiNote {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "sparkles").foregroundStyle(Theme.accent)
-                    Text(aiNote).font(.system(size: 12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { self.aiNote = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary) }
-                        .buttonStyle(.plain)
+                            }.padding(.horizontal, 26).padding(.bottom, 10)
+                        }.fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let aiNote {
+                        summaryCard(aiNote)
+                            .padding(.horizontal, 26)
+                            .padding(.bottom, 12)
+                    }
+                    if !relatedTasks.isEmpty {
+                        tasksCard(relatedTasks)
+                            .padding(.horizontal, 26)
+                            .padding(.bottom, 12)
+                    }
+                    if let meetURL = cachedMeetURL {
+                        meetingInviteCard(url: meetURL)
+                            .padding(.horizontal, 26)
+                            .padding(.bottom, 12)
+                    }
+                    messagePane
                 }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accent.opacity(0.08)))
-                .padding(.horizontal, 22)
-                .padding(.bottom, 10)
+
+                if replyBoxVisible {
+                    GeometryReader { geometry in
+                        let width = min(460, max(320, geometry.size.width - 36))
+                        let height = min(500, max(320, geometry.size.height - 32))
+                        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        ZStack(alignment: .bottomTrailing) {
+                            Color.black.opacity(0.001)
+                                .contentShape(Rectangle())
+                                .onTapGesture { closeReplyBox() }
+                            replyBar
+                                .frame(width: width, height: height)
+                                .background(shape.fill(Theme.canvas))
+                                .clipShape(shape)
+                                .overlay(shape.strokeBorder(Theme.stroke, lineWidth: 1))
+                                .shadow(color: .black.opacity(0.14), radius: 22, y: 8)
+                                .padding(.trailing, 18)
+                                .padding(.bottom, 16)
+                        }
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                    }
+                    .zIndex(10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
-            messagePane
-
-
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: replyBoxVisible)
+        .onExitCommand {
+            if replyBoxVisible { closeReplyBox() }
+        }
+        .onChange(of: m.id) { _, _ in
+            reply = ""
+            replyAttachments = []
+            richReply.savedText = nil
+            replyError = nil
+            replyBoxVisible = false
+            aiNote = nil
+            aiBusy = false
+            showTranslation = false
+            translationText = ""
+            translationHTML = nil
+            cachedMeetURL = nil
+            completedTaskIDs = []
+            aiReplyPrompt = ""
+        }
+        .task(id: "\(m.id)|\(model.body?.text?.utf8.count ?? 0)|\(model.body?.html?.utf8.count ?? 0)") {
+            let text = model.body?.text ?? ""
+            let html = model.body?.html ?? ""
+            guard !text.isEmpty || !html.isEmpty else { cachedMeetURL = nil; return }
+            let found = (try? await AppModel.background(qos: .utility) {
+                Self.extractMeetURL(text: text, html: html)
+            }) ?? nil
+            if !Task.isCancelled { cachedMeetURL = found }
+        }
     }
 
     private var readerToolbar: some View {
-        let thread = MailThreadStyle.isClassic(for: m.accountID)
-            ? Array(model.threadMessages(for: m).reversed())
-            : model.threadMessages(for: m)
-        let current = thread.firstIndex(where: { $0.id == m.id }) ?? 0
-        return HStack(spacing: 5) {
-            readerIcon("Back to messages", "arrow.left") { model.detail = .empty }
-            Rectangle().fill(Theme.hairline).frame(width: 1, height: 19).padding(.horizontal, 5)
-            readerIcon("Move to Trash", "trash") { showTrashConfirmation = true }
-            readerIcon("Archive", "archivebox") { model.move(m, to: .archive) }
-            readerIcon("Report as Junk", "exclamationmark.octagon") { model.move(m, to: .junk) }
+        HStack(spacing: 6) {
+            readerIcon("Back", "chevron.left.2") { model.detail = .empty }
+
+            HStack(spacing: 2) {
+                Button { toggleReplyBox() } label: {
+                    Image(systemName: "arrowshape.turn.up.left")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(replyBoxVisible ? Theme.accent : Color.primary.opacity(0.68))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .help(replyBoxVisible ? "Close reply" : "Reply")
+                .accessibilityLabel(replyBoxVisible ? "Close reply" : "Reply")
+                readerIcon("Forward", "arrowshape.turn.up.right") { model.compose(forward: m) }
+            }
+            .padding(.horizontal, 4)
+            .background(Theme.surface, in: Capsule())
+
             Menu {
-                MailOrganizationActions(model: model, message: m)
+                let matchedSmart = model.smartLabels(for: m)
+                ForEach(SmartLabel.allCases) { label in
+                    Button {
+                        model.toggleLabel(label.title, for: m)
+                    } label: {
+                        if matchedSmart.contains(label) { Label(label.title, systemImage: "checkmark") } else { Text(label.title) }
+                    }
+                }
+                if !model.mailOrganization.labels.isEmpty {
+                    Divider()
+                    ForEach(model.mailOrganization.labels, id: \.self) { label in
+                        Button { model.toggleLabel(label, for: m) } label: {
+                            if model.labels(for: m).contains(label) { Label(label, systemImage: "checkmark") } else { Text(label) }
+                        }
+                    }
+                }
+            } label: {
+                SmartTagIcon(color: Theme.accent, size: 13.5)
+                    .frame(width: 28, height: 28)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Labels")
+
+            Button {
+                model.setImportance(!model.isImportant(m), for: m)
+            } label: {
+                Image(systemName: model.isImportant(m) ? "star.fill" : "star")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(model.isImportant(m) ? Color.orange : Color.primary.opacity(0.68))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .help(model.isImportant(m) ? "Starred" : "Star")
+
+            readerIcon("Archive", "archivebox") { model.move(m, to: .archive) }
+
+            Menu {
+                Button("For 1 hour") { model.snooze(m, until: Date().addingTimeInterval(3600)) }
+                Button("Until tomorrow") { model.snooze(m, until: Date().addingTimeInterval(86400)) }
+                Button("Until next week") { model.snooze(m, until: Date().addingTimeInterval(7 * 86400)) }
+            } label: {
+                Image(systemName: "clock")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.68))
+                    .frame(width: 28, height: 28)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Snooze")
+
+            readerIcon("Move to Trash", "trash") { showTrashConfirmation = true }
+
+            Menu {
+                Button(m.isRead ? "Mark as unread" : "Mark as read", systemImage: "envelope") { model.toggleRead(m) }
+                Menu("Move to folder") {
+                    ForEach(FolderRole.allCases.filter { $0 != .inbox }, id: \.self) { role in
+                        Button(role.title) { model.move(m, to: role) }
+                    }
+                }
+                Button("Report Spam", systemImage: "exclamationmark.circle") { model.move(m, to: .junk) }
                 Divider()
-                Button(m.isRead ? "Mark as Unread" : "Mark as Read", systemImage: "envelope.badge") { model.toggleRead(m) }
-                Button("Snooze", systemImage: "moon.zzz") { model.snooze(m, until: Date().addingTimeInterval(3600)) }
+                MailOrganizationActions(model: model, message: m)
                 Divider()
                 Button("Summarize with AckAI", systemImage: "sparkles") { summarize() }
                 Button("Draft a reply with AckAI", systemImage: "wand.and.stars") { aiReply() }
@@ -1800,64 +3012,98 @@ struct ReaderPane: View {
                         .disabled(!hasBodyText || aiBusy)
                 }
             } label: {
-                    Image(systemName: "ellipsis.vertical")
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondary)
-                    .frame(width: 30, height: 30)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.68))
+                    .frame(width: 28, height: 28)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More message actions")
-            Spacer(minLength: 8)
-            Button { if current > 0 { model.open(thread[current - 1]) } } label: {
-                Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 25, height: 28)
-            }.buttonStyle(ReaderToolButtonStyle()).disabled(current == 0).help("Previous message in conversation")
-            Text("\(current + 1) of \(max(thread.count, 1))")
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondary).monospacedDigit()
-                .fixedSize()
-            Button { if current + 1 < thread.count { model.open(thread[current + 1]) } } label: {
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 25, height: 28)
-            }.buttonStyle(ReaderToolButtonStyle()).disabled(current + 1 >= thread.count).help("Next message in conversation")
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Button("Summarize this email", systemImage: "sparkles") { summarize() }
+                Button("Draft reply with AI", systemImage: "wand.and.stars") { aiReply() }
+                Divider()
+                Button("Open AckAI Assistant", systemImage: "bubble.left.and.sparkles") { model.detail = .chat }
+            } label: {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 34, height: 34)
+                    .background(Theme.canvas, in: Circle())
+                    .overlay(Circle().strokeBorder(Theme.accent.opacity(0.18), lineWidth: 1))
+                    .shadow(color: Theme.accent.opacity(0.24), radius: 8, y: 1)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("AckAI")
         }
     }
 
     private func readerIcon(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
-                .frame(width: 30, height: 30)
-        }.buttonStyle(ReaderToolButtonStyle()).help(title).accessibilityLabel(title)
+            Image(systemName: symbol)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(Color.primary.opacity(0.68))
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.plain)
+        .help(Text(LocalizedStringKey(title)))
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
     }
 
     private var messagePane: some View {
-        GeometryReader { geometry in
-            let width = replyBoxVisible ? min(360, max(220, geometry.size.width - 36)) : 100
-            let height = replyBoxVisible ? min(420, max(260, geometry.size.height - 36)) : 38
-            let shape = RoundedRectangle(cornerRadius: replyBoxVisible ? 20 : 19, style: .continuous)
-            ZStack(alignment: .bottomTrailing) {
-                bodyArea.frame(maxWidth: .infinity, maxHeight: .infinity)
-                ZStack {
-                    if replyBoxVisible {
-                        replyBar.transition(.opacity)
-                    } else {
-                        Button { revealReplyBox() } label: {
-                            Label("Reply", systemImage: "arrowshape.turn.up.left.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).help("Reply").accessibilityLabel("Reply to this email")
-                        .transition(.opacity)
+        ZStack(alignment: .bottomLeading) {
+            bodyArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 10) {
+                Button {
+                    toggleReplyBox()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrowshape.turn.up.left")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(replyBoxVisible ? Theme.accent : Color.primary.opacity(0.75))
+                        Text("Reply")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(replyBoxVisible ? Theme.accent : Color.primary)
                     }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 8)
+                    .background(Theme.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(replyBoxVisible ? Theme.accent.opacity(0.45) : Theme.stroke, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.04), radius: 5, y: 2)
                 }
-                .frame(width: width, height: height, alignment: .bottomTrailing)
-                .background(shape.fill(replyBoxVisible ? Theme.canvas : Theme.accent))
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(replyBoxVisible ? Theme.stroke : Color.white.opacity(0.22)))
-                .shadow(color: .black.opacity(replyBoxVisible ? 0.12 : 0.18), radius: 12, y: 4)
-                .padding(.trailing, 18).padding(.bottom, 18)
-                .zIndex(2)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .buttonStyle(.plain)
+
+                Button {
+                    model.compose(forward: m)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrowshape.turn.up.right")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color.primary.opacity(0.75))
+                        Text("Forward")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color.primary)
+                    }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 8)
+                    .background(Theme.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.04), radius: 5, y: 2)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+            }
+            .padding(.horizontal, 26)
+            .padding(.bottom, 16)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var actions: some View {
@@ -1945,7 +3191,11 @@ struct ReaderPane: View {
         let plain = body.text
         let html = body.html
         let text = try await AppModel.background {
-            if let plain, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return plain }
+            if let plain, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let beginning = plain.prefix(1000).lowercased()
+                if beginning.contains("<html") || beginning.contains("<!doctype html") { return MIME.stripTags(plain) }
+                return plain
+            }
             return MIME.stripTags(html ?? "")
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1955,8 +3205,8 @@ struct ReaderPane: View {
     }
 
     private func summarize() {
-        guard hasBodyText else { aiNote = "The message is still loading."; return }
-        aiBusy = true; aiNote = "Summarizing… Longer emails may take a little longer."
+        guard hasBodyText else { aiNote = AppLanguage.text("The message is still loading."); return }
+        aiBusy = true; aiNote = AppLanguage.text("Summarizing…")
         Task {
             do {
                 let text = try await prepareBodyText()
@@ -1969,7 +3219,7 @@ struct ReaderPane: View {
     private func translateMessage() {
         if showTranslation { showTranslation = false; return }
         translationTarget = translationLanguage
-        aiBusy = true; aiNote = "Preparing message for translation…"
+        aiBusy = true; aiNote = AppLanguage.text("Preparing message for translation…")
         Task {
             do {
                 let text = try await prepareBodyText()
@@ -1981,15 +3231,43 @@ struct ReaderPane: View {
         }
     }
 
-    private func aiReply() {
+    private var currentReplyBodyWithoutSignature: String {
+        let trimmedReply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sig = replySignature.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sig.isEmpty else { return trimmedReply }
+        if trimmedReply == sig { return "" }
+        if trimmedReply.hasSuffix(sig) {
+            return String(trimmedReply.dropLast(sig.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmedReply
+    }
+
+    private func aiReply(instruction: String = "", reviseExisting: Bool = false) {
         revealReplyBox()
-        guard hasBodyText else { aiNote = "The message is still loading."; return }
+        guard hasBodyText else { replyError = AppLanguage.text("The message is still loading."); return }
+        guard Assistant.canRun(model.aiEngine) else {
+            replyError = model.aiEngine?.isAPI == true
+                ? "Add an API key for \(model.aiEngine!.title) in Settings → AI Assistant, or pick another model."
+                : "No AI engine ready. Pick a model below or configure one in Settings → AI Assistant."
+            return
+        }
         aiBusy = true; replyError = nil
+        let tone = replyTone
+        let language = replyLanguage
+        let existingDraft = reviseExisting ? currentReplyBodyWithoutSignature : ""
         Task {
             do {
                 let text = try await prepareBodyText()
-                let generated = try await model.aiReply(to: m, bodyText: text, instruction: "")
-                reply = MailSignature.preserving(from: reply, replacement: generated, signature: replySignature)
+                let raw = try await model.aiReply(
+                    to: m,
+                    bodyText: text,
+                    instruction: instruction,
+                    tone: tone,
+                    outputLanguage: language,
+                    currentDraft: existingDraft
+                )
+                let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                reply = MailSignature.preserving(from: reply, replacement: cleaned, signature: replySignature)
                 richReply.focus()
             } catch { replyError = error.localizedDescription }
             aiBusy = false
@@ -2018,42 +3296,103 @@ struct ReaderPane: View {
                 .frame(width: 30, height: 30)
         }
         .buttonStyle(ReaderToolButtonStyle())
-        .help(title).accessibilityLabel(title)
+        .help(Text(LocalizedStringKey(title))).accessibilityLabel(Text(LocalizedStringKey(title)))
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(m.subject.isEmpty ? "(No subject)" : m.subject)
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .textSelection(.enabled).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                Text(m.date?.formatted(date: .abbreviated, time: .shortened) ?? "")
-                    .font(.system(size: 11)).foregroundStyle(Theme.secondary).fixedSize()
-            }
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
-                MailAvatar(name: m.sender, email: m.fromAddr, size: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(m.sender).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    HStack(spacing: 5) {
-                        Text(m.fromAddr).font(.system(size: 11)).foregroundStyle(Theme.secondary).lineLimit(1)
-                        if let account { Text("·").foregroundStyle(Theme.secondary); ProviderMark(preset: account.preset, size: 13) }
-                    }
+                Text(m.subject.isEmpty ? "(No subject)" : m.subject)
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(Color.primary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                if model.isImportant(m) {
+                    Text("Important")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color(red: 0.30, green: 0.42, blue: 0.58))
+                        .padding(.horizontal, 8).padding(.vertical, 3.5)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .fixedSize()
                 }
-                Spacer(minLength: 5)
-                Button { model.toggleRead(m) } label: {
-                    Image(systemName: m.isRead ? "envelope.open" : "envelope.badge")
-                        .font(.system(size: 13, weight: .medium)).frame(width: 30, height: 30)
-                }.buttonStyle(ReaderToolButtonStyle()).help(m.isRead ? "Mark unread" : "Mark read")
-                Menu {
-                    Button("Reply", systemImage: "arrowshape.turn.up.left") { toggleReplyBox() }
-                    Button("Reply All", systemImage: "arrowshape.turn.up.left.2") {
-                        Task { do { try await model.composeReplyAll(m) } catch { model.actionError = "Could not prepare reply all: \(error.localizedDescription)" } }
-                    }
-                    Button("Forward", systemImage: "arrowshape.turn.up.right") { model.compose(forward: m) }
-                } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 30, height: 30)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().buttonStyle(ReaderToolButtonStyle()).help("More sender actions")
+                Spacer(minLength: 0)
             }
+
+            let tags = headerTagBadges
+            if !tags.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(tags) { tag in
+                        Button {
+                            if let smart = tag.smartLabel {
+                                model.showSmartLabel(smart)
+                            }
+                        } label: {
+                            Text(tag.title)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(tag.color)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(tag.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(tag.reason ?? tag.title)
+                    }
+                    Spacer()
+                }
+            }
+
+            HStack(alignment: .center, spacing: 11) {
+                MailAvatar(name: m.sender, email: m.fromAddr, size: 36)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 5) {
+                        Text(m.sender.isEmpty ? m.fromAddr : m.sender)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                        if let domain = senderOrgDomain {
+                            Text("· \(domain)")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Text("To: \(recipientDisplay)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(shortDate(m.date))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize()
+                Button { toggleReplyBox() } label: {
+                    Image(systemName: "arrowshape.turn.up.left")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(replyBoxVisible ? Theme.accent : Theme.secondary)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .help(replyBoxVisible ? "Close reply" : "Reply")
+                Menu {
+                    Button("Reply", systemImage: "arrowshape.turn.up.left") { revealReplyBox() }
+                    Button("Forward", systemImage: "arrowshape.turn.up.right") { model.compose(forward: m) }
+                    Divider()
+                    Button("Summarize with AckAI", systemImage: "sparkles") { summarize() }
+                    Button("Draft reply with AckAI", systemImage: "wand.and.stars") { aiReply() }
+                    if #available(macOS 15.0, *) {
+                        Button(showTranslation ? "Show original" : "Translate email", systemImage: "translate") { translateMessage() }
+                            .disabled(!hasBodyText || aiBusy)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 26, height: 26)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
+            .padding(.top, 4)
+
             if let warning = MailSenderSafety.warning(senderName: m.sender, address: m.fromAddr) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Theme.warning)
@@ -2068,9 +3407,303 @@ struct ReaderPane: View {
                 .background(Theme.warning.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.warning.opacity(0.24)))
             }
-            actions
-            Rectangle().fill(Theme.hairline).frame(height: 1)
         }
+    }
+
+    private struct HeaderTagBadge: Identifiable {
+        let id: String
+        let title: String
+        let color: Color
+        let smartLabel: SmartLabel?
+        let reason: String?
+    }
+
+    private var headerTagBadges: [HeaderTagBadge] {
+        var badges: [HeaderTagBadge] = []
+        let smart = model.smartLabels(for: m)
+        for label in smart {
+            badges.append(HeaderTagBadge(
+                id: "smart:\(label.rawValue)",
+                title: label.title,
+                color: Theme.color(label.colorHex),
+                smartLabel: label,
+                reason: model.smartLabelReason(for: m, label: label)
+            ))
+        }
+        let smartTitles = Set(smart.map { $0.title.lowercased() })
+        for custom in model.labels(for: m) where !smartTitles.contains(custom.lowercased()) {
+            badges.append(HeaderTagBadge(id: "custom:\(custom)", title: custom, color: Theme.accent, smartLabel: nil, reason: nil))
+        }
+        if badges.isEmpty {
+            switch model.category(for: m) {
+            case .primary:
+                badges.append(HeaderTagBadge(id: "cat:work", title: "Work", color: Theme.accent, smartLabel: nil, reason: nil))
+            case .updates:
+                badges.append(HeaderTagBadge(id: "cat:updates", title: "Updates", color: Theme.color(SmartLabel.updates.colorHex), smartLabel: .updates, reason: nil))
+            case .promotions:
+                badges.append(HeaderTagBadge(id: "cat:promotions", title: "Promotions", color: Theme.secondary, smartLabel: nil, reason: nil))
+            }
+        }
+        return Array(badges.prefix(4))
+    }
+
+    private var recipientDisplay: String {
+        if let account {
+            let prefix = account.email.split(separator: "@").first.map(String.init) ?? ""
+            let cleaned = prefix.replacingOccurrences(of: ".", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+            return cleaned.isEmpty ? account.email : "\(cleaned) · \(account.email)"
+        }
+        return "Me"
+    }
+
+    private var senderOrgDomain: String? {
+        guard let addr = MIME.emailAddresses(m.fromAddr).first,
+              let host = addr.split(separator: "@").last?.lowercased() else { return nil }
+        let generic: Set<String> = ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com", "me.com", "live.com"]
+        guard !generic.contains(host) else { return nil }
+        let root = host.split(separator: ".").first.map(String.init) ?? ""
+        return root.isEmpty ? nil : root.capitalized
+    }
+
+    private static func extractMeetURL(text: String, html: String) -> URL? {
+        let haystack = text + "\n" + html
+        guard haystack.contains("meet.google.com") || haystack.contains("zoom.us") || haystack.contains("teams.microsoft.com") else {
+            return nil
+        }
+        let patterns = [
+            #"https://meet\.google\.com/[a-z0-9-]+"#,
+            #"https://[a-z0-9.-]*zoom\.us/j/[0-9A-Za-z?=&_-]+"#,
+            #"https://teams\.microsoft\.com/l/meetup-join/[^\s"'<>]+"#
+        ]
+        for pattern in patterns {
+            if let range = haystack.range(of: pattern, options: .regularExpression),
+               let url = URL(string: String(haystack[range])) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private struct ReaderTaskItem: Identifiable {
+        let id: String
+        let title: String
+        let dueLabel: String
+        let suggestedDone: Bool
+    }
+
+    private var relatedTasks: [ReaderTaskItem] {
+        let matching = model.followUpReminders.filter { $0.message.id == m.id }
+        return matching.map { reminder in
+            let label = reminder.message.subject.isEmpty ? "Follow up on message" : "Follow up: \(reminder.message.subject)"
+            let due = reminder.due.formatted(date: .abbreviated, time: .shortened)
+            return ReaderTaskItem(id: reminder.id, title: label, dueLabel: due, suggestedDone: reminder.state == .ready)
+        }
+    }
+
+    private func summaryCard(_ note: String) -> some View {
+        let lines = note
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Text("Summary")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                Spacer()
+                Button { self.aiNote = nil } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            if lines.count > 1 {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, raw in
+                        let cleaned = raw.hasPrefix("•") || raw.hasPrefix("-") || raw.hasPrefix("*")
+                            ? String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
+                            : raw
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("•")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.primary.opacity(0.65))
+                            Text(cleaned)
+                                .font(.system(size: 13))
+                                .lineSpacing(3.5)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .foregroundStyle(Color.primary.opacity(0.86))
+                        }
+                    }
+                }
+            } else {
+                Text(note)
+                    .font(.system(size: 13))
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(Color.primary.opacity(0.86))
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Theme.accent.opacity(0.105))
+        )
+    }
+
+    private func tasksCard(_ tasks: [ReaderTaskItem]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                let done = completedTaskIDs.contains(task.id)
+                HStack(alignment: .top, spacing: 11) {
+                    Button {
+                        if done { completedTaskIDs.remove(task.id) } else { completedTaskIDs.insert(task.id) }
+                    } label: {
+                        Image(systemName: done ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 17, weight: .regular))
+                            .foregroundStyle(done ? Theme.accent : Theme.secondary.opacity(0.55))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 1)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            if done {
+                                Image(systemName: "flag")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.pink.opacity(0.75))
+                            }
+                            Text(task.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .strikethrough(done)
+                                .foregroundStyle(done ? Theme.secondary : Color.primary)
+                        }
+                        HStack(spacing: 5) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 11))
+                            Text(task.dueLabel)
+                                .font(.system(size: 11.5))
+                        }
+                        .foregroundStyle(Theme.secondary)
+                        if task.suggestedDone {
+                            Text("Suggested Done")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color(red: 0.22, green: 0.56, blue: 0.28))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(red: 0.87, green: 0.96, blue: 0.88), in: Capsule())
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.accent.opacity(0.65))
+                        .padding(.top, 4)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+
+                if index < tasks.count - 1 {
+                    Rectangle()
+                        .fill(Theme.accent.opacity(0.12))
+                        .frame(height: 1)
+                        .padding(.horizontal, 16)
+                }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Theme.accent.opacity(0.105))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Theme.accent.opacity(0.22), lineWidth: 1)
+        )
+        .shadow(color: Theme.accent.opacity(0.11), radius: 10, y: 2)
+    }
+
+    private func meetingInviteCard(url: URL) -> some View {
+        let providerLabel = url.host?.contains("zoom") == true ? "Zoom Meeting"
+            : (url.host?.contains("teams") == true ? "Microsoft Teams" : "Google Calendar")
+        let joinLabel = url.host?.contains("zoom") == true ? "Join Zoom"
+            : (url.host?.contains("teams") == true ? "Join Teams" : "Join with Google Meet")
+        let dayNum = m.date.map { String(Calendar.current.component(.day, from: $0)) } ?? "31"
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(spacing: 0) {
+                    Rectangle().fill(Color(red: 0.24, green: 0.52, blue: 0.96)).frame(height: 5)
+                    Text(dayNum)
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color(red: 0.24, green: 0.52, blue: 0.96))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.white)
+                }
+                .frame(width: 20, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color(red: 0.24, green: 0.52, blue: 0.96).opacity(0.45), lineWidth: 1))
+                .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(providerLabel)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                    Text(m.subject.isEmpty ? "Meeting invitation" : m.subject)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                if let date = m.date {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text("When").font(.system(size: 12)).foregroundStyle(Theme.secondary).frame(width: 64, alignment: .leading)
+                        Text(date.formatted(date: .abbreviated, time: .shortened)).font(.system(size: 12)).foregroundStyle(Color.primary)
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("Organizer").font(.system(size: 12)).foregroundStyle(Theme.secondary).frame(width: 64, alignment: .leading)
+                    Text("\(m.sender) · \(m.fromAddr)").font(.system(size: 12)).foregroundStyle(Color.primary).lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 8) {
+                rsvpButton("Accepted", active: rsvpChoice == "Accepted") { rsvpChoice = "Accepted" }
+                rsvpButton("Maybe", active: rsvpChoice == "Maybe") { rsvpChoice = "Maybe" }
+                rsvpButton("No", active: rsvpChoice == "No") { rsvpChoice = "No" }
+                Spacer(minLength: 8)
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Text(joinLabel)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.035), radius: 8, y: 2)
+    }
+
+    private func rsvpButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(active ? Theme.accent.opacity(0.14) : Theme.canvas, in: Capsule())
+                .overlay(Capsule().strokeBorder(active ? Color.clear : Theme.hairline, lineWidth: 1))
+                .foregroundStyle(active ? Theme.accent : Color.primary)
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var bodyArea: some View {
@@ -2145,8 +3778,8 @@ struct ReaderPane: View {
                                                     .font(.system(size: 10)).foregroundStyle(Theme.secondary)
                                             }
                                         }.padding(9).frame(minWidth: 150, alignment: .leading)
-                                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8))
-                                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.stroke))
+                                            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke))
                                     }.buttonStyle(.plain).help("Save attachment")
                                 }
                             }
@@ -2195,27 +3828,102 @@ struct ReaderPane: View {
     }
 
     private var replyBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let replyAddress = MIME.emailAddresses(m.fromAddr).first ?? m.fromAddr
+        let replySubject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
+        return VStack(alignment: .leading, spacing: 0) {
+            // Top bar: reply recipient + ellipsis + blue split Send capsule (matches reference Image 2)
             HStack(spacing: 8) {
-                MailAvatar(name: m.sender, email: m.fromAddr, size: 22)
-                Text("Replying to").foregroundStyle(Theme.secondary)
-                Text(m.sender).fontWeight(.semibold).lineLimit(1)
-                Spacer(minLength: 4)
-                Button(action: closeReplyBox) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                Image(systemName: "arrowshape.turn.up.left")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                Text(replyAddress)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color(red: 0.34, green: 0.50, blue: 0.72))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Menu {
+                    Button("Add link", systemImage: "link") { replyLink = ""; showLinkEditor = true }
+                    Button("Attach image", systemImage: "photo") { addReplyAttachment(imagesOnly: true) }
+                    Button("Insert emoji", systemImage: "face.smiling") { showReplyEmoji.toggle() }
+                    Divider()
+                    Button("Close reply", systemImage: "xmark") { closeReplyBox() }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(Theme.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Theme.canvas.opacity(0.7), in: Circle())
+                        .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain).help("Close reply").accessibilityLabel("Close reply")
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .popover(isPresented: $showReplyEmoji, arrowEdge: .bottom) {
+                    EmojiPicker { emoji in richReply.insertEmoji(emoji); showReplyEmoji = false }
+                }
+
+                HStack(spacing: 0) {
+                    Button(action: sendReply) {
+                        HStack(spacing: 5) {
+                            if replying { ProgressView().controlSize(.mini).tint(.white) }
+                            Text("Send")
+                        }
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(sendDisabled)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 7)
+
+                    Rectangle().fill(Color.white.opacity(0.32)).frame(width: 1, height: 14)
+
+                    Menu {
+                        Button("In 1 hour") { scheduleReply(at: Date().addingTimeInterval(3600)) }
+                        Button("Tomorrow at 9:00") { scheduleReply(at: ComposeView.tomorrowMorning()) }
+                        Button("Monday at 9:00") { scheduleReply(at: ComposeView.nextMonday()) }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.leading, 7)
+                            .padding(.trailing, 11)
+                            .padding(.vertical, 7)
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Schedule reply").disabled(sendDisabled)
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .background(Capsule().fill(sendDisabled ? Theme.accent.opacity(0.45) : Theme.accent))
+                .buttonStyle(.plain)
             }
-            .font(.system(size: 11))
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            // From row
+            HStack(spacing: 6) {
+                Text("From").foregroundStyle(Theme.secondary)
+                Text(recipientDisplay).foregroundStyle(Color.primary).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 16)
+
+            // Subject row
+            HStack(spacing: 6) {
+                Text("Subject").foregroundStyle(Theme.secondary)
+                Text(replySubject).foregroundStyle(Color.primary).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 16)
+
+            // Body editor
             ZStack(alignment: .topLeading) {
                 RichReplyEditor(text: $reply, controller: richReply)
                     .frame(maxWidth: .infinity, minHeight: richReply.contentHeight, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                 GeometryReader { geometry in
                     if let point = richReply.selectionPoint, !richReply.showFormatting {
                         formattingToolbar
@@ -2224,59 +3932,177 @@ struct ReaderPane: View {
                             .zIndex(1)
                     }
                 }.allowsHitTesting(richReply.selectionPoint != nil && !richReply.showFormatting)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            if richReply.showFormatting { formattingToolbar.frame(maxWidth: .infinity, alignment: .leading) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if richReply.showFormatting {
+                formattingToolbar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
+
             AttachmentChips(attachments: $replyAttachments)
+                .padding(.horizontal, 16)
+
             if let replyError {
                 Text(replyError).font(.system(size: 11)).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            Divider().overlay(Theme.hairline)
-            HStack(spacing: 16) {
-                Button { richReply.showFormatting.toggle() } label: { Text("Aa").font(.system(size: 14)).frame(width: 26, height: 26) }
-                    .buttonStyle(ReaderToolButtonStyle()).help("Formatting").accessibilityLabel("Show formatting")
-                Button { addReplyAttachment() } label: { Image(systemName: "paperclip").frame(width: 26, height: 26) }
-                    .buttonStyle(ReaderToolButtonStyle()).help("Attach files").accessibilityLabel("Attach files")
-                Button { addReplyAttachment(imagesOnly: true) } label: { Image(systemName: "photo").frame(width: 26, height: 26) }
-                    .buttonStyle(ReaderToolButtonStyle()).help("Attach an image").accessibilityLabel("Attach an image")
-                Button { replyLink = ""; showLinkEditor = true } label: { Image(systemName: "link").frame(width: 26, height: 26) }
-                    .buttonStyle(ReaderToolButtonStyle()).help("Add link to selected text").accessibilityLabel("Add link")
-                Button { showReplyEmoji.toggle() } label: { Image(systemName: "face.smiling").frame(width: 26, height: 26) }
-                    .buttonStyle(ReaderToolButtonStyle()).help("Insert emoji").accessibilityLabel("Insert emoji")
-                    .popover(isPresented: $showReplyEmoji, arrowEdge: .top) {
-                        EmojiPicker { emoji in richReply.insertEmoji(emoji); showReplyEmoji = false }
-                    }
-                Spacer(minLength: 0)
-                Menu {
-                    Button("Add signature") { addReplySignature() }
-                    Button("Discard reply", role: .destructive) { showDiscardReplyConfirmation = true }
-                } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More reply options")
-            }.font(.system(size: 14)).foregroundStyle(Theme.secondary).padding(.vertical, 3)
-            HStack {
-                Text("⌘ Return to send").font(.system(size: 10)).foregroundStyle(Theme.secondary)
-                Spacer(minLength: 4)
-                if replying { ProgressView().controlSize(.small) }
-                HStack(spacing: 0) {
-                    Button(action: sendReply) { Label("Send", systemImage: "paperplane.fill") }
-                        .keyboardShortcut(.return, modifiers: .command).disabled(sendDisabled)
-                    Divider().frame(height: 18).overlay(Color.white.opacity(0.4)).padding(.horizontal, 7)
-                    Menu {
-                        Button("In 1 hour") { scheduleReply(at: Date().addingTimeInterval(3600)) }
-                        Button("Tomorrow at 9:00") { scheduleReply(at: ComposeView.tomorrowMorning()) }
-                        Button("Monday at 9:00") { scheduleReply(at: ComposeView.nextMonday()) }
-                    } label: { Image(systemName: "chevron.down") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Schedule reply").disabled(sendDisabled)
-                }
-                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
-                .padding(.horizontal, 13).padding(.vertical, 9)
-                .background(Capsule().fill(sendDisabled ? Theme.secondary.opacity(0.45) : Theme.accent))
-                .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 4)
             }
 
+            // Quoted original message preview
+            if !m.preview.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Theme.stroke)
+                        .frame(width: 2.5)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(m.sender) · \(shortDate(m.date))")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                        Text(m.preview)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.secondary.opacity(0.85))
+                            .lineLimit(2)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
+
+            // Tone, output language & AI model controls
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(AIWriteTone.allCases) { tone in
+                        Button {
+                            replyTone = tone.rawValue
+                            if !currentReplyBodyWithoutSignature.isEmpty {
+                                aiReply(instruction: aiReplyPrompt, reviseExisting: true)
+                            }
+                        } label: {
+                            if replyTone == tone.rawValue { Label(tone.rawValue, systemImage: "checkmark") }
+                            else { Text(tone.rawValue) }
+                        }
+                    }
+                    Divider()
+                    Button("Draft reply in \(replyTone) tone", systemImage: "sparkles") {
+                        aiReply(instruction: aiReplyPrompt, reviseExisting: !currentReplyBodyWithoutSignature.isEmpty)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paintbrush.pointed")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(replyTone)
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.primary.opacity(0.86))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(aiBusy)
+                .help("Choose reply tone")
+
+                Menu {
+                    ForEach(AIOutputLanguage.all, id: \.self) { lang in
+                        Button {
+                            replyLanguage = lang
+                            if !currentReplyBodyWithoutSignature.isEmpty {
+                                aiReply(instruction: aiReplyPrompt, reviseExisting: true)
+                            }
+                        } label: {
+                            if replyLanguage == lang { Label(lang, systemImage: "checkmark") }
+                            else { Text(lang) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Output: \(AIOutputLanguage.shortLabel(for: replyLanguage))")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.primary.opacity(0.82))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(aiBusy)
+                .help("Choose output language")
+
+                AIModelPickerButton(model: model, disabled: aiBusy)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+
+            // Bottom AI input + formatting / attach / signature / trash tools
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    if aiBusy {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    TextField("Write with AI…", text: $aiReplyPrompt)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .disabled(aiBusy)
+                        .onSubmit {
+                            let prompt = aiReplyPrompt
+                            aiReplyPrompt = ""
+                            aiReply(instruction: prompt, reviseExisting: !currentReplyBodyWithoutSignature.isEmpty)
+                        }
+                    Button {
+                        let prompt = aiReplyPrompt
+                        aiReplyPrompt = ""
+                        aiReply(instruction: prompt, reviseExisting: !currentReplyBodyWithoutSignature.isEmpty)
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(aiBusy ? Theme.secondary.opacity(0.4) : Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(aiBusy)
+                    .help("Generate reply with AI")
+                }
+                .padding(.leading, 11)
+                .padding(.trailing, 7)
+                .frame(height: 32)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                Button { richReply.showFormatting.toggle() } label: {
+                    Text("Aa").font(.system(size: 13.5, weight: .medium)).frame(width: 26, height: 26)
+                }
+                .buttonStyle(ReaderToolButtonStyle()).help("Formatting").accessibilityLabel("Show formatting")
+
+                Button { addReplyAttachment() } label: {
+                    Image(systemName: "paperclip").font(.system(size: 13.5)).frame(width: 26, height: 26)
+                }
+                .buttonStyle(ReaderToolButtonStyle()).help("Attach files").accessibilityLabel("Attach files")
+
+                Button { addReplySignature() } label: {
+                    Image(systemName: "signature").font(.system(size: 13.5)).frame(width: 26, height: 26)
+                }
+                .buttonStyle(ReaderToolButtonStyle()).help("Add signature").accessibilityLabel("Add signature")
+
+                Button { showDiscardReplyConfirmation = true } label: {
+                    Image(systemName: "trash").font(.system(size: 13.5)).frame(width: 26, height: 26)
+                }
+                .buttonStyle(ReaderToolButtonStyle()).help("Discard reply").accessibilityLabel("Discard reply")
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
         }
-        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -2286,8 +4112,8 @@ struct ReaderPane: View {
             formatButton("Italic", "italic", "italic")
             formatButton("Underline", "underline", "underline")
             formatButton("Strikethrough", "strikethrough", "strike")
-        }.padding(3).background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.stroke))
+        }.padding(3).background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.stroke))
             .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
     }
 
@@ -2330,7 +4156,7 @@ struct ReaderPane: View {
     private func formatButton(_ title: String, _ icon: String, _ action: String) -> some View {
         Button { richReply.format(action) } label: {
             Image(systemName: icon).font(.system(size: 12, weight: .medium)).frame(width: 28, height: 28)
-        }.buttonStyle(ReaderToolButtonStyle()).help(title).accessibilityLabel(title)
+        }.buttonStyle(ReaderToolButtonStyle()).help(Text(LocalizedStringKey(title))).accessibilityLabel(Text(LocalizedStringKey(title)))
     }
 
     private func closeReplyBox() {
@@ -2439,25 +4265,33 @@ private struct EmailTranslationView: View {
 
     private func performTranslation(using session: TranslationSession) async {
         guard !targetLanguage.isEmpty else { isTranslating = false; return }
-        translatedHTML = nil
-        translatedText = nil
+        let language = targetLanguage
         translationError = nil
-        isTranslating = true
+        let source = (html?.isEmpty == false ? "html-v3|" + html! : "plain-v3|" + text)
+        let key = TranslationMemory.key(source: source, target: language, glossary: translationTerms)
+        if let cached = TranslationMemory.value(for: key), !Task.isCancelled {
+            if html?.isEmpty == false { translatedHTML = cached } else { translatedText = cached }
+            isTranslating = false; return
+        }
+        translatedHTML = nil; translatedText = nil; isTranslating = true
         do {
             if let html, !html.isEmpty {
-                let output = try await translateHTML(html, using: session)
+                let output = try await translateHTML(html, using: session, target: language)
+                try Task.checkCancellation()
+                guard targetLanguage == language else { return }
                 if output.isEmpty { translatedText = try await session.translate(text).targetText }
-                else { translatedHTML = output }
+                else { translatedHTML = output; TranslationMemory.store(output, for: key) }
             } else {
-                translatedText = try await session.translate(text).targetText
+                let result = try await session.translate(text).targetText
+                try Task.checkCancellation()
+                guard targetLanguage == language else { return }
+                translatedText = result; TranslationMemory.store(result, for: key)
             }
-        } catch {
-            translationError = error.localizedDescription
-        }
-        isTranslating = false
+        } catch { if !Task.isCancelled && targetLanguage == language { translationError = error.localizedDescription } }
+        if targetLanguage == language { isTranslating = false }
     }
 
-    private func translateHTML(_ source: String, using session: TranslationSession) async throws -> String {
+    private func translateHTML(_ source: String, using session: TranslationSession, target: String) async throws -> String {
         let pattern = #"(?is)<(p|h[1-6]|li|td|th|blockquote)(\b[^>]*)>((?:(?!<(?:p|h[1-6]|li|td|th|blockquote)\b).)*?)</\1\s*>"#
         let regex = try NSRegularExpression(pattern: pattern)
         let nsSource = source as NSString
@@ -2513,7 +4347,7 @@ private struct EmailTranslationView: View {
         var pending: [(index: Int, source: String, protected: ProtectedTranslationText)] = []
         for index in candidates.indices {
             let protected = protectForTranslation(candidates[index].1)
-            let key = TranslationMemory.key(source: protected.source, target: targetLanguage, glossary: translationTerms)
+            let key = TranslationMemory.key(source: protected.source, target: target, glossary: translationTerms)
             if let cached = TranslationMemory.value(for: key) {
                 translated[index] = cached
             } else {
@@ -2524,8 +4358,9 @@ private struct EmailTranslationView: View {
         // Keep each request at a meaningful paragraph or section. The system batch API
         // processes the requests independently, so splitting content into tiny labels
         // lowers translation quality for newsletters and marketing emails.
-        for start in stride(from: 0, to: pending.count, by: 12) {
-            let end = min(start + 12, pending.count)
+        for start in stride(from: 0, to: pending.count, by: 40) {
+            try Task.checkCancellation()
+            let end = min(start + 40, pending.count)
             let batch = pending[start..<end].map { item in
                 TranslationSession.Request(sourceText: item.source, clientIdentifier: String(item.index))
             }
@@ -2535,7 +4370,7 @@ private struct EmailTranslationView: View {
                 let restored = item.protected.restore(response.targetText)
                 let result = passesQualityChecks(source: candidates[id].1, translation: restored) ? restored : candidates[id].1
                 translated[id] = result
-                TranslationMemory.store(result, for: TranslationMemory.key(source: item.source, target: targetLanguage, glossary: translationTerms))
+                if result != candidates[id].1 { TranslationMemory.store(result, for: TranslationMemory.key(source: item.source, target: target, glossary: translationTerms)) }
             }
         }
         var result = source
@@ -2581,7 +4416,7 @@ private struct EmailTranslationView: View {
         var sequence = 0
         func protect(_ phrase: String, replacement: String? = nil) {
             guard !phrase.isEmpty else { return }
-            let token = "⟦ACKTERM\(sequence)⟧"
+            let token = "⟦ackterm\(sequence)⟧"
             sequence += 1
             result = result.replacingOccurrences(of: phrase, with: token, options: [.caseInsensitive], range: nil)
             replacements[token] = replacement ?? phrase
@@ -2623,7 +4458,7 @@ private struct EmailTranslationView: View {
         guard trimmed.count >= min(2, source.count), trimmed.count < max(source.count * 8, 240) else { return false }
         // A surviving placeholder means the translation engine altered it; showing the
         // source is safer than exposing a mail with lost amounts or links.
-        return trimmed.range(of: #"⟦ACKTERM\d+⟧"#, options: .regularExpression) == nil
+        return trimmed.range(of: #"⟦ackterm\d+⟧"#, options: .regularExpression) == nil
     }
 
     private func htmlEscape(_ value: String) -> String {
@@ -2651,7 +4486,13 @@ private enum TranslationMemory {
     }
 
     static func store(_ translation: String, for key: String) {
+        guard translation.utf8.count <= 250_000 else { return }
+        let indexKey = "ackmail.translation.memory.index"
+        var keys = UserDefaults.standard.stringArray(forKey: indexKey) ?? []
+        keys.removeAll { $0 == key }; keys.append(key)
+        while keys.count > 300 { UserDefaults.standard.removeObject(forKey: keys.removeFirst()) }
         UserDefaults.standard.set(translation, forKey: key)
+        UserDefaults.standard.set(keys, forKey: indexKey)
     }
 }
 
@@ -2675,8 +4516,76 @@ private struct ReaderToolButtonBody: View {
                     .fill(configuration.isPressed ? Theme.accent.opacity(0.2) : (hovered ? Theme.accent.opacity(0.1) : .clear))
             )
             .opacity(enabled ? 1 : 0.35)
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .onHover { hovered = $0 }
             .animation(.easeOut(duration: 0.12), value: hovered)
+    }
+}
+
+
+/// Compact, non-alarming replacement for raw orange error text in the mail list.
+/// Details live in a popover so the list stays clean.
+private struct SyncIssueChip: View {
+    @ObservedObject var model: AppModel
+    let issues: [String]
+    @State private var showDetails = false
+
+    private var friendly: String {
+        let joined = issues.joined(separator: " ").lowercased()
+        if joined.contains("socket") || joined.contains("network") || joined.contains("offline") || joined.contains("timed out") || joined.contains("not connected") {
+            return "Connection lost · retrying"
+        }
+        if joined.contains("sign-in") || joined.contains("auth") || joined.contains("password") || joined.contains("credential") {
+            return "Sign-in needs attention"
+        }
+        return issues.count == 1 ? "Sync issue" : "\(issues.count) sync issues"
+    }
+
+    var body: some View {
+        Button { showDetails.toggle() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.warning)
+                Text(LocalizedStringKey(friendly))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("Details")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Theme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.warning.opacity(0.22)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sync issue details")
+        .popover(isPresented: $showDetails, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Sync issues").font(.system(size: 13, weight: .semibold))
+                ForEach(issues, id: \.self) { issue in
+                    Text(issue)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("Retry now") {
+                        showDetails = false
+                        Task { await model.refresh() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .padding(14)
+            .frame(width: 300)
+        }
     }
 }

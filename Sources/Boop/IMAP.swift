@@ -254,6 +254,7 @@ final class IMAPSession {
         var fetched: [MailMessage]     // full headers for messages newer than the caller's last UID
         var read: [UInt32: Bool]       // read state of every message in the synced window (newest `limit`)
         var unseen: Int
+        var flagged: [UInt32: Bool] = [:]
     }
 
     /// Incremental sync. With `known` nil, fetches the newest `limit` messages in full. With a known UID,
@@ -273,16 +274,18 @@ final class IMAPSession {
         // Cheap pass first: UIDs and read flags for the window. This tells us what is new without downloading headers.
         let start = max(1, exists - limit + 1)
         var read = [UInt32: Bool]()
+        var flagged = [UInt32: Bool]()
         for r in try s.command("FETCH \(start):\(exists) (UID FLAGS)") where r.head.contains(" FETCH ") {
             guard let uid = r.head.captures(#"UID (\d+)"#).flatMap({ UInt32($0[1]) }) else { continue }
+            flagged[uid] = (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Flagged")
             read[uid] = (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Seen")
         }
         let wanted = RustCore.newUIDs(Array(read.keys), known: known)
-        guard !wanted.isEmpty else { return SyncResult(fetched: [], read: read, unseen: unseen) }
+        guard !wanted.isEmpty else { return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged) }
         let set = wanted.sorted().map(String.init).joined(separator: ",")
-        let resps = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+        let resps = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
         let fetched = parse(resps, a, mailbox: mailbox, role: role).filter { wanted.contains($0.uid) }
-        return SyncResult(fetched: fetched, read: read, unseen: unseen)
+        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged)
     }
 
     /// Fetches only list identity and unsubscribe headers for every message in a mailbox.
@@ -301,7 +304,7 @@ final class IMAPSession {
             let batch = uids[start..<min(start + 100, uids.count)]
             let set = batch.map(String.init).joined(separator: ",")
             let responses = try s.command(
-                "UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)])"
+                "UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)])"
             )
             found += parse(responses, a, mailbox: mailbox, role: .inbox)
         }
@@ -341,7 +344,7 @@ final class IMAPSession {
         let batch = Array(missing.prefix(limit))
         guard !batch.isEmpty else { return BackfillResult(messages: [], remaining: 0, serverUIDs: Set(ids), uidValidity: uidValidity, unreadUIDs: unread) }
         let set = batch.map(String.init).joined(separator: ",")
-        let responses2 = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+        let responses2 = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
         let found = parse(responses2, a, mailbox: mailbox, role: role)
         guard !found.isEmpty else { throw MailError("Could not load older messages from \(mailbox).") }
         return BackfillResult(messages: found, remaining: max(0, missing.count - batch.count), serverUIDs: Set(ids), uidValidity: uidValidity, unreadUIDs: unread)
@@ -381,7 +384,7 @@ final class IMAPSession {
         for start in stride(from: 0, to: selected.count, by: size) {
             let batch = selected[start..<min(start + size, selected.count)]
             let set = batch.map(String.init).joined(separator: ",")
-            let fetched = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+            let fetched = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
             let parsed = parse(fetched, a, mailbox: mailbox, role: role)
             guard Set(parsed.map(\.uid)) == Set(batch) else {
                 throw MailError("Some search results changed or could not be loaded in \(mailbox). Please retry.")
@@ -404,7 +407,7 @@ final class IMAPSession {
         let ids = all.suffix(max(1, limit))
         guard !ids.isEmpty else { return SearchPage(messages: [], nextBefore: nil) }
         let set = ids.map(String.init).joined(separator: ",")
-        let messages = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)] BODY.PEEK[TEXT]<0.400>)")
+        let messages = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
         return SearchPage(messages: parse(messages, a, mailbox: mailbox, role: role),
                           nextBefore: all.count > ids.count ? ids.first : nil)
     }
@@ -454,9 +457,10 @@ final class IMAPSession {
                                    subject: subj.isEmpty ? "(no subject)" : subj,
                                    date: MIME.parseDate(h["date"]), isRead: isRead,
                                    messageID: h["message-id"] ?? "", preview: MIME.preview(combined), toAddresses: h["to"],
-                                   references: h["references"], inReplyTo: h["in-reply-to"], threadMetadataVersion: 1,
+                                   references: h["references"], inReplyTo: h["in-reply-to"], threadMetadataVersion: 2,
                                    listUnsubscribe: h["list-unsubscribe"], listUnsubscribePost: h["list-unsubscribe-post"],
-                                   listID: h["list-id"]))
+                                   listID: h["list-id"], autoSubmitted: h["auto-submitted"], precedence: h["precedence"],
+                                   providerFlagged: (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Flagged")))
         }
         return out
     }
@@ -468,6 +472,19 @@ final class IMAPSession {
         let resps = try s.command("UID FETCH \(uid) (BODY.PEEK[])")
         guard let raw = resps.first(where: { !$0.lits.isEmpty })?.lits.first else { throw MailError("Message not found.") }
         return raw
+    }
+
+    /// Speculative reads are read-only and skip large attachments before downloading.
+    static func prefetchBody(_ a: Account, _ password: String, uid: UInt32, mailbox: String) throws -> (parsed: MIME.Parsed, raw: Data)? {
+        let session = try IMAPSession(a, password, deadline: 15)
+        defer { session.close() }
+        _ = try session.command("EXAMINE \(q(mailbox))")
+        let sizes = try session.command("UID FETCH \(uid) (RFC822.SIZE)")
+        guard let size = sizes.compactMap({ $0.head.captures(#"RFC822.SIZE (\d+)"#).flatMap { Int($0[1]) } }).first,
+              size > 0, size <= 2 * 1024 * 1024 else { return nil }
+        let responses = try session.command("UID FETCH \(uid) (BODY.PEEK[])")
+        guard let raw = responses.first(where: { !$0.lits.isEmpty })?.lits.first, raw.count <= 2 * 1024 * 1024 else { return nil }
+        return (MIME.parse(raw), raw)
     }
 
     static func body(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = true) throws -> MIME.Parsed {
@@ -646,6 +663,13 @@ enum SMTP {
         return text
     }
 
+    static func authenticationError(_ response: String, isMicrosoft: Bool) -> String {
+        if isMicrosoft && response.localizedCaseInsensitiveContains("SmtpClientAuthentication is disabled") {
+            return "Microsoft blocked sending because SMTP authentication is disabled for this mailbox. Your reply was not sent. For a work or school account, ask your Microsoft 365 administrator to enable Authenticated SMTP for this mailbox. For a personal Outlook.com account, contact Microsoft Support. Keep your reply and try again after this is resolved."
+        }
+        return "The mail server rejected sign-in. Check the account connection and try again."
+    }
+
     private static func validateMailbox(_ address: String) throws {
         guard address.utf8.count <= 254,
               address.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
@@ -671,8 +695,12 @@ enum SMTP {
             let token = try OAuth.accessToken(a)
             try c.write("AUTH XOAUTH2 \(OAuth.xoauth2(user: a.email, token: token))\r\n")
             let (code, text) = try reply(c)
-            if code == 334 { try c.write("\r\n"); _ = try? reply(c); throw MailError("SMTP sign-in rejected. For Outlook, SMTP AUTH must be enabled for the mailbox.") }
-            guard code == 235 else { throw MailError("SMTP error: " + text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            if code == 334 {
+                try c.write("\r\n")
+                let final = try? reply(c)
+                throw MailError(authenticationError(text + "\n" + (final?.1 ?? ""), isMicrosoft: a.oauth == .microsoft))
+            }
+            guard code == 235 else { throw MailError(authenticationError(text, isMicrosoft: a.oauth == .microsoft)) }
         } else {
             let auth = Data("\0\(a.username)\0\(pw)".utf8).base64EncodedString()
             try c.write("AUTH PLAIN \(auth)\r\n"); _ = try expect(c, [235])

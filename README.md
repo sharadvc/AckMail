@@ -24,7 +24,15 @@ AckMail brings your accounts into one native workspace. Read and reply in conver
 - **A native Mac experience.** SwiftUI and AppKit power the window, menu bar, keyboard shortcuts, and optional notch notifications, including verification-code copying.
 - **Controls for your data.** Credentials are stored in macOS Keychain. Remote images are controlled in the reader, and connection history is available in Settings.
 
+First-run setup guides account connection, detects installed AI CLIs without copying their credentials, and shows actual inbox/history sync status. Optional AI tests contain no email. See [setup and sorting behavior](Docs/SetupAndSorting.md).
+
+Importance is independent of category: user corrections, account stars and direct conversation/request signals determine the Important view. Message menus explain the estimate and let you correct it. Uncertain messages are not automatically sent to Junk.
+
 Automatic categories use local rules and can be corrected per message. AckMail labels and corrections are local to the Mac; they do not currently sync to the mail provider.
+
+The composer saves a private local recovery draft. New mail uses IMAP IDLE with polling fallback, and catches up after sleep or a network change. Undo Send is configurable in Settings → General → Mail. Calendar invitations can be added to a system calendar with write-only permission.
+
+See the [desktop feature comparison](Docs/ByteMailParity.md) for implemented capabilities and remaining gaps. Local regression checks can be run after a release build with `python3 Tests/local_regressions.py`.
 
 ## Get started
 

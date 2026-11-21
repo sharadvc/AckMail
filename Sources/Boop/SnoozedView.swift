@@ -25,8 +25,8 @@ struct SnoozedView: View {
                                 Spacer(minLength: 4)
                                 Button("Wake now") { model.wake(entry.key) }.buttonStyle(.bordered)
                             }
-                            .padding(12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline))
+                            .padding(12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline))
                         }
                     }
                 }

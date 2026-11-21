@@ -83,11 +83,9 @@ enum OfflineBodyStore {
     /// under a different message's identifier when a Message-ID is available.
     static func matches(_ raw: Data, expectedMessageID: String) -> Bool {
         guard !expectedMessageID.isEmpty else { return true }
-        let head = String(decoding: raw.prefix(4096), as: UTF8.self)
-        guard let range = head.range(of: "message-id:", options: .caseInsensitive) else { return true }
-        let rest = head[range.upperBound...].trimmingCharacters(in: .whitespaces)
-        let line = rest.components(separatedBy: "\r\n").first ?? rest.components(separatedBy: "\n").first ?? ""
-        return line.caseInsensitiveCompare(expectedMessageID) == .orderedSame || line.contains(expectedMessageID)
+        let head = MIME.split(Data(raw.prefix(64 * 1024))).head
+        guard let actual = MIME.headers(head)["message-id"]?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return actual.caseInsensitiveCompare(expectedMessageID.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
     }
 
     static func write(_ data: Data, for messageID: String, accountID: UUID) {

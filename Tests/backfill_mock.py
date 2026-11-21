@@ -42,16 +42,24 @@ class Handler(socketserver.StreamRequestHandler):
                     write(f'* SEARCH {ids}\r\n{tag} OK done\r\n')
                 else:
                     write(f'* SEARCH 42 99\r\n{tag} OK done\r\n')
+            elif upper.startswith('UID FETCH') and 'RFC822.SIZE' in upper:
+                uid = int(cmd.split()[2])
+                size = 9 * 1024 * 1024 if uid == 99 else 200
+                write(f'* {uid} FETCH (UID {uid} RFC822.SIZE {size})\r\n{tag} OK done\r\n')
             elif upper.startswith('UID FETCH') and 'BODY.PEEK[]' in upper:
-                raw = b'From: sender@example.com\r\nSubject: Test\r\nContent-Type: text/plain\r\n\r\nHello'
-                write(f'* 42 FETCH (UID 42 BODY[] {{{len(raw)}}}\r\n')
+                uid = int(cmd.split()[2])
+                raw = f'From: sender@example.com\r\nSubject: Test\r\nMessage-ID: <{uid}@example.com>\r\nContent-Type: text/plain\r\n\r\nHello'.encode()
+                write(f'* {uid} FETCH (UID {uid} BODY[] {{{len(raw)}}}\r\n')
                 write(raw)
                 write(f')\r\n{tag} OK done\r\n')
             elif upper.startswith('UID FETCH'):
                 for uid in map(int, cmd.split()[2].split(',')):
                     headers = f'From: sender@example.com\r\nSubject: Message {uid}\r\nMessage-ID: <{uid}@example.com>\r\n\r\n'.encode()
+                    if uid == 99:
+                        headers = headers.replace(b'\r\n\r\n', b'\r\nAuto-Submitted: auto-generated\r\n\r\n')
+                    flags = '\\Seen \\Flagged' if uid == 42 else '\\Seen'
                     body = f'body {uid}'.encode()
-                    write(f'* {uid} FETCH (UID {uid} FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{len(headers)}}}\r\n')
+                    write(f'* {uid} FETCH (UID {uid} FLAGS ({flags}) BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{len(headers)}}}\r\n')
                     write(headers)
                     write(f' BODY[TEXT]<0> {{{len(body)}}}\r\n')
                     write(body)

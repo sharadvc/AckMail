@@ -39,14 +39,17 @@ enum MailCalendarIndex {
             let parsed = MIME.parse(raw)
             let files = parsed.calendars + parsed.attachments.filter { $0.name.lowercased().hasSuffix(".ics") }.map(\.data)
             for data in files {
-                let text = MIME.str(data).replacingOccurrences(of: "\r\n ", with: "").replacingOccurrences(of: "\r\n\t", with: "")
-                let cancelledMessage = text.uppercased().contains("METHOD:CANCEL")
+                let text = MIME.str(data).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\n ", with: "").replacingOccurrences(of: "\n\t", with: "")
+                let calendarLines = text.components(separatedBy: "\n")
+                let method = calendarLines.first { $0.uppercased().hasPrefix("METHOD:") }?.dropFirst(7).uppercased()
+                if method == "REPLY" || method == "COUNTER" { continue }
+                let cancelledMessage = method == "CANCEL"
                 for component in text.components(separatedBy: "BEGIN:VEVENT").dropFirst() {
                     let body = component.components(separatedBy: "END:VEVENT").first ?? ""
                     var fields: [String: (String, String)] = [:]
                     // iCalendar uses CRLF; normalize before splitting
                     for line in body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n") {
-                        guard let colon = line.firstIndex(of: ":") else { continue }
+                        guard let colon = contentSeparator(in: line) else { continue }
                         let head = String(line[..<colon]); let key = head.components(separatedBy: ";").first?.uppercased() ?? ""
                         if fields[key] == nil { fields[key] = (head, String(line[line.index(after: colon)...])) }
                     }
@@ -76,15 +79,26 @@ enum MailCalendarIndex {
         return events.values.sorted { $0.start < $1.start }
     }
 
+    static func contentValue(_ line: String) -> String {
+        guard let separator = contentSeparator(in: line) else { return "" }
+        return String(line[line.index(after: separator)...])
+    }
+
+    // Colons inside quoted parameters (CN="Team: West") are not value separators.
+    static func contentSeparator(in line: String) -> String.Index? {
+        var quoted = false
+        for index in line.indices {
+            if line[index] == "\"" { quoted.toggle() }
+            if line[index] == ":", !quoted { return index }
+        }
+        return nil
+    }
+
     private static func unescape(_ value: String) -> String {
         value.replacingOccurrences(of: "\\n", with: " ").replacingOccurrences(of: "\\N", with: " ")
             .replacingOccurrences(of: "\\,", with: ",").replacingOccurrences(of: "\\;", with: ";")
             .replacingOccurrences(of: "\\\\", with: "\\")
     }
-
-    private static let dateFormatterCache: NSCache<NSString, DateFormatter> = {
-        let c = NSCache<NSString, DateFormatter>(); c.countLimit = 20; return c
-    }()
 
     private static func date(_ field: (String, String)) -> Date? {
         let value = field.1.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -95,19 +109,12 @@ enum MailCalendarIndex {
         if let tz, TimeZone(identifier: tz) == nil { return nil }
         let resolvedTZ = value.hasSuffix("Z") ? TimeZone(secondsFromGMT: 0) : (tz.flatMap(TimeZone.init(identifier:)) ?? .current)
         let format = value.count == 8 ? "yyyyMMdd" : (value.hasSuffix("Z") ? "yyyyMMdd'T'HHmmss'Z'" : "yyyyMMdd'T'HHmmss")
-        let cacheKey = "\(format)|\(resolvedTZ?.identifier ?? "local")" as NSString
-        let f: DateFormatter
-        if let cached = dateFormatterCache.object(forKey: cacheKey) {
-            f = cached
-        } else {
-            f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.isLenient = false
-            f.calendar = Calendar(identifier: .gregorian)
-            f.timeZone = resolvedTZ
-            f.dateFormat = format
-            dateFormatterCache.setObject(f, forKey: cacheKey)
-        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.isLenient = false
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = resolvedTZ
+        f.dateFormat = format
         return f.date(from: value)
     }
 }
@@ -121,6 +128,8 @@ struct MailCalendarView: View {
     @State private var generation = UUID()
     @State private var scanTask: Task<Void, Never>?
     @State private var pendingNewMail = false
+    @State private var addingEvents: Set<String> = []
+    @State private var addedEvents: Set<String> = []
     private var selectedEvents: [MailCalendarEvent] {
         let cal = Calendar.current
         let start = cal.startOfDay(for: selected)
@@ -158,7 +167,7 @@ struct MailCalendarView: View {
         HStack(alignment: .center, spacing: 14) {
             Image(systemName: "calendar")
                 .font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.accent)
-                .frame(width: 44, height: 44).background(Theme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                .frame(width: 44, height: 44).background(Theme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text("Calendar").font(.system(size: 23, weight: .bold))
                 Text("Invitations from your mail").font(.system(size: 12)).foregroundStyle(Theme.secondary)
@@ -184,8 +193,8 @@ struct MailCalendarView: View {
                 .font(.system(size: 11)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(18)
-        .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.stroke))
+        .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.stroke))
     }
 
     private var agenda: some View {
@@ -213,8 +222,8 @@ struct MailCalendarView: View {
                         .font(.system(size: 12)).foregroundStyle(Theme.secondary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 48).padding(.horizontal, 20)
-                .background(Theme.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.stroke))
+                .background(Theme.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.stroke))
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(selectedEvents) { event in eventRow(event) }
@@ -227,7 +236,7 @@ struct MailCalendarView: View {
 
     private func eventRow(_ event: MailCalendarEvent) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            RoundedRectangle(cornerRadius: 2).fill(Theme.accent).frame(width: 4).frame(minHeight: 46)
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(Theme.accent).frame(width: 4).frame(minHeight: 46)
             VStack(alignment: .leading, spacing: 4) {
                 Text(event.allDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened))
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
@@ -241,6 +250,24 @@ struct MailCalendarView: View {
                     .font(.system(size: 11)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
+            Button {
+                addingEvents.insert(event.id)
+                Task {
+                    defer { addingEvents.remove(event.id) }
+                    do {
+                        try await CalendarIntegration.shared.add(event)
+                        addedEvents.insert(event.id)
+                        model.showActionNotice("Added to Calendar")
+                    } catch { model.actionError = error.localizedDescription }
+                }
+            } label: {
+                Image(systemName: addedEvents.contains(event.id) ? "calendar.badge.checkmark" : "calendar.badge.plus")
+                    .font(.system(size: 13)).padding(8)
+            }
+            .buttonStyle(ReaderToolButtonStyle())
+            .disabled(addingEvents.contains(event.id) || addedEvents.contains(event.id))
+            .help(event.recurring ? "Add this occurrence to Calendar" : "Add to Calendar")
+            .accessibilityLabel(event.recurring ? "Add this occurrence to Calendar" : "Add to Calendar")
             if model.canRespondToInvitation(event) {
                 Menu {
                     Button("Accept") { respond(event, status: .accepted) }
@@ -254,11 +281,11 @@ struct MailCalendarView: View {
             }
             Button { model.openCalendarMessage(event.message) } label: {
                 Image(systemName: "envelope.open").font(.system(size: 12, weight: .medium)).padding(8)
-            }.buttonStyle(.borderless).background(Theme.selected, in: RoundedRectangle(cornerRadius: 9)).help("Open invitation email")
+            }.buttonStyle(.borderless).background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).help("Open invitation email")
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.stroke))
+        .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.stroke))
     }
 
     private func respond(_ event: MailCalendarEvent, status: CalendarReplyStatus) {
@@ -276,40 +303,11 @@ struct MailCalendarView: View {
             let cached = (try? await AppModel.background { MailCalendarIndex.events(in: snapshot) }) ?? []
             guard generation == token, !Task.isCancelled else { return }
             events = cached; status = "Searching mail for invitations…"
-            let discovery = await model.discoverCalendarMail { completed, total in
-                if generation == token { status = "Searching folders \(completed) of \(total)…" }
+            let fetched = await model.fetchCalendarEvents { message in
+                if generation == token { status = message }
             }
             guard generation == token, !Task.isCancelled else { return }
-            let candidates = Array(discovery.messages.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.prefix(100))
-            var bodies: [String: Data] = [:]
-            var failures = discovery.errors.count
-            await withTaskGroup(of: (String, Data?).self) { group in
-                func submit(_ index: Int) {
-                    let message = candidates[index]
-                    group.addTask {
-                        do { return (message.id, try await model.downloadCalendarCandidate(message)) }
-                        catch { return (message.id, nil) }
-                    }
-                }
-                var next = 0, completed = 0
-                while next < min(3, candidates.count) { submit(next); next += 1 }
-                while let (id, raw) = await group.next() {
-                    if let raw { bodies[id] = raw } else { failures += 1 }
-                    completed += 1
-                    if generation == token { status = "Checking invitations \(completed) of \(candidates.count)…" }
-                    if Task.isCancelled { group.cancelAll(); break }
-                    if next < candidates.count { submit(next); next += 1 }
-                }
-            }
-            guard generation == token, !Task.isCancelled else { return }
-            let unique = Dictionary((snapshot + candidates).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            let combined = Array(unique.values)
-            let loadedBodies = bodies
-            let found = (try? await AppModel.background { MailCalendarIndex.events(in: combined, suppliedBodies: loadedBodies) }) ?? cached
-            guard generation == token, !Task.isCancelled else { return }
-            events = found; loading = false
-            let limited = discovery.limited || discovery.messages.count > candidates.count
-            status = failures > 0 ? "Search incomplete · \(failures) folder or message errors" : (limited ? "Recent invitations checked · search limited" : "Likely invitations checked")
+            events = fetched.events; loading = false; status = fetched.status
             if pendingNewMail { pendingNewMail = false; refresh() }
         }
     }

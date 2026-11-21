@@ -57,7 +57,7 @@ struct EmojiPicker: View {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
                 TextField("Search emoji", text: $query).textFieldStyle(.plain)
-            }.padding(8).background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
+            }.padding(8).background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             HStack(spacing: 2) {
                 categoryButton("Recent", "clock", 0)
                 ForEach(Array(Self.groups.enumerated()), id: \.offset) { index, group in

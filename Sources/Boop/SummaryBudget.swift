@@ -4,7 +4,23 @@ import Foundation
 enum SummaryBudget {
     enum Failure: Error { case contextLimit }
     static let chunkBytes = 4_000
-    static let priorBytes = 1_200
+    static let priorBytes = 12_000
+
+    /// Tracking parameters and signed URLs are not material summary facts.
+    static func cleaned(_ text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>\"]+"#) else { return text }
+        var result = text
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: result), var url = URLComponents(string: String(result[range])), let host = url.host else { continue }
+            url.query = nil; url.fragment = nil
+            result.replaceSubrange(range, with: url.path.count > 200 ? "[Link: \(host)]" : (url.string ?? host))
+        }
+        return result
+    }
+    static func isDraftLike(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["subject:", "dear ", "dear[", "i am writing", "betreff:", "sehr geehrte"].contains(where: value.hasPrefix)
+    }
 
     static func chunks(_ text: String, maxBytes: Int) -> [String] {
         let limit = max(4, maxBytes)
@@ -43,8 +59,8 @@ enum SummaryBudget {
             value.contains("too many tokens") || value.contains("exceededcontextwindowsize")
     }
 
-    static func summarize(_ text: String, generate: (String, String) async throws -> String) async throws -> String {
-        let parts = chunks(text, maxBytes: chunkBytes)
+    static func summarize(_ text: String, maxChunkBytes: Int = chunkBytes, generate: (String, String) async throws -> String) async throws -> String {
+        let parts = chunks(text, maxBytes: maxChunkBytes)
         guard !parts.isEmpty else { throw MailError("This email has no text to summarize.") }
         var summary = ""
         for part in parts {

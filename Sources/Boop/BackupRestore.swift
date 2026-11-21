@@ -8,7 +8,7 @@ import Darwin
         var files: [String: Data]
         var preferences: Data
     }
-    private static let names = ["accounts.json", "scheduled.json", "snoozed.json", "follow-up-reminders.json", "assistant-history.json"]
+    private static let names = ["accounts.json", "scheduled.json", "snoozed.json", "follow-up-reminders.json", "assistant-history.json", "composer-draft.json"]
     private static var testDefaults: UserDefaults?
     private static var testDomain: String?
     private static var defaults: UserDefaults { testDefaults ?? .standard }
@@ -44,6 +44,7 @@ import Darwin
             let accounts = try decoder.decode([Account].self, from: value)
             guard Set(accounts.map(\.id)).count == accounts.count else { throw MailError("Backup contains duplicate accounts.") }
         }
+        if let value = archive.files["composer-draft.json"] { _ = try decoder.decode(Draft.self, from: value) }
         if let value = archive.files["scheduled.json"] { _ = try decoder.decode([ScheduledMail].self, from: value) }
         if let value = archive.files["snoozed.json"] { _ = try decoder.decode([String: SnoozedMail].self, from: value) }
         if let value = archive.files["follow-up-reminders.json"] { _ = try decoder.decode([FollowUpReminder].self, from: value) }
@@ -128,6 +129,8 @@ import Darwin
         let item = ScheduledMail(accountID: account.id, to: "recipient@example.com", cc: "", subject: "Test", body: "Hello", inReplyTo: nil, sendAt: Date().addingTimeInterval(3600))
         try PrivateFileStore.writeAtomically(JSONEncoder().encode([account]), to: root.appendingPathComponent("accounts.json"))
         try PrivateFileStore.writeAtomically(JSONEncoder().encode([item]), to: root.appendingPathComponent("scheduled.json"))
+        var draft = Draft(); draft.accountID = account.id; draft.to = "draft@example.com"; draft.body = "Recovery text"
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode(draft), to: root.appendingPathComponent("composer-draft.json"))
         isolatedDefaults.set("fr", forKey: "ackmail.appLanguage")
         let backup = try export()
         try stage(backup)
@@ -135,6 +138,8 @@ import Darwin
         isolatedDefaults.set("en", forKey: "ackmail.appLanguage")
         try applyPending()
         let restored = try JSONDecoder().decode([ScheduledMail].self, from: Data(contentsOf: root.appendingPathComponent("scheduled.json")))
+        let recoveredDraft = try JSONDecoder().decode(Draft.self, from: Data(contentsOf: root.appendingPathComponent("composer-draft.json")))
+        guard recoveredDraft.to == draft.to, recoveredDraft.body == draft.body else { throw MailError("Backup lost composer draft") }
         guard isolatedDefaults.string(forKey: "ackmail.appLanguage") == "fr", restored.count == 1,
               restored[0].lastTried != nil, restored[0].lastError != nil,
               !FileManager.default.fileExists(atPath: pending.path) else { throw MailError("Backup round trip failed.") }

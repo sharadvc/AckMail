@@ -10,7 +10,8 @@ struct SettingsView: View {
     @AppStorage("appearanceTheme") private var appearanceTheme = "system"
     @AppStorage("ackmail.appLanguage") private var appLanguage = "system"
     @AppStorage("useContactPhotos") private var useContactPhotos = true
-    @AppStorage("useGravatarPhotos") private var useGravatarPhotos = false
+    @AppStorage("useGravatarPhotos") private var useGravatarPhotos = true
+    @AppStorage("useBrandLogos") private var useBrandLogos = true
     @AppStorage("notificationAccount") private var notificationAccount = ""
     @AppStorage("notificationSender") private var notificationSender = ""
     @AppStorage("notificationImportantOnly") private var notificationImportantOnly = false
@@ -23,6 +24,7 @@ struct SettingsView: View {
     @AppStorage("notchQuickReply") private var notchQuickReply = true
     @AppStorage("autoArchiveVerificationCodes") private var autoArchiveVerificationCodes = true
     @AppStorage("ackmail.translationTerms") private var translationTerms = ""
+    @AppStorage("ackmail.undoSendSeconds") private var undoSendSeconds = 10
     @AppStorage("ackmail.requestReadReceipts") private var requestReadReceipts = false
 
     enum Pane: String, CaseIterable, Identifiable {
@@ -110,6 +112,7 @@ struct SettingsView: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
+            model.flushComposerDraft()
             let data = try BackupRestore.export()
             try BackupRestore.writeExport(data, to: url)
             backupStatus = "Backup saved. Store it somewhere private."
@@ -179,12 +182,13 @@ struct SettingsView: View {
                     Text("Follow System").tag("system")
                     Text("English").tag("en")
                     Text("Español").tag("es")
+                    Text("Deutsch").tag("de")
                     Text("हिन्दी").tag("hi")
                 }
                 Text("Changes the app interface. Email and AI responses keep their original language.")
                     .font(.caption).foregroundStyle(.secondary)
                 if appLanguage != "en" && appLanguage != "system" {
-                    Text("English and Spanish are fully translated. Hindi is being completed; other languages will appear here when their full translations are ready.")
+                    Text("Interface translations apply throughout AckMail. Provider names, email content and external system messages may retain their original language.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if #available(macOS 15.0, *) {
@@ -201,7 +205,7 @@ struct SettingsView: View {
                     TextEditor(text: $translationTerms)
                         .font(.body)
                         .frame(minHeight: 82)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.stroke))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.stroke))
                     Text("Examples: GLP-1   ·   ConsumerLab = ConsumerLab   ·   AckMail")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -231,7 +235,7 @@ struct SettingsView: View {
                      : "This signature overrides the default for this account. Leave it blank to send without a signature.")
                     .font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: signatureBinding).font(.body).frame(minHeight: 90)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.stroke))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.stroke))
             }
             Section("Read receipts") {
                 Toggle("Request a read receipt when supported", isOn: $requestReadReceipts)
@@ -267,8 +271,9 @@ struct SettingsView: View {
                         }
                     }
                 ))
+                Toggle("Show company & sender logos", isOn: $useBrandLogos)
                 Toggle("Allow Gravatar sender photos", isOn: $useGravatarPhotos)
-                Text("When enabled, AckMail sends an MD5 hash of sender email addresses to Gravatar. The hash can be matched against known addresses, and Gravatar receives your IP address and request time. This is separate from local Contacts access and is off by default.")
+                Text("AckMail resolves company logos from sender domains and falls back to Contacts or Gravatar for personal addresses.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let contactsAccessStatus { Text(contactsAccessStatus).font(.caption).foregroundStyle(.secondary) }
             }
@@ -276,6 +281,11 @@ struct SettingsView: View {
                 Toggle("Open AckMail at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
             }
             Section("Mail") {
+                Picker("Undo Send delay", selection: $undoSendSeconds) {
+                    Text("Off").tag(0)
+                    ForEach([5, 10, 15, 20, 30], id: \.self) { seconds in Text("\(seconds) seconds").tag(seconds) }
+                }
+                Text("Undo or ⌘Z restores the message before it leaves the queue.").font(.caption).foregroundStyle(.secondary)
                 Picker("Check for new mail", selection: $model.refreshSeconds) {
                     Text("Every 15 seconds").tag(15.0)
                     Text("Every 30 seconds").tag(30.0)
@@ -312,6 +322,8 @@ struct SettingsView: View {
                         TextField("Subject contains", text: $rule.subjectContains)
                             .textFieldStyle(.roundedBorder)
                         TextField("Message text contains (optional)", text: $rule.bodyContains)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Mailing list contains (optional)", text: Binding(get: { rule.mailingListContains ?? "" }, set: { rule.mailingListContains = $0 }))
                             .textFieldStyle(.roundedBorder)
                         Picker("Then", selection: $rule.action) {
                             ForEach(MailRuleAction.allCases) { action in Text(action.title).tag(action) }
@@ -514,7 +526,7 @@ private struct MailAliasEditor: View {
                     if alias.signature != nil {
                         TextEditor(text: Binding(get: { alias.signature ?? "" }, set: { alias.signature = $0 }))
                             .font(.system(size: 12)).frame(minHeight: 48, maxHeight: 90)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.stroke))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.stroke))
                     }
                 }
                 .padding(9)
@@ -733,7 +745,7 @@ struct MCPSettingsView: View {
                     .textSelection(.enabled)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 Button(copied ? "Copied" : "Copy MCP configuration") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(configurationSnippet, forType: .string)

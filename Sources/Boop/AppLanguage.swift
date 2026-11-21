@@ -4,7 +4,7 @@ enum AppLanguage {
     static let didChange = Notification.Name("AckMailAppLanguageDidChange")
     // Only expose languages with a complete app catalog; partial catalogs create
     // the mixed-language UI users reported. Add a locale here once fully translated.
-    static let supported = ["en", "es", "hi"]
+    static let supported = ["en", "es", "de", "hi"]
 
     static func resolved(_ selection: String) -> String {
         if selection == "system" {
@@ -16,6 +16,10 @@ enum AppLanguage {
 
     static func locale(for selection: String) -> Locale {
         selection == "system" ? .autoupdatingCurrent : Locale(identifier: resolved(selection))
+    }
+
+    static func format(_ key: String, _ values: CVarArg...) -> String {
+        String(format: text(key), locale: locale(for: UserDefaults.standard.string(forKey: "ackmail.appLanguage") ?? "system"), arguments: values)
     }
 
     static func text(_ key: String) -> String {

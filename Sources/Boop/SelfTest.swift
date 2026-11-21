@@ -60,6 +60,13 @@ enum SelfTest {
             guard processed == text, retries > 0, summary == "Updated summary" else {
                 print("Summary retry omitted content"); exit(1)
             }
+            guard SummaryBudget.cleaned("Pay $200 by Friday https://example.com/offer?secret=abc#tracking").contains("Pay $200 by Friday https://example.com/offer"),
+                  !SummaryBudget.cleaned("https://example.com/?secret=abc").contains("secret"),
+                  SummaryBudget.isDraftLike("Subject: Hello\nDear friend"), !SummaryBudget.isDraftLike("Purpose: A pricing update") else { throw MailError("Summary input cleaning or draft rejection failed") }
+            let detailed = String(repeating: "Important detail. ", count: 200)
+            var singlePasses = 0
+            let preserved = try await SummaryBudget.summarize(String(repeating: "x", count: 16_000), maxChunkBytes: 24_000) { _, _ in singlePasses += 1; return detailed }
+            guard singlePasses == 1, preserved == detailed.trimmingCharacters(in: .whitespacesAndNewlines), preserved.utf8.count > 1200 else { throw MailError("Detailed summaries were truncated or required unnecessary model calls") }
             do {
                 _ = try await SummaryBudget.summarize("tiny") { _, _ in throw SummaryBudget.Failure.contextLimit }
                 print("Summary should have reported an unrecoverable error"); exit(1)
@@ -68,6 +75,35 @@ enum SelfTest {
             }
             print("Summary Unicode chunking, context retries and failure handling OK")
         } catch { print("Summary test failed: \(error.localizedDescription)"); exit(1) }
+    }
+
+    @MainActor
+    static func queueTest() async {
+        guard let port = CommandLine.arguments.last.flatMap(Int.init) else { exit(1) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-queue-test-\(UUID())")
+        AppModel.testingStoreDirectory = dir
+        defer { AppModel.testingStoreDirectory = nil; try? FileManager.default.removeItem(at: dir) }
+        let model = AppModel()
+        var account = Account(preset: .gmail, email: "sender@example.com", username: "fixture")
+        account.smtpHost = "127.0.0.1"; account.smtpPort = port; account.smtpSecurity = .none
+        model.accounts = [account]
+        var draft = Draft(); draft.accountID = account.id; draft.to = "recipient@example.com"; draft.body = "Queue fixture"
+        for attempt in 0..<2 {
+            guard model.enqueue(draft, at: Date().addingTimeInterval(60)) == nil else { print("Queue fixture enqueue failed"); exit(1) }
+            let id = model.scheduled.last!.id
+            let index = model.scheduled.firstIndex { $0.id == id }!
+            model.scheduled[index].sendAt = Date().addingTimeInterval(-1)
+            await model.sendDue()
+            if attempt == 0 {
+                guard model.scheduled.isEmpty else { print("Accepted scheduled mail remained queued"); exit(1) }
+            } else {
+                guard model.scheduled.count == 1, model.scheduled[0].lastError != nil, model.scheduled[0].lastTried != nil else {
+                    print("Failed scheduled mail was not retained"); exit(1)
+                }
+            }
+        }
+        await model.sendDue()
+        print("Scheduled SMTP acceptance, failure retention, and duplicate prevention OK")
     }
 
     @MainActor
@@ -128,6 +164,11 @@ enum SelfTest {
             model.removeFollowUpReminder(sent.id)
             guard model.followUpReminders.isEmpty else { print("Follow-up reminder removal failed"); exit(1) }
             var draft = Draft(); draft.accountID = account.id; draft.to = "recipient@example.com"; draft.body = "fixture"; draft.html = "<b>fixture</b>"; draft.bcc = "hidden@example.com"; draft.attachments = [OutgoingAttachment(name: "test.txt", data: Data("test".utf8))]
+            guard model.enqueue(draft, at: .distantPast) != nil,
+                  model.enqueue(draft, at: Date(timeIntervalSince1970: .infinity)) != nil,
+                  model.scheduled.isEmpty else {
+                print("Invalid schedule time entered queue"); exit(1)
+            }
             guard model.enqueue(draft, at: Date().addingTimeInterval(3600)) == nil, let queued = model.scheduled.first else {
                 print("Queue failed"); exit(1)
             }
@@ -135,6 +176,92 @@ enum SelfTest {
             guard model.scheduled.isEmpty, model.draft.to == draft.to, model.draft.body == draft.body, model.draft.html == draft.html, model.draft.bcc == draft.bcc, model.draft.attachments == draft.attachments, model.detail == .compose else {
                 print("Draft restoration failed"); exit(1)
             }
+            model.flushComposerDraft()
+            let savedDraftURL = dir.appendingPathComponent("composer-draft.json")
+            let savedDraft = try JSONDecoder().decode(Draft.self, from: Data(contentsOf: savedDraftURL))
+            let recovered = AppModel()
+            guard savedDraft.to == draft.to, savedDraft.attachments == draft.attachments,
+                  recovered.draft.to == draft.to, recovered.draft.html == draft.html else {
+                print("Composer draft did not survive restart"); exit(1)
+            }
+            recovered.compose()
+            guard recovered.draft.body == draft.body, recovered.detail == .compose else {
+                print("Compose replaced the recovered draft"); exit(1)
+            }
+            var readerMessage = message
+            readerMessage.uid = 101; readerMessage.isRead = true; readerMessage.messageID = "<old-reader@example>"
+            defer { OfflineBodyStore.remove(accountID: account.id) }
+            OfflineBodyStore.write(Data("Message-ID: <old-reader@example>\r\nContent-Type: text/plain\r\n\r\nOld body".utf8), for: readerMessage.id, accountID: account.id)
+            model.open(readerMessage)
+            for _ in 0..<100 where model.bodyLoading { try await Task.sleep(nanoseconds: 10_000_000) }
+            guard model.body?.text?.contains("Old body") == true else { throw MailError("Offline reader did not open cached text") }
+            readerMessage.messageID = "<new-reader@example>"
+            OfflineBodyStore.write(Data("Message-ID: <new-reader@example>\r\nContent-Type: text/plain\r\n\r\nNew body".utf8), for: readerMessage.id, accountID: account.id)
+            model.open(readerMessage)
+            guard model.body == nil else { throw MailError("Reader reused another message's parsed body") }
+            for _ in 0..<100 where model.bodyLoading { try await Task.sleep(nanoseconds: 10_000_000) }
+            guard model.body?.text?.contains("New body") == true else { throw MailError("Reader identity recovery failed") }
+            model.open(readerMessage)
+            guard model.body?.text?.contains("New body") == true, !model.bodyLoading else { throw MailError("Repeated reader open was not immediate") }
+            let other = Account(preset: .custom, email: "other-scope@example.net", username: "other")
+            model.accounts = [account, other]
+            model.filter = account.id
+            guard model.agentAccountScope("").accounts.map(\.id) == [account.id],
+                  model.agentAccountScope(other.email).error != nil,
+                  model.agentAccountScope("all").error != nil else { throw MailError("Selected account scope escaped") }
+            model.chat.prepareRequestScope(accountID: account.id)
+            model.chat.busy = true
+            model.filter = other.id
+            guard model.agentAccountScope("").accounts.map(\.id) == [account.id],
+                  !model.agentPrompt(transcript: []).contains(other.email) else { throw MailError("In-flight scope changed with sidebar selection") }
+            model.chat.busy = false
+            model.chat.lines.append(ChatModel.Line(role: .user, text: "Scope fixture"))
+            let previousConversation = model.chat.activeConversationID
+            model.chat.prepareRequestScope(accountID: other.id)
+            guard model.chat.lines.isEmpty, model.chat.activeConversationID != previousConversation else { throw MailError("Account switch reused prior conversation context") }
+            model.filter = UUID()
+            guard model.agentAccountScope("").accounts.isEmpty, model.agentAccountScope("").error != nil else { throw MailError("Removed selected account fell back to all") }
+            model.filter = nil
+            guard model.agentAccountScope("").accounts.count == 2,
+                  model.agentAccountScope(other.email).accounts.map(\.id) == [other.id] else { throw MailError("All-account scope cannot narrow correctly") }
+            var review = AssistantScheduleRequest(accountID: account.id, to: "recipient@example.com", subject: "Edited subject", body: "Edited body", sendAt: Date().addingTimeInterval(86400), scope: AssistantAccountScope(accountID: account.id), requestedTime: true)
+            guard review.validation(accounts: model.accounts) == nil, let arguments = review.arguments(accounts: model.accounts) else { throw MailError("Valid schedule review rejected") }
+            review.accountID = other.id
+            guard review.validation(accounts: model.accounts) != nil else { throw MailError("Schedule escaped selected sender scope") }
+            review.accountID = account.id; review.to = "recipient@example.com\r\nBcc: hidden@example.com"
+            guard review.validation(accounts: model.accounts) != nil else { throw MailError("Schedule accepted header injection") }
+            review.to = "recipient@example.com"; review.sendAt = .distantPast
+            guard review.validation(accounts: model.accounts) != nil else { throw MailError("Schedule accepted past time") }
+            review.sendAt = Date().addingTimeInterval(86400); review.body = " "
+            guard review.validation(accounts: model.accounts) != nil else { throw MailError("Schedule accepted empty body") }
+            let deniedSchedule = await model.agentRun("schedule_send", arguments)
+            guard deniedSchedule.hasPrefix("Approval required"), model.scheduled.isEmpty else { throw MailError("Scheduling bypassed approval") }
+            let token = model.makeAgentApproval("schedule_send", arguments)
+            let scheduledResult = await model.agentRun("schedule_send", arguments, approval: token)
+            guard scheduledResult.hasPrefix("Scheduled"), let approved = model.scheduled.first,
+                  approved.subject == "Edited subject", approved.body == "Edited body", approved.accountID == account.id else { throw MailError("Schedule did not persist approved fields") }
+            let replay = await model.agentRun("schedule_send", arguments, approval: token)
+            guard replay.hasPrefix("Approval required"), model.scheduled.count == 1 else { throw MailError("Approval replay duplicated a send") }
+            let wrongArguments: [String: Any] = ["account": account.email, "to": "changed@example.com", "subject": "Changed", "body": "changed"]
+            let mismatched = await model.agentRun("send_email", wrongArguments, approval: model.makeAgentApproval("schedule_send", arguments))
+            guard mismatched.hasPrefix("Approval required") else { throw MailError("Approval was reused for a different operation") }
+            let deniedCancel = await model.agentRun("cancel_scheduled", ["id": approved.id.uuidString, "approved": true])
+            guard deniedCancel.hasPrefix("Approval required"), model.scheduled.count == 1 else { throw MailError("Tool JSON granted itself approval") }
+            let listing = await model.agentRun("list_mail_activity", [:])
+            guard listing.contains("Edited subject"), listing.contains("Scheduled sends (1)") else { throw MailError("Assistant cannot inspect its own queue") }
+            model.filter = other.id
+            guard !(await model.agentRun("list_scheduled", [:])).contains("Edited subject") else { throw MailError("Scheduled listing escaped account scope") }
+            model.filter = nil
+            let cancellation: [String: Any] = ["id": approved.id.uuidString]
+            _ = await model.agentRun("cancel_scheduled", cancellation, approval: model.makeAgentApproval("cancel_scheduled", cancellation))
+            guard model.scheduled.isEmpty else { throw MailError("Approved queue cancellation failed") }
+            let contextToken = AssistantActionApproval(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: account.id), context: "original")
+            guard !contextToken.consume(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: other.id), context: "original"),
+                  !contextToken.consume(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: account.id), context: "changed") else { throw MailError("Approval crossed scope or changed context") }
+            let expired = AssistantActionApproval(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: nil), context: "same", now: Date().addingTimeInterval(-121))
+            guard !expired.consume(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: nil), context: "same") else { throw MailError("Expired approval accepted") }
+            model.accounts = [account]; model.filter = nil
+            print("Account isolation, frozen scope, separate conversations and approved schedule persistence OK")
             model.showActionNotice("First")
             try await Task.sleep(nanoseconds: 1_000_000_000)
             model.showActionNotice("Second")
@@ -146,8 +273,86 @@ enum SelfTest {
         } catch { print("Model test failed: \(error.localizedDescription)"); exit(1) }
     }
 
+    @MainActor
+    static func reviewTest() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-review-fixture-\(UUID().uuidString)")
+        let defaults = UserDefaults.standard
+        let previousPrivacy = defaults.object(forKey: "assistantReadsBodies")
+        var account = Account(preset: .custom, email: "review-fixture@example.com", username: "fixture")
+        account.imapHost = "127.0.0.1"; account.imapPort = 11441; account.imapSecurity = .none
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            AppModel.testingStoreDirectory = directory
+            defer {
+                AppModel.testingStoreDirectory = nil
+                OfflineBodyStore.remove(accountID: account.id)
+                try? FileManager.default.removeItem(at: directory)
+                if let previousPrivacy { defaults.set(previousPrivacy, forKey: "assistantReadsBodies") } else { defaults.removeObject(forKey: "assistantReadsBodies") }
+            }
+            let model = AppModel()
+            try await Task.sleep(nanoseconds: 200_000_000)
+            model.accounts = [account]
+            model.folders[account.id] = [Folder(name: "INBOX", role: .inbox)]
+            model.assistantReadsBodies = true
+            let result = await model.agentRun("review_mail", ["query": "from:sender", "limit": 2])
+            guard result.components(separatedBy: "Verified message content").count == 3,
+                  result.contains("End of message.\nHello"), result.contains("Scheduled sends (0)"),
+                  result.contains("Follow-up reminders (0)"), !result.contains("Could not read") else { throw MailError("Review stopped at headers or omitted app activity: \(String(result.prefix(500)))") }
+            model.assistantReadsBodies = false
+            let privateResult = await model.agentRun("review_mail", ["query": "from:sender", "limit": 2])
+            guard !privateResult.contains("End of message.\nHello"), privateResult.contains("turned off") else { throw MailError("Mail review bypassed body privacy") }
+            for tool in AssistantCapabilities.critical {
+                let denied = await model.agentRun(tool, ["approved": true])
+                guard denied.hasPrefix("Approval required") else { throw MailError("Missing execution approval gate for \(tool)") }
+            }
+            print("Combined mail review reads verified bodies, lists activity, respects privacy and gates every critical tool OK")
+        } catch { print("Review test failed: \(error.localizedDescription)"); exit(1) }
+    }
+
     static func featureTest() {
         do {
+            guard AssistantCapabilities.needsBriefing("Review my mail for today and give me a plan"),
+                  !AssistantCapabilities.needsBriefing("Review my mail from last month"),
+                  AssistantCapabilities.critical.contains("send_email"),
+                  AssistantCapabilities.critical.contains("respond_to_invitation"),
+                  AssistantCapabilities.readOnly.isDisjoint(with: AssistantCapabilities.critical) else { throw MailError("Assistant capability or briefing policy failed") }
+            guard Set(AssistantCommand.catalog.map(\.tool)).isSuperset(of: AssistantCapabilities.all),
+                  AssistantCommand.resolve("/search invoices from last week")?.details == "invoices from last week",
+                  AssistantCommand.resolve("/unknown_command") == nil,
+                  AssistantCommand.matches("/sche").contains(where: { $0.name == "schedule" }),
+                  AssistantCommand.matches("/search invoices").isEmpty,
+                  AssistantCommand.resolve("/send")?.command.requiresApproval == true else { throw MailError("Slash command coverage, parsing or approval policy failed") }
+            let codexQuota = AssistantQuotaReader.windows(Data(#"{"rate_limit":{"primary_window":{"used_percent":42,"reset_at":1800000000},"secondary_window":{"used_percent":12,"reset_after_seconds":60}}}"#.utf8), engine: .codex)
+            let claudeQuota = AssistantQuotaReader.windows(Data(#"{"five_hour":{"utilization":25,"resets_at":"2026-11-15T09:00:00.000Z"},"seven_day":{"utilization":65}}"#.utf8), engine: .claude)
+            guard codexQuota.count == 2, codexQuota[0].usedPercent == 42, codexQuota[1].reset != nil,
+                  claudeQuota.count == 2, claudeQuota[0].reset != nil,
+                  AssistantQuotaReader.windows(Data(#"{"rate_limit":{"primary_window":{"used_percent":101}}}"#.utf8), engine: .codex).isEmpty else { throw MailError("Provider quota decoding failed") }
+            let quota = AssistantProviderNotice.parse("OpenAI Codex v1\nworkdir: /private/test\nsandbox: read-only\napproval: never\nERROR: usage limit reached; resets at 3:00 PM UTC")
+            guard AssistantProviderNotice.parse(AssistantProviderNotice.parse("Usage limit reached; resets 7pm UTC").message).kind == .limit,
+                  AssistantProviderNotice.isFailureResponse("You've hit your limit · resets 7pm"),
+                  !AssistantProviderNotice.isFailureResponse("Your email discusses rate limits."),
+                  quota.kind == .limit, quota.reset?.contains("3:00 PM UTC") == true,
+                  !quota.message.contains("workdir"),
+                  AssistantProviderNotice.parse("HTTP 429: Too many requests\nRetry after 60 seconds").kind == .limit,
+                  AssistantProviderNotice.parse("Invalid API key").kind == .authentication,
+                  !AssistantProviderNotice.parse("OpenAI Codex v1\nworkdir: /private/test\nsandbox: read-only\napproval: never").message.contains("/private") else { throw MailError("Provider warning sanitization failed") }
+            guard AppLanguage.resolved("de") == "de", AppLanguage.locale(for: "de").language.languageCode?.identifier == "de" else { throw MailError("German language selection fell back to English") }
+            let generated = ScheduleDrafting.merging(["to": "alex@example.com", "body": "Keep this exact text"], response: "```json\n{\"to\":\"wrong@example.net\",\"subject\":\"Proposal review\",\"body\":\"Changed\",\"scheduled_at\":\"2026-12-01T09:00:00+05:30\"}\n```", allowedRecipients: ["alex@example.com"])
+            guard generated["to"] as? String == "alex@example.com", generated["body"] as? String == "Keep this exact text",
+                  generated["subject"] as? String == "Proposal review", generated["scheduled_at"] != nil,
+                  !ScheduleDrafting.needsDraft(generated) else { throw MailError("Schedule autofill overwrote explicit details or missed subject/time") }
+            let unknown = ScheduleDrafting.merging([:], response: "{\"to\":\"invented@example.com\",\"account\":\"other@example.net\",\"subject\":\"Hello\",\"body\":\"Review please\",\"scheduled_at\":\"invalid\"}", allowedRecipients: [])
+            guard unknown["to"] == nil, unknown["account"] == nil, unknown["scheduled_at"] == nil,
+                  ScheduleDrafting.needsDraft(unknown),
+                  ScheduleDrafting.merging(["subject": "Keep"], response: "unparseable", allowedRecipients: [])["subject"] as? String == "Keep" else { throw MailError("Schedule autofill accepted invented recipient, sender or invalid date") }
+            let relative = ScheduleDrafting.merging(["minutes_from_now": 30], response: "{\"scheduled_at\":\"2026-12-01T09:00:00Z\"}", allowedRecipients: [])
+            guard relative["scheduled_at"] == nil else { throw MailError("AI overwrote explicit relative schedule") }
+            let longBody = String(repeating: "🌍", count: 8100)
+            guard AssistantBodyPage.render(longBody, offset: nil).contains("offset 8000"),
+                  AssistantBodyPage.render(longBody, offset: 8000).hasSuffix(String(repeating: "🌍", count: 100)),
+                  AssistantBodyPage.render("Test", offset: .nan).hasSuffix("Test"),
+                  ChatModel.requestsNewSchedule("Schedule an email tomorrow"),
+                  !ChatModel.requestsNewSchedule("Show my scheduled emails") else { throw MailError("Body pagination or scheduling intent failed") }
             let serverWindow: [UInt32: Bool] = [10: false, 12: true]
             guard AppModel.shouldRemoveDuringSync(11, lower: 10, upper: 12, serverUIDs: serverWindow),
                   !AppModel.shouldRemoveDuringSync(13, lower: 10, upper: 12, serverUIDs: serverWindow),
@@ -160,6 +365,39 @@ enum SelfTest {
                                              fromName: "Service", fromAddr: "noreply@example.com", subject: "Your verification code",
                                              date: nil, isRead: false, messageID: "<test@example.com>", preview: "", listUnsubscribe: "<https://example.com/unsubscribe>")
             guard classification.smartCategory == .updates else { throw MailError("Verification message classified as promotion") }
+            let own: Set<String> = ["me@example.com"]
+            var personal = MailMessage(accountID: fixtureAccount.id, uid: 99, mailbox: "INBOX", role: .inbox,
+                fromName: "Sally", fromAddr: "sally@example.com", subject: "Salesforce rollout", date: nil,
+                isRead: false, messageID: "<personal>", preview: "Can you please review the migration?", toAddresses: "me@example.com")
+            guard personal.smartCategory == .primary, MailClassification.importanceReason(personal, ownAddresses: own) != nil else {
+                throw MailError("Personal request misclassified as promotion or ignored")
+            }
+            personal.toAddresses = "someone-else@example.com"
+            guard MailClassification.importanceReason(personal, ownAddresses: own) == nil else { throw MailError("Request to someone else marked important") }
+            personal.toAddresses = "me@example.com"; personal.autoSubmitted = "auto-generated"
+            guard personal.smartCategory == .updates, MailClassification.importanceReason(personal, ownAddresses: own) == nil else { throw MailError("Automatic request marked important") }
+            personal.providerFlagged = true
+            guard MailClassification.importanceReason(personal, ownAddresses: own) != nil else { throw MailError("Provider star ignored") }
+            personal.providerFlagged = nil; personal.autoSubmitted = nil
+            personal.listID = "newsletter.example.com"; personal.subject = "Black Friday discount"
+            guard personal.smartCategory == .promotions, MailClassification.importanceReason(personal, ownAddresses: own) == nil else { throw MailError("Promotional list misclassified") }
+            personal.subject = "Engineering weekly digest"
+            guard personal.smartCategory == .updates else { throw MailError("Non-promotional list forced into promotions") }
+            personal.subject = "Your verification code"
+            guard personal.smartCategory == .updates else { throw MailError("List headers hid transactional mail") }
+            guard OnboardingStep.restored(-1) == .accounts, OnboardingStep.restored(999) == .accounts else { throw MailError("Invalid onboarding progress was not recovered") }
+            let discoveryDir = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-discovery-\(UUID())")
+            try FileManager.default.createDirectory(at: discoveryDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: discoveryDir) }
+            let executable = discoveryDir.appendingPathComponent("codex")
+            try FileManager.default.createDirectory(at: executable, withIntermediateDirectories: true)
+            guard Assistant.executablePath(named: "codex", directories: [discoveryDir.path]) == nil else { throw MailError("Executable directory detected as AI tool") }
+            try FileManager.default.removeItem(at: executable)
+            try Data("fixture, never executed".utf8).write(to: executable)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: executable.path)
+            guard Assistant.executablePath(named: "codex", directories: [discoveryDir.path]) == nil else { throw MailError("Non-executable tool was detected") }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            guard Assistant.executablePath(named: "codex", directories: [discoveryDir.path]) == executable.path else { throw MailError("Installed tool not discovered") }
             let originalKey = MailOrganization.key(for: classification)
             classification.mailbox = "Archive"
             classification.uid = 2
@@ -170,6 +408,10 @@ enum SelfTest {
             organization.categories[originalKey] = .primary
             let restoredOrganization = try JSONDecoder().decode(MailOrganization.self, from: JSONEncoder().encode(organization))
             guard restoredOrganization.messageLabels[originalKey] == ["Work"], restoredOrganization.categories[originalKey] == .primary else { throw MailError("Mail organization did not persist") }
+            var oldOrganization = try JSONSerialization.jsonObject(with: JSONEncoder().encode(organization)) as! [String: Any]
+            oldOrganization.removeValue(forKey: "importanceOverrides")
+            let legacyOrganization = try JSONDecoder().decode(MailOrganization.self, from: JSONSerialization.data(withJSONObject: oldOrganization))
+            guard legacyOrganization.importanceOverrides == nil else { throw MailError("Legacy sorting preferences did not migrate") }
             fixtureAccount.addedAt = Date(timeIntervalSince1970: 1000)
             fixtureAccount.lastSyncedAt = Date(timeIntervalSince1970: 2000)
             let encodedAccount = try JSONEncoder().encode(fixtureAccount)
@@ -205,6 +447,23 @@ enum SelfTest {
                   !OfflineBodyStore.matches(cachedMessage, expectedMessageID: "<other@example>") else {
                 print("Offline message identity check failed"); exit(1)
             }
+            guard !OfflineBodyStore.matches(Data("Message-ID: <cached@example>.other\r\n\r\nWrong".utf8), expectedMessageID: "<cached@example>"),
+                  !OfflineBodyStore.matches(Data("Subject: Missing identity\r\n\r\nText".utf8), expectedMessageID: "<cached@example>") else {
+                throw MailError("Reader identity accepted a partial or missing Message-ID")
+            }
+            guard OfflineBodyStore.matches(Data("Subject: Folded\r\nMessage-ID:\r\n \t<folded@example>\r\n\r\nText".utf8), expectedMessageID: "<folded@example>"),
+                  !OfflineBodyStore.matches(Data("Subject: No ID\r\n\r\nMessage-ID: <forged@example>".utf8), expectedMessageID: "<forged@example>") else {
+                throw MailError("Folded header handling or body/header separation failed")
+            }
+            let tracking = "<img width='1' height='1' src='https://tracker.example/pixel'><img src='https://images.example/photo.png'>"
+            let cleanedHTML = MailLinkPrivacy.removingTrackingPixels(from: tracking)
+            let blocked = HTMLView.document(sanitizedHTML: cleanedHTML, allowImages: false)
+            let allowed = HTMLView.document(sanitizedHTML: cleanedHTML, allowImages: true)
+            guard !cleanedHTML.contains("tracker.example"), cleanedHTML.contains("images.example"),
+                  blocked.contains("img-src data:"), !blocked.contains("img-src https:"),
+                  allowed.contains("img-src https: http: data:"), allowed.contains("default-src 'none'") else {
+                throw MailError("Reader image/privacy document policy regressed")
+            }
             let calendarID = UUID()
             func calendarMessage(_ uid: UInt32, _ date: Date) -> MailMessage {
                 MailMessage(accountID: calendarID, uid: uid, mailbox: "INBOX", role: .inbox,
@@ -224,10 +483,39 @@ enum SelfTest {
                   calendarEvents[0].start == ISO8601DateFormatter().date(from: "2026-11-10T15:00:00Z") else {
                 print("Calendar update or timezone handling failed"); exit(1)
             }
+            let quoted = "ORGANIZER;CN=\"Team: West\":mailto:organizer@example.com"
+            guard let separator = MailCalendarIndex.contentSeparator(in: quoted),
+                  String(quoted[quoted.index(after: separator)...]) == "mailto:organizer@example.com" else {
+                print("Quoted calendar parameter parsing failed"); exit(1)
+            }
+            let response = calendarMessage(4, Date(timeIntervalSince1970: 400))
+            let responseData = invitation(response, "UID:event-1\r\nSEQUENCE:9\r\nDTSTART:20261110T180000Z\r\nSUMMARY:Reply", method: "REPLY")
+            let withResponse = MailCalendarIndex.events(in: [oldInvite, update, response], suppliedBodies: bodies.merging([response.id: responseData]) { _, new in new })
+            guard withResponse.count == 1, withResponse[0].title == "Planning, revised" else {
+                print("Attendee reply replaced organizer event"); exit(1)
+            }
             let cancellation = calendarMessage(3, Date(timeIntervalSince1970: 300))
             let cancelled = invitation(cancellation, "UID:event-1\r\nSEQUENCE:2", method: "CANCEL")
             guard MailCalendarIndex.events(in: [oldInvite, update, cancellation], suppliedBodies: bodies.merging([cancellation.id: cancelled]) { _, new in new }).isEmpty else {
                 print("Calendar cancellation handling failed"); exit(1)
+            }
+            guard MailDeliveryPreferences.validatedUndoSeconds(nil) == 10,
+                  MailDeliveryPreferences.validatedUndoSeconds(-1) == 10,
+                  MailDeliveryPreferences.validatedUndoSeconds(0) == 0,
+                  MailDeliveryPreferences.validatedUndoSeconds(30) == 30 else {
+                print("Undo Send preference validation failed"); exit(1)
+            }
+            var listRule = MailRule()
+            listRule.mailingListContains = "engineering"
+            var listMessage = oldInvite
+            listMessage.listID = "Engineering updates <engineering.example.com>"
+            guard listRule.matchesHeaders(listMessage), !listRule.matchesHeaders(update) else {
+                print("Mailing-list rule matching failed"); exit(1)
+            }
+            let legacyRule = MailRule()
+            let decodedRule = try JSONDecoder().decode(MailRule.self, from: JSONEncoder().encode(legacyRule))
+            guard decodedRule.mailingListContains == nil, !decodedRule.matchesHeaders(update) else {
+                print("Legacy or empty rule handling failed"); exit(1)
             }
             guard VerificationCode.extract(from: "Your verification code is 482913") == "482913",
                   VerificationCode.extract(from: "739104 is your one-time code") == "739104",
@@ -359,6 +647,15 @@ enum SelfTest {
             let found = try IMAPSession.search(a, "test", mailbox: "Custom", query: "", includeBodies: true, role: .other, criteria: criteria)
             guard Set(found.map(\.uid)) == Set([42, 99]), found.allSatisfy({ $0.role == .other }) else {
                 print("Folder search failed"); exit(1)
+            }
+            guard found.first(where: { $0.uid == 42 })?.providerFlagged == true,
+                  found.first(where: { $0.uid == 99 })?.autoSubmitted == "auto-generated" else {
+                print("Provider flag or automation headers were lost"); exit(1)
+            }
+            let prefetched = try IMAPSession.prefetchBody(a, "test", uid: 42, mailbox: "Custom")
+            let oversized = try IMAPSession.prefetchBody(a, "test", uid: 99, mailbox: "Custom")
+            guard prefetched?.parsed.text?.contains("Hello") == true, oversized == nil else {
+                print("Bounded message prefetch failed"); exit(1)
             }
             let limited = try IMAPSession.searchHeaders(a, "test", mailbox: "Custom", role: .other,
                                                         criteria: "TEXT \"ALLQUERY\"", limit: 3)

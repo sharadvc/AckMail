@@ -37,7 +37,7 @@ struct FollowUpRemindersView: View {
                                 }
                                 Button("Remove") { model.removeFollowUpReminder(reminder.id) }.buttonStyle(.bordered)
                             }
-                            .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+                            .padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
                 }

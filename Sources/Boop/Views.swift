@@ -29,6 +29,8 @@ enum MailMagicLink {
 
 func shortDate(_ d: Date?) -> String {
     guard let d else { return "" }
+    let elapsed = Date().timeIntervalSince(d)
+    if elapsed >= -60 && elapsed < 300 { return "Just now" }
     if Calendar.current.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
     if Calendar.current.isDateInYesterday(d) { return "Yesterday" }
     if Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) { return d.formatted(.dateTime.month(.abbreviated).day()) }
@@ -41,8 +43,11 @@ struct HTMLView: NSViewRepresentable {
     var onReportSpam: (() -> Void)? = nil
     var onBlockSender: (() -> Void)? = nil
     final class Coordinator: NSObject, WKNavigationDelegate {
-        var key = ""
+        var sourceHTML: String?
+        var allowedImages: Bool?
+        var sanitizedHTML = ""
         var displayedLinkLabels: [String: String] = [:]
+        var renderGeneration = 0
         var onReportSpam: (() -> Void)?
         var onBlockSender: (() -> Void)?
         func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -90,23 +95,45 @@ struct HTMLView: NSViewRepresentable {
         return v
     }
     func updateNSView(_ v: WKWebView, context: Context) {
-        context.coordinator.onReportSpam = onReportSpam
-        context.coordinator.onBlockSender = onBlockSender
-        context.coordinator.displayedLinkLabels = MailLinkPrivacy.linkLabels(in: html)
-        let key = "\(allowImages)\(html.count)\(html.hashValue)"
-        guard context.coordinator.key != key else { return }
-        context.coordinator.key = key
-        let img = allowImages ? "https: http: data:" : "data:"
-        let safeHTML = MailLinkPrivacy.removingTrackingPixels(from: html)
-        let doc = """
-        <html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src \(img); form-action 'none'; base-uri 'none';">
-        <style>body{font:14px -apple-system,Helvetica,sans-serif;color:#111;background:#fff;margin:14px;word-wrap:break-word}img{max-width:100%;height:auto}</style></head><body>\(safeHTML)</body></html>
+        let coordinator = context.coordinator
+        coordinator.onReportSpam = onReportSpam
+        coordinator.onBlockSender = onBlockSender
+        let changed = coordinator.sourceHTML != html
+        guard changed || coordinator.allowedImages != allowImages else { return }
+        coordinator.allowedImages = allowImages
+        let allow = allowImages
+        if changed {
+            coordinator.sourceHTML = html
+            coordinator.renderGeneration &+= 1
+            let generation = coordinator.renderGeneration
+            let rawHTML = html
+            DispatchQueue.global(qos: .userInitiated).async {
+                let labels = MailLinkPrivacy.linkLabels(in: rawHTML)
+                let sanitized = MailLinkPrivacy.removingTrackingPixels(from: rawHTML)
+                let doc = Self.document(sanitizedHTML: sanitized, allowImages: allow)
+                DispatchQueue.main.async {
+                    guard coordinator.renderGeneration == generation else { return }
+                    coordinator.displayedLinkLabels = labels
+                    coordinator.sanitizedHTML = sanitized
+                    v.loadHTMLString(doc, baseURL: nil)
+                }
+            }
+        } else {
+            let doc = Self.document(sanitizedHTML: coordinator.sanitizedHTML, allowImages: allow)
+            v.loadHTMLString(doc, baseURL: nil)
+        }
+    }
+
+    static func document(sanitizedHTML: String, allowImages: Bool) -> String {
+        let sources = allowImages ? "https: http: data:" : "data:"
+        return """
+        <html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src \(sources); form-action 'none'; base-uri 'none';">
+        <style>html{color-scheme:light}body{font:14px -apple-system,Helvetica,sans-serif;color:#111;background:#fff;margin:14px;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>\(sanitizedHTML)</body></html>
         """
-        v.loadHTMLString(doc, baseURL: nil)
     }
 }
 
-private enum MailLinkPrivacy {
+enum MailLinkPrivacy {
     private static let trackingKeys: Set<String> = [
         "gclid", "dclid", "fbclid", "msclkid", "mc_cid", "mc_eid", "igshid",
         "yclid", "vero_id", "oly_anon_id", "oly_enc_id", "_hsenc", "_hsmi"
@@ -196,7 +223,7 @@ private struct SnippetManager: View {
                     VStack(alignment: .leading, spacing: 10) {
                         TextField("Snippet name", text: $name)
                         TextEditor(text: $bodyText).font(.body)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.stroke))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.stroke))
                         HStack {
                             if let selected {
                                 Button("Delete", role: .destructive) {
@@ -286,7 +313,7 @@ struct AttachmentChips: View {
                             Text(ByteCountFormatter.string(fromByteCount: Int64(file.data.count), countStyle: .file)).foregroundStyle(.secondary)
                             Button { attachments.removeAll { $0.id == file.id } } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain).help("Remove attachment").accessibilityLabel("Remove \(file.name)")
-                        }.font(.caption).padding(8).background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                        }.font(.caption).padding(8).background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }.frame(maxHeight: 44)
@@ -301,6 +328,8 @@ struct ComposeView: View {
     @State private var aiBusy = false
     @State private var aiResult: String?
     @State private var aiError: String?
+    @AppStorage("ackmail.aiReplyTone") private var composeTone = AIWriteTone.friendly.rawValue
+    @AppStorage("ackmail.aiReplyLanguage") private var composeLanguage = "English"
     @AppStorage("ackmail.snippets.v1") private var snippetsJSON = "[]"
     @State private var showSnippets = false
     @State private var showEmojiPicker = false
@@ -464,25 +493,76 @@ struct ComposeView: View {
     private var aiBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
+                Menu {
+                    ForEach(AIWriteTone.allCases) { tone in
+                        Button {
+                            composeTone = tone.rawValue
+                            if !model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                runAI(allowEmptyInstruction: true)
+                            }
+                        } label: {
+                            if composeTone == tone.rawValue { Label(tone.rawValue, systemImage: "checkmark") }
+                            else { Text(tone.rawValue) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paintbrush.pointed").font(.system(size: 11, weight: .medium))
+                        Text(composeTone).font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.primary.opacity(0.86))
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(aiBusy)
+                .help("Choose writing tone")
+
+                Menu {
+                    ForEach(AIOutputLanguage.all, id: \.self) { lang in
+                        Button {
+                            composeLanguage = lang
+                            if !model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                runAI(allowEmptyInstruction: true)
+                            }
+                        } label: {
+                            if composeLanguage == lang { Label(lang, systemImage: "checkmark") }
+                            else { Text(lang) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "globe").font(.system(size: 11, weight: .medium))
+                        Text("Output: \(AIOutputLanguage.shortLabel(for: composeLanguage))")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.primary.opacity(0.82))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(aiBusy)
+                .help("Choose output language")
+
+                AIModelPickerButton(model: model, disabled: aiBusy)
+
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
                 Image(systemName: "sparkles").foregroundStyle(Theme.accent)
-                TextField("Ask AI to write or change this email…", text: $aiInstruction)
+                TextField("Write with AI…", text: $aiInstruction)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .disabled(aiBusy)
                     .onSubmit { runAI() }
                 if aiBusy { ProgressView().controlSize(.small) }
-                Menu {
-                    Button("Automatic") { model.aiEngine = nil }
-                    ForEach(Assistant.selectable) { e in Button(e.title) { model.aiEngine = e } }
-                } label: {
-                    Text(model.aiEngine?.title ?? "Automatic").font(.system(size: 11)).foregroundStyle(Theme.secondary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                Button("Run", action: runAI)
+                Button("Run") { runAI(allowEmptyInstruction: !model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(aiBusy || aiInstruction.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(aiBusy || (aiInstruction.trimmingCharacters(in: .whitespaces).isEmpty && model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
             if let aiError {
                 Text(aiError).font(.system(size: 11)).foregroundStyle(Theme.warning).lineLimit(3)
@@ -501,7 +581,7 @@ struct ComposeView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
-            Text("Uses your installed AI tool. Nothing is sent until you press Send.")
+            Text("Uses your selected AI model. Nothing is sent until you press Send.")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
         }
@@ -510,13 +590,27 @@ struct ComposeView: View {
         .background(Theme.surface)
     }
 
-    private func runAI() {
+    private func runAI(allowEmptyInstruction: Bool = false) {
         let instruction = aiInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instruction.isEmpty, !aiBusy else { return }
+        guard (!instruction.isEmpty || allowEmptyInstruction), !aiBusy else { return }
+        guard Assistant.canRun(model.aiEngine) else {
+            aiError = model.aiEngine?.isAPI == true
+                ? "Add an API key for \(model.aiEngine!.title) in Settings → AI Assistant, or pick another model."
+                : "No AI engine ready. Pick a model above or configure one in Settings → AI Assistant."
+            return
+        }
         aiBusy = true; aiError = nil; aiResult = nil
+        let tone = composeTone
+        let language = composeLanguage
         Task {
-            do { aiResult = try await model.aiWriteBody(instruction: instruction, current: model.draft.body) }
-            catch { aiError = error.localizedDescription }
+            do {
+                aiResult = try await model.aiWriteBody(
+                    instruction: instruction,
+                    current: model.draft.body,
+                    tone: tone,
+                    outputLanguage: language
+                )
+            } catch { aiError = error.localizedDescription }
             aiBusy = false
         }
     }
@@ -600,6 +694,7 @@ struct ComposeView: View {
 struct AddAccountView: View {
     @ObservedObject var model: AppModel
     var onCancel: (() -> Void)? = nil
+    var onConnected: ((Account) -> Void)? = nil
     @State private var preset: Preset = .gmail
     @State private var email = ""
     @State private var username = ""
@@ -662,6 +757,7 @@ struct AddAccountView: View {
             }
             .textFieldStyle(.roundedBorder)
             .padding(16)
+            .disabled(busy)
         }
         .onAppear { select(.gmail) }
     }
@@ -674,7 +770,7 @@ struct AddAccountView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Sign in on Microsoft's own page and allow access. No app password needed.").font(.callout)
                 Text("AckMail stores the sign-in token in your Keychain and refreshes it automatically.").font(.caption).foregroundStyle(.secondary)
-            }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         case .custom:
             Text("Enter your provider's IMAP and SMTP details under Server settings.").font(.callout).foregroundStyle(.secondary)
         case .proton:
@@ -690,7 +786,7 @@ struct AddAccountView: View {
                 Button("Open Proton Bridge setup guide") {
                     NSWorkspace.shared.open(URL(string: "https://proton.me/support/protonmail-bridge-install")!)
                 }
-            }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         default:
             stepsCard
         }
@@ -713,7 +809,7 @@ struct AddAccountView: View {
             stepsList
             appPasswordButton
             Text("App passwords only work for mail, live in your Mac's Keychain, and can be revoked any time without changing your main password.").font(.caption).foregroundStyle(.secondary)
-        }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     func serverRow(_ label: String, _ host: Binding<String>, _ port: Binding<Int>, _ sec: Binding<Security>) -> some View {
@@ -787,8 +883,14 @@ struct AddAccountView: View {
                     try Keychain.set(String(decoding: try JSONEncoder().encode(t), as: UTF8.self), for: OAuth.keychainKey(a))
                 }
                 try await model.addAccount(a, password: normalizedPassword)
+                onConnected?(a)
             }
-            catch { self.error = error.localizedDescription }
+            catch {
+                if a.oauth != nil, !model.accounts.contains(where: { $0.id == a.id }) {
+                    Keychain.delete(OAuth.keychainKey(a))
+                }
+                self.error = error.localizedDescription
+            }
             busy = false
         }
     }
