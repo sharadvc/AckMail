@@ -647,6 +647,10 @@ final class AppModel: ObservableObject {
                 LocalSearchIndex.shared.indexBatch(allOrganizable)
             }
             ProactiveInboxEngine.shared.scanSentCommitments(sentMessages)
+            if VoiceAndMemoryStore.shared.styleProfile == nil && !sentMessages.isEmpty {
+                VoiceAndMemoryStore.shared.rebuildStyle(from: sentMessages)
+            }
+            VoiceAndMemoryStore.shared.updateContactMemory(from: allOrganizable, ownAddresses: ownAddresses)
             var labelBuckets: [SmartLabel: [MailMessage]] = [:]
             var labelTotals: [SmartLabel: [UUID: Int]] = [:]
             var labelUnreads: [SmartLabel: [UUID: Int]] = [:]
@@ -3451,6 +3455,8 @@ extension AppModel {
                 }
             }
             return results.joined(separator: "\n")
+        case "lookup_contact":
+            return await VoiceAndMemoryStore.lookupContact(query: str("query"))
         case "list_user_rules":
             let rules = UserRulesStore.shared.all()
             if rules.isEmpty { return "No user mail rules configured." }

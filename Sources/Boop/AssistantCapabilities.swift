@@ -6,7 +6,7 @@ enum AssistantCapabilities {
         "search_local", "list_messages", "search_messages", "read_message", "read_pdf_attachment", "review_mail",
         "list_calendar_events", "list_subscriptions", "prepare_move_plan", "list_mail_activity",
         "list_scheduled", "list_follow_up_reminders", "list_snoozed", "list_labels", "list_drafts",
-        "get_message_details", "get_sync_status", "sync_mail", "navigate", "list_user_rules"
+        "get_message_details", "get_sync_status", "sync_mail", "navigate", "list_user_rules", "lookup_contact"
     ]
     static let critical: Set<String> = [
         "execute_move_plan", "unsubscribe_subscriptions", "draft_reply", "send_reply", "compose_draft",
