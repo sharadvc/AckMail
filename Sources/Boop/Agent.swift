@@ -153,7 +153,7 @@ final class ChatModel: ObservableObject {
         historyURL = base.appendingPathComponent("assistant-history.json")
         if FileManager.default.fileExists(atPath: historyURL.path) {
             do {
-                let saved = try JSONDecoder().decode(HistoryFile.self, from: Data(contentsOf: historyURL))
+                let saved = try JSONDecoder().decode(HistoryFile.self, from: ChatHistoryFileStore.read(from: historyURL))
                 guard saved.version == 1 else { throw MailError("Unsupported history format.") }
                 history = saved.conversations
                 activeConversationID = saved.activeID

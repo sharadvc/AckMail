@@ -834,7 +834,7 @@ final class AppModel: ObservableObject {
         codexEffort = d.string(forKey: "codexEffort") ?? ""
         assistantInstructions = d.string(forKey: "assistantInstructions") ?? ""
         aiModels = d.dictionary(forKey: "aiModels") as? [String: String] ?? [:]
-        assistantReadsBodies = d.object(forKey: "assistantReadsBodies") as? Bool ?? true
+        assistantReadsBodies = d.object(forKey: "assistantReadsBodies") as? Bool ?? false
         if let data = try? Data(contentsOf: Self.scheduleURL), let s = try? JSONDecoder().decode([ScheduledMail].self, from: data) { scheduled = s }
         if let data = try? Data(contentsOf: Self.snoozeURL), let s = try? JSONDecoder().decode([String: SnoozedMail].self, from: data) { snoozed = s }
         if let data = try? Data(contentsOf: Self.followUpURL), let reminders = try? JSONDecoder().decode([FollowUpReminder].self, from: data) { followUpReminders = reminders }

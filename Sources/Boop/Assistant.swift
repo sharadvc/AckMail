@@ -321,6 +321,8 @@ enum Assistant {
             throw AIError.failed("Daily background AI call cap reached.")
         }
         let selected = engine ?? preferred
+        let isCloud = selected != .ollama
+        let (safePrompt, redactedCount) = isCloud ? SecretRedactor.redact(prompt) : (prompt, 0)
         let engineName = selected?.rawValue ?? "none"
         let modelName = selected?.model(for: tier) ?? selected?.model ?? "default"
         let effectiveTimeout: TimeInterval = timeout ?? {
@@ -329,13 +331,13 @@ enum Assistant {
         }()
         let start = CFAbsoluteTimeGetCurrent()
         let signpost = PerfTelemetry.shared.beginInterval("AICall")
-        let tokensIn = AIUsageTracker.estimateTokens((systemPrefix ?? "") + prompt)
+        let tokensIn = AIUsageTracker.estimateTokens((systemPrefix ?? "") + safePrompt)
         let ttftRecorded = FlagBox()
 
         var lastError: Error?
         for attempt in 0..<2 {
             do {
-                let result = try await runRaw(prompt, engine: engine, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken.map { cb in
+                let result = try await runRaw(safePrompt, engine: engine, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken.map { cb in
                     { chunk in
                         if !ttftRecorded.value { ttftRecorded.value = true }
                         cb(chunk)
@@ -352,6 +354,11 @@ enum Assistant {
                     purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
                     tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
                     estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
+                ))
+                PromptAuditLog.shared.record(PromptAuditEntry(
+                    timestamp: Date(), engine: engineName, model: modelName,
+                    systemPrefix: systemPrefix ?? "", userPayload: safePrompt,
+                    responsePreview: String(result.prefix(1200)), redactedSecretsCount: redactedCount
                 ))
                 if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
                 return result

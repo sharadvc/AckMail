@@ -434,9 +434,10 @@ enum SelfTest {
             let historyURL = historyDir.appendingPathComponent("history.json")
             try ChatHistoryFileStore.write(Data("first".utf8), to: historyURL)
             try ChatHistoryFileStore.write(Data("second".utf8), to: historyURL)
-            let savedHistory = try Data(contentsOf: historyURL)
+            let savedHistory = try ChatHistoryFileStore.read(from: historyURL)
+            let rawDisk = try Data(contentsOf: historyURL)
             let permissions = (try FileManager.default.attributesOfItem(atPath: historyURL.path)[.posixPermissions] as? NSNumber)?.intValue
-            guard savedHistory == Data("second".utf8), permissions == 0o600 else {
+            guard savedHistory == Data("second".utf8), rawDisk != savedHistory, permissions == 0o600 else {
                 print("Private history storage failed"); exit(1)
             }
             let cachedMessage = Data("Message-ID: <cached@example>\r\nSubject: Hi\r\n\r\nHello".utf8)
