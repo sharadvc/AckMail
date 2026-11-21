@@ -4,6 +4,9 @@ import SwiftUI
 struct HomeView: View {
     @ObservedObject var model: AppModel
     @State private var aiAvailable = false
+    @State private var dailyBrief: DailyBrief? = ProactiveInboxEngine.shared.cachedDailyBrief()
+    @State private var briefLoading = false
+    @State private var commitmentsRevision = 0
     @State private var askText = ""
     @State private var contentWidth: CGFloat = 1000
     private var twoColumn: Bool { contentWidth >= 700 }
@@ -34,6 +37,7 @@ struct HomeView: View {
                 if twoColumn {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(spacing: 20) {
+                            needsYouTodayCard
                             priorityCard
                             recentMailCard
                         }
@@ -44,6 +48,7 @@ struct HomeView: View {
                 } else {
                     VStack(spacing: 20) {
                         ackAICard
+                        needsYouTodayCard
                         priorityCard
                         recentMailCard
                         railStack(includeAI: false)
@@ -183,6 +188,73 @@ struct HomeView: View {
                     unread: model.smartLabelUnreadCount(label, in: model.filter)
                 ) {
                     model.showSmartLabel(label)
+                }
+            }
+        }
+    }
+
+    // MARK: - Needs You Today (Daily Brief & Commitments)
+
+    @ViewBuilder
+    private var needsYouTodayCard: some View {
+        let _ = commitmentsRevision
+        let commitments = ProactiveInboxEngine.shared.pendingCommitments()
+        if dailyBrief != nil || !commitments.isEmpty || briefLoading {
+            homeCard("Needs you today", subtitle: dailyBrief.map { "Daily brief · \($0.generatedAt.formatted(date: .omitted, time: .shortened))" } ?? "Commitments & daily brief", actionTitle: briefLoading ? "Updating…" : "Refresh brief") {
+                guard !briefLoading else { return }
+                briefLoading = true
+                Task {
+                    let generated = await ProactiveInboxEngine.shared.generateDailyBrief(needsReply: priorityUnread, waiting: followUps, engine: model.aiEngine)
+                    await MainActor.run {
+                        if let generated { dailyBrief = generated }
+                        briefLoading = false
+                    }
+                }
+            } content: {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let brief = dailyBrief {
+                        Text(brief.summary)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color.primary.opacity(0.88))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !commitments.isEmpty {
+                        if dailyBrief != nil { Rectangle().fill(Theme.hairline).frame(height: 1) }
+                        sectionLabel("Commitments from your sent mail")
+                        ForEach(commitments.prefix(3)) { item in
+                            HStack(spacing: 10) {
+                                Image(systemName: "clock.badge.checkmark")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.subject.isEmpty ? "(No subject)" : item.subject)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text("“\(item.phrase)” · Due \(item.suggestedDueDate.formatted(date: .abbreviated, time: .omitted))")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Button("Remind me") {
+                                    ProactiveInboxEngine.shared.confirmCommitment(id: item.id)
+                                    commitmentsRevision &+= 1
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Button {
+                                    ProactiveInboxEngine.shared.dismissCommitment(id: item.id)
+                                    commitmentsRevision &+= 1
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(Theme.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
                 }
             }
         }

@@ -342,6 +342,11 @@ enum Main {
             catch { print("Phase 2 test failed: \(error.localizedDescription)"); exit(1) }
             return
         }
+        if CommandLine.arguments.contains("--phase3test") {
+            do { try ProactiveInboxEngine.selfTest() }
+            catch { print("Phase 3 test failed: \(error.localizedDescription)"); exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--richreplytest") {
             do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }
             return

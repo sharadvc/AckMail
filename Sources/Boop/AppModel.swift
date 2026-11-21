@@ -646,6 +646,7 @@ final class AppModel: ObservableObject {
             if LocalSearchIndex.shared.indexedCount < allOrganizable.count && !LocalSearchIndex.shared.backfillProgress.active {
                 LocalSearchIndex.shared.indexBatch(allOrganizable)
             }
+            ProactiveInboxEngine.shared.scanSentCommitments(sentMessages)
             var labelBuckets: [SmartLabel: [MailMessage]] = [:]
             var labelTotals: [SmartLabel: [UUID: Int]] = [:]
             var labelUnreads: [SmartLabel: [UUID: Int]] = [:]
