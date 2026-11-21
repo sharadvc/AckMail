@@ -612,17 +612,93 @@ struct AssistantSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section("Privacy") {
-                Toggle("Let the assistant read full message bodies", isOn: $model.assistantReadsBodies)
+                Toggle("Let AckAI read full message bodies", isOn: $model.assistantReadsBodies)
                 Text(model.assistantReadsBodies
-                     ? "Full message text and any PDF text you ask it to read can be sent to the selected AI engine. API providers and cloud-backed local tools may retain prompts under their own policies. Turn this off to limit AckAI to sender, subject, date and preview."
-                     : "Off by default. AckAI sees sender, subject, date and preview. Turn this on only when you want full message text shared with the selected AI engine; provider retention follows that provider’s policy.")
+                     ? "Full message text and attachment text can be sent to the selected AI engine (API keys, OTPs, and temporary passwords are automatically redacted before cloud calls). Turn this off to limit AckAI to sender, subject, date, and preview."
+                     : "Off by default until you opt in. AckAI sees sender, subject, date, and preview only.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button("Clear AckAI history", role: .destructive) {
+                        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                            .appendingPathComponent("Boop/assistant-history.json")
+                        ChatHistoryFileStore.clear(at: url)
+                        PromptAuditLog.shared.clear()
+                    }
+                    Button("Reset writing style") {
+                        VoiceAndMemoryStore.shared.resetStyle()
+                    }
+                }
+            }
+            Section("Autonomy & Background Agent") {
+                Picker("Autonomy mode", selection: Binding(
+                    get: { AutonomyPolicy.currentMode },
+                    set: { AutonomyPolicy.currentMode = $0 }
+                )) {
+                    ForEach(AutonomyMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                Toggle("Background triage (needs reply / FYI)", isOn: Binding(
+                    get: { ProactiveInboxEngine.triageEnabled },
+                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.triage") }
+                ))
+                Toggle("Pre-draft reply suggestions (never auto-sent)", isOn: Binding(
+                    get: { ProactiveInboxEngine.preDraftEnabled },
+                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.predraft") }
+                ))
+                Toggle("Extract commitments from sent mail", isOn: Binding(
+                    get: { ProactiveInboxEngine.commitmentsEnabled },
+                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.commitments") }
+                ))
+                Toggle("Daily mail brief on Home", isOn: Binding(
+                    get: { ProactiveInboxEngine.dailyBriefEnabled },
+                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.dailyBrief") }
+                ))
+                Text("Sending, forwarding, Trash/Junk, bulk moves, unsubscribes, RSVPs, and scheduling ALWAYS require native confirmation.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("What it can do") {
-                Text("Read and search mail, draft replies and new messages. Sending a reply, scheduling a send, moving mail, and changing read status each need your approval.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Section("Usage, Cost Cap & Audit") {
+                let today = AIUsageTracker.shared.todayBucket()
+                let budget = AIUsageTracker.shared.checkBudget()
+                LabeledContent("Today's calls") { Text("\(today.totalCalls) (\(today.totalBackgroundCalls) background)") }
+                LabeledContent("Today's tokens") { Text("\(today.totalTokensIn.formatted()) in · \(today.totalTokensOut.formatted()) out") }
+                LabeledContent("Estimated spend today") {
+                    Text(String(format: "$%.4f / $%.2f", today.totalCostUSD, AIUsageTracker.shared.dailyCapUSD()))
+                        .foregroundStyle({
+                            if case .exceeded = budget { return Color.red }
+                            if case .warning80 = budget { return Theme.warning }
+                            return Color.primary
+                        }())
+                }
+                Picker("Daily AI cost cap", selection: Binding(
+                    get: { AIUsageTracker.shared.dailyCapUSD() },
+                    set: { UserDefaults.standard.set($0, forKey: "ackmail.aiDailyCostCapUSD") }
+                )) {
+                    Text("$1.00 / day").tag(1.0)
+                    Text("$5.00 / day").tag(5.0)
+                    Text("$10.00 / day").tag(10.0)
+                    Text("$25.00 / day").tag(25.0)
+                }
+                let auditEntries = PromptAuditLog.shared.recent()
+                DisclosureGroup("What was sent to the model (\(auditEntries.count) recent)") {
+                    if auditEntries.isEmpty {
+                        Text("No AckAI turns recorded in this session yet.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(auditEntries.prefix(5)) { entry in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(entry.timestamp.formatted(date: .omitted, time: .shortened)) · \(entry.engine) (\(entry.model)) · redacted: \(entry.redactedSecretsCount)")
+                                    .font(.caption.weight(.semibold))
+                                Text(String(entry.userPayload.prefix(240)))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                            }
+                            .padding(.vertical, 3)
+                        }
+                    }
+                }
             }
         }
         .formStyle(.grouped)

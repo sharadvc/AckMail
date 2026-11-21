@@ -32,7 +32,24 @@ struct CommandPalette: View {
             Command(title: "Sent", symbol: "paperplane") { model.show(.sent) },
             Command(title: "Archive", symbol: "archivebox") { model.show(.archive) },
             Command(title: "Compose", symbol: "square.and.pencil") { model.compose() },
-            Command(title: "Assistant", symbol: "sparkles") { model.detail = .chat },
+            Command(title: "AckAI", symbol: "sparkles") { model.detail = .chat },
+            Command(title: "AckAI: Plan my mail today", symbol: "wand.and.stars") {
+                model.activeSmartLabel = nil
+                model.detail = .chat
+                model.chat.send("Review my mail for today and give me a short action plan with deadlines and needed replies.")
+            },
+            Command(title: "AckAI: Summarize unread (48h)", symbol: "text.alignleft") {
+                model.activeSmartLabel = nil
+                model.detail = .chat
+                model.chat.send("Summarize my most important unread emails from the last 48 hours.")
+            },
+            Command(title: "AckAI: Find deadlines & bills", symbol: "calendar.badge.clock") {
+                model.activeSmartLabel = nil
+                model.detail = .chat
+                model.chat.send("Check my recent emails for upcoming deadlines, bills due, meetings, or response dates.")
+            },
+            Command(title: "To-do", symbol: "checklist") { model.detail = .followUpReminders },
+            Command(title: "Calendar", symbol: "calendar") { model.detail = .calendar },
             Command(title: "Subscriptions", symbol: "envelope.badge") { model.detail = .subscriptions },
             Command(title: "Snoozed", symbol: "moon.zzz") { model.detail = .snoozed },
             Command(title: "Scheduled", symbol: "clock") { model.detail = .scheduled },
@@ -42,7 +59,11 @@ struct CommandPalette: View {
             Command(title: "Waiting for Reply", symbol: "clock.arrow.circlepath") { model.detail = .waitingReplies },
             Command(title: "Important", symbol: "star") { model.detail = .important },
             Command(title: "Refresh mail", symbol: "arrow.clockwise") { Task { await model.refresh() } }
-        ] + model.accounts.map { account in
+        ] + SmartLabel.allCases.map { label in
+            Command(title: "Smart Label: \(label.title)", symbol: "tag") {
+                model.showSmartLabel(label)
+            }
+        } + model.accounts.map { account in
             Command(title: "Switch to \(account.email)", symbol: "person.crop.circle") {
                 model.filter = account.id
                 model.show(.inbox)
