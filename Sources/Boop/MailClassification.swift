@@ -113,7 +113,7 @@ enum MailClassification {
     /// Content-identity key that is O(1)-sized (message id + field lengths) instead of concatenating
     /// every header/preview, which was slower than the classification it was meant to avoid.
     private static func cheapKey(_ message: MailMessage) -> String {
-        "\(message.id)|\(message.subject.utf8.count)|\(message.preview.utf8.count)|\(message.fromAddr.utf8.count)|\(message.listID?.utf8.count ?? 0)|\(message.listUnsubscribe?.utf8.count ?? 0)"
+        "\(message.id)|\(message.subject.utf8.count)|\(message.preview.utf8.count)|\(message.fromAddr.utf8.count)|\(message.listID?.utf8.count ?? 0)|\(message.listUnsubscribe?.utf8.count ?? 0)|\(message.autoSubmitted ?? "")|\(message.precedence ?? "")"
     }
 
     private final class CachedDecision: NSObject {
@@ -207,22 +207,21 @@ enum MailClassification {
         let combinedLower = subjectLower + "\n" + message.preview.lowercased()
         let promo = isPromotionalOffer(message)
 
-        // High-priority operational alerts matter even when automated (e.g. failed delivery, security alert, payment failure, flight disruption)
-        if !promo, let alert = urgentAlertPhrases.first(where: { containsLowercasedPhrase($0, in: subjectLower) }) {
-            return "Contains an urgent alert (“\(alert)”)."
-        }
-
         guard !isAutomated(message), !promo else { return nil }
         let fromLower = message.fromAddr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !ownAddresses.contains(fromLower) else { return nil }
 
         let recipients = Set(MIME.emailAddresses(message.toAddresses ?? "").map { $0.lowercased() })
-        let addressedToSelf = !recipients.isDisjoint(with: ownAddresses)
+        guard !recipients.isDisjoint(with: ownAddresses) else { return nil }
+
+        if let alert = urgentAlertPhrases.first(where: { containsLowercasedPhrase($0, in: subjectLower) }) {
+            return "Contains an urgent alert (“\(alert)”)."
+        }
 
         let replying = !(message.inReplyTo ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !(message.references ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || subjectLower.hasPrefix("re:")
-        if replying && addressedToSelf {
+        if replying {
             return "A direct reply addressed to your account."
         }
 
@@ -235,9 +234,6 @@ enum MailClassification {
             return "A direct message requesting a reply, decision, or review."
         }
 
-        if addressedToSelf {
-            return "A direct personal message addressed to you."
-        }
         return nil
     }
 

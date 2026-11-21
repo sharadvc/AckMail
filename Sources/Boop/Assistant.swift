@@ -270,14 +270,47 @@ enum Assistant {
     }
 
     /// Runs one prompt through the chosen engine (or the first installed one) and returns its text output.
-    static func run(_ prompt: String, engine: Engine?, timeout: TimeInterval = 180) async throws -> String {
+    /// All model calls flow through this entry point for unified telemetry, token/cost tracking, and budget enforcement.
+    static func run(_ prompt: String, engine: Engine?, timeout: TimeInterval = 180,
+                    purpose: String = "chat", isBackground: Bool = false,
+                    promptBreakdown: PromptSectionBreakdown? = nil) async throws -> String {
+        if case .exceeded(let spent, let cap) = AIUsageTracker.shared.checkBudget() {
+            throw AIError.failed("Daily AI usage cap reached ($\(String(format: "%.2f", spent)) / $\(String(format: "%.2f", cap))). Raise the cap in Settings → AI Assistant to continue.")
+        }
+        if isBackground && !AIUsageTracker.shared.canRunBackgroundCall() {
+            throw AIError.failed("Daily background AI call cap reached.")
+        }
         let selected = engine ?? preferred
+        let engineName = selected?.rawValue ?? "none"
+        let modelName = selected?.model ?? "default"
+        let start = CFAbsoluteTimeGetCurrent()
+        let signpost = PerfTelemetry.shared.beginInterval("AICall")
+        let tokensIn = AIUsageTracker.estimateTokens(prompt)
         do {
             let result = try await runRaw(prompt, engine: engine, timeout: timeout)
             if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            PerfTelemetry.shared.endInterval("AICall", signpost)
+            let tokensOut = AIUsageTracker.estimateTokens(result)
+            let toolCalls = result.components(separatedBy: "<tool ").count - 1
+            let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
+            AIUsageTracker.shared.record(AICallRecord(
+                id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
+                purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
+                tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
+                estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
+            ))
             if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
             return result
         } catch {
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            PerfTelemetry.shared.endInterval("AICall", signpost)
+            AIUsageTracker.shared.record(AICallRecord(
+                id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
+                purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
+                tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
+                estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: error.localizedDescription
+            ))
             let notice = AssistantProviderNotice.parse(error.localizedDescription)
             if let selected { await AssistantProviderStatus.shared.record(selected, notice: notice) }
             throw AIError.failed(notice.message)

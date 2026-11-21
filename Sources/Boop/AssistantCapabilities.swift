@@ -43,6 +43,9 @@ enum AssistantCapabilities {
     }
     static func needsBriefing(_ text: String) -> Bool {
         let value = text.lowercased()
+        if ["last month", "last year", "2024", "2025", "from january", "from february"].contains(where: value.contains) {
+            return false
+        }
         let triggers = [
             "review my mail", "review my email", "summarize my mail", "summarise my mail",
             "summarize my inbox", "summarise my inbox", "summarize my most important",

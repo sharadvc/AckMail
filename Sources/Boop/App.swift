@@ -327,6 +327,11 @@ enum Main {
         }
         if CommandLine.arguments.contains("--selftest") { SelfTest.run(); return }
         if CommandLine.arguments.contains("--labeldump") { LabelDump.run(); return }
+        if CommandLine.arguments.contains("--perftest") {
+            do { try PerfTelemetry.selfTest(); print("PerfTelemetry & AIUsageTracker OK") }
+            catch { print("Perf test failed: \(error.localizedDescription)"); exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--richreplytest") {
             do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }
             return

@@ -1191,6 +1191,12 @@ final class AppModel: ObservableObject {
         if loading { pendingRefresh = true; return }
         loading = true
         lastRefresh = Date()
+        let syncStart = CFAbsoluteTimeGetCurrent()
+        let syncSignpost = PerfTelemetry.shared.beginInterval("MailSync")
+        defer {
+            PerfTelemetry.shared.endInterval("MailSync", syncSignpost)
+            PerfTelemetry.shared.recordSync(ms: (CFAbsoluteTimeGetCurrent() - syncStart) * 1000.0, accounts: accounts.count)
+        }
         let wanted = folder
         let selectedAccounts = accounts.filter { accountID == nil || $0.id == accountID }
         guard !selectedAccounts.isEmpty else { loading = false; return }
@@ -1398,8 +1404,10 @@ final class AppModel: ObservableObject {
                         self.idleUnsupported.insert(id)
                         return
                     case .changed:
+                        let arrivalStart = CFAbsoluteTimeGetCurrent()
                         self.liveStatus[id] = "Live updates"
                         await self.refresh(accountID: id)
+                        PerfTelemetry.shared.recordNewMailLatency(ms: (CFAbsoluteTimeGetCurrent() - arrivalStart) * 1000.0, account: account.email)
                     case .timedOut:
                         self.liveStatus[id] = "Live updates"
                     }
@@ -1579,6 +1587,7 @@ final class AppModel: ObservableObject {
         let inbox = loaded(.inbox)
         if updateDerived { refreshDerivedSnapshots(inbox: inbox) }
         inboxMessages = inbox
+        if !inbox.isEmpty { PerfTelemetry.shared.recordFirstInboxRendered(messageCount: inbox.count) }
         messages = folder == .inbox ? inbox : loaded(folder)
     }
 
