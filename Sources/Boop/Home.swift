@@ -29,7 +29,7 @@ struct HomeView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 22) {
                 header
                 focusSummary
@@ -57,19 +57,24 @@ struct HomeView: View {
             }
             .padding(.horizontal, 26)
             .padding(.top, 22)
-            .padding(.bottom, 34)
+            .padding(.bottom, 40)
             .frame(maxWidth: 1340, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { contentWidth = proxy.size.width }
-                        .onChange(of: proxy.size.width) { _, width in contentWidth = width }
-                }
-            )
         }
-        .scrollIndicators(.hidden)
-        .background(Theme.sidebar)
+        .scrollIndicators(.automatic)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            GeometryReader { proxy in
+                Theme.sidebar
+                    .onAppear {
+                        let w = proxy.size.width
+                        if abs(contentWidth - w) > 4 { contentWidth = w }
+                    }
+                    .onChange(of: proxy.size.width) { _, width in
+                        if abs(contentWidth - width) > 4 { contentWidth = width }
+                    }
+            }
+        )
         .task(id: model.aiEngine) {
             let engine = model.aiEngine
             aiAvailable = (try? await AppModel.background(qos: .utility) { Assistant.canRun(engine) }) ?? false

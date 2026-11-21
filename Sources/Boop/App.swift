@@ -67,7 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.minSize = NSSize(width: 900, height: 560)
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        w.contentViewController = NSHostingController(rootView: MainView(model: model))
+        let hosting = NSHostingController(rootView: MainView(model: model))
+        hosting.sizingOptions = []
+        w.contentViewController = hosting
         if !w.setFrameUsingName("AckMailMain") { w.center() }
         w.setFrameAutosaveName("AckMailMain")
         window = w

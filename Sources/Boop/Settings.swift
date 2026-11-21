@@ -31,7 +31,8 @@ private struct SettingsPageContainer<Content: View>: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.automatic)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.sidebar)
     }
 }

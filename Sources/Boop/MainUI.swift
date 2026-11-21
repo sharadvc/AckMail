@@ -135,24 +135,25 @@ struct MainView: View {
             Group {
             if model.detail == .home {
                 HomeView(model: model)
-                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
+                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
             } else if model.detail == .settings {
                 // Settings takes the middle and right areas: sections in the list column, the pane beside them.
                 SettingsView(model: model)
-                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
+                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
             } else if model.detail == .subscriptions {
                 SubscriptionsView(model: model)
-                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
+                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
             } else if model.detail == .calendar {
                 MailCalendarView(model: model)
-                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
+                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
             } else if model.detail == .empty {
                 ListColumn(model: model, query: $query, tab: $tab, wide: true)
-                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity)
+                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
                     ListColumn(model: model, query: $query, tab: $tab, wide: false)
                         .frame(width: max(288, min(420, listColumnWidth)))
+                        .frame(maxHeight: .infinity)
                     Rectangle()
                         .fill(Theme.hairline.opacity(0.75))
                         .frame(width: 1)
@@ -174,13 +175,15 @@ struct MainView: View {
                                 )
                         }
                     DetailColumn(model: model, isSearching: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .frame(minWidth: 480, maxWidth: .infinity)
+                        .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
                         .layoutPriority(1)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             }
             .padding(.vertical, 0).padding(.trailing, 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(appearanceTheme == AppearanceTheme.glass.rawValue ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(Theme.canvas))
         .overlay(alignment: .bottomTrailing) {
             if model.pendingSendID != nil || model.archiveUndoStatus != nil || model.actionNotice != nil || !model.workingMessageIDs.isEmpty {
@@ -2038,7 +2041,8 @@ struct ListColumn: View {
                     .padding(.horizontal, wide ? 16 : 8)
                     .padding(.bottom, 14)
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.automatic)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
