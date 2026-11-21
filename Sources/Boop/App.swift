@@ -407,7 +407,9 @@ enum Main {
             app.setActivationPolicy(.accessory)
             MainActor.assumeIsolated {
                 mcpServer = MCPServer(model: AppModel())
-                mcpServer?.start()
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { mcpServer?.start() }
             }
             app.run()
             return

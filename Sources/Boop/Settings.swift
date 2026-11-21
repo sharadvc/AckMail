@@ -1130,17 +1130,23 @@ struct MCPSettingsView: View {
                 p.standardError = Pipe()
                 do {
                     try p.run()
+                    var collected = Data()
+                    let readDone = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        collected = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                        readDone.signal()
+                    }
                     let initReq = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ackmail-test\",\"version\":\"1.0\"}}}\n"
                     let listReq = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
                     stdinPipe.fileHandleForWriting.write(Data((initReq + listReq).utf8))
                     try? stdinPipe.fileHandleForWriting.close()
-                    let deadline = Date().addingTimeInterval(5)
+                    let deadline = Date().addingTimeInterval(10)
                     while p.isRunning && Date() < deadline {
                         Thread.sleep(forTimeInterval: 0.05)
                     }
                     if p.isRunning { p.terminate() }
-                    let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    let lines = String(decoding: data, as: UTF8.self).components(separatedBy: .newlines).filter { !$0.isEmpty }
+                    _ = readDone.wait(timeout: .now() + 2)
+                    let lines = String(decoding: collected, as: UTF8.self).components(separatedBy: .newlines).filter { !$0.isEmpty }
                     var toolCount = 0
                     for line in lines {
                         if let d = line.data(using: .utf8),

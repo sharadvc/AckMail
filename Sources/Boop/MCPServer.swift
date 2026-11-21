@@ -23,7 +23,7 @@ final class MCPServer {
                 }
                 done.wait()
             }
-            DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
+            DispatchQueue.main.async { exit(0) }
         }
     }
 

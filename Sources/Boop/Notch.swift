@@ -100,16 +100,13 @@ final class NotchController {
         guard notchRect != nil else { return CGSize(width: 0, height: notchHeight) }
         return CGSize(width: notchWidth + (model.totalUnread > 0 ? 90 : 0), height: notchHeight)
     }
-    /// Notch Macs: centred on the notch, hanging from the top of the screen.
-    /// Other Macs: hanging from the bottom of the menu bar, centred under Boop's icon.
+    /// Always centred at the top of the screen: hugging the camera housing on notch Macs,
+    /// or floating as a sleek pill right at top-center below the menu bar on non-notch displays.
     private func frame(for size: CGSize) -> NSRect {
         let s = screen, vis = s.visibleFrame
-        let x: CGFloat, top: CGFloat
-        if let n = notchRect {
-            x = n.midX - size.width / 2; top = s.frame.maxY
-        } else {
-            x = (anchor()?.midX ?? vis.maxX - 40) - size.width / 2; top = vis.maxY
-        }
+        let centerX = notchRect?.midX ?? s.frame.midX
+        let x = centerX - size.width / 2
+        let top = notchRect != nil ? s.frame.maxY : (vis.maxY - 6)
         let clampedX = min(max(x, vis.minX + 8), vis.maxX - size.width - 8)
         return NSRect(x: clampedX, y: top - size.height, width: size.width, height: size.height)
     }
