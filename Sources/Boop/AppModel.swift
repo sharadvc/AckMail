@@ -3451,6 +3451,27 @@ extension AppModel {
                 }
             }
             return results.joined(separator: "\n")
+        case "list_user_rules":
+            let rules = UserRulesStore.shared.all()
+            if rules.isEmpty { return "No user mail rules configured." }
+            return rules.map { r in
+                "[\(r.enabled ? "ON" : "OFF")] \(r.name) · action: \(r.action.title)\(r.actionValue.map { " (\($0))" } ?? "") · from: \(r.fromContains ?? "*") · subject: \(r.subjectContains ?? "*")"
+            }.joined(separator: "\n")
+        case "create_user_rule":
+            guard let approval, approval.consume(name: name, arguments: args, scope: AssistantAccountScope(accountID: assistantAccountFilter), context: agentActionDescription(name, args)) else {
+                return "Creating a user rule requires explicit confirmation."
+            }
+            guard let action = UserRuleAction(rawValue: str("action").lowercased()) else {
+                return "Rules only support reversible AUTO_WITH_UNDO actions: archive, mark_read, add_label, snooze_monday_9am, set_category, set_importance."
+            }
+            let ruleName = str("name").isEmpty ? "\(action.title) rule" : str("name")
+            let fromFilter = str("from").isEmpty ? nil : str("from")
+            let subjFilter = str("subject").isEmpty ? nil : str("subject")
+            let slArg = str("smart_label").lowercased()
+            let sl = slArg.isEmpty ? nil : SmartLabel.allCases.first { $0.rawValue.lowercased() == slArg }
+            let val = str("value").isEmpty ? nil : str("value")
+            let created = UserRulesStore.shared.add(UserMailRule(id: UUID(), name: ruleName, enabled: true, fromContains: fromFilter, subjectContains: subjFilter, smartLabel: sl, action: action, actionValue: val, createdAt: Date()))
+            return "Created rule “\(created.name)” (\(created.action.title))."
         case "search_local":
             let q = str("query").trimmingCharacters(in: .whitespacesAndNewlines)
             let requestedFolder = str("folder").trimmingCharacters(in: .whitespacesAndNewlines)
