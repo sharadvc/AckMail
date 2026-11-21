@@ -484,30 +484,48 @@ final class ChatModel: ObservableObject {
         var reviewedActions = Set<Data>()
         var reviewedScheduleThisTurn = false
         for _ in 0..<12 {
-            let prompt = model.agentPrompt(transcript: transcript, referenceDate: requestStartedAt)
+            let bundle = model.agentPromptBundle(transcript: transcript, referenceDate: requestStartedAt)
             status = "Thinking…"
+            let streamingIndex = lines.count
+            var addedStreamingLine = false
             let reply: String
             do {
-                reply = try await Assistant.run(prompt, engine: model.aiEngine)
+                reply = try await Assistant.run(
+                    bundle.userPayload,
+                    engine: model.aiEngine,
+                    purpose: "chat",
+                    tier: .large,
+                    systemPrefix: bundle.systemPrefix,
+                    promptBreakdown: bundle.breakdown,
+                    onToken: { [weak self] chunk in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            // Suppress raw <tool> XML while streaming; show natural language live.
+                            if chunk.contains("<tool") { return }
+                            if !addedStreamingLine {
+                                addedStreamingLine = true
+                                self.lines.append(Line(role: .assistant, text: chunk))
+                            } else if streamingIndex < self.lines.count {
+                                self.lines[streamingIndex].text += chunk
+                            }
+                        }
+                    }
+                )
             } catch {
+                if addedStreamingLine && streamingIndex < lines.count {
+                    lines.remove(at: streamingIndex)
+                }
                 if !retriedContextWindow && SummaryBudget.isContextFailure(error.localizedDescription) {
                     retriedContextWindow = true
-                    // Mail headers, prior tool output, and a user-attached PDF
-                    // can collectively exceed a provider's context limit. Retry
-                    // once with the current request and recent evidence intact.
-                    var compacted = transcript.suffix(6).map { entry -> String in
-                        if entry.hasPrefix("User-selected PDF") { return String(entry.suffix(2_000)) }
-                        return String(entry.suffix(1_600))
-                    }
-                    if !compacted.contains(where: { $0 == "User: \(lines.last?.text ?? "")" }) {
-                        compacted.append("User: \(lines.last?.text ?? "")")
-                    }
-                    transcript = compacted
-                    status = "Retrying with a smaller context…"
+                    status = "Summarizing earlier turns…"
+                    transcript = await Self.summarizeOlderTurns(transcript, engine: model.aiEngine)
                     continue
                 }
                 lines.append(Line(role: .system, text: error.localizedDescription))
                 return
+            }
+            if addedStreamingLine && streamingIndex < lines.count {
+                lines.remove(at: streamingIndex)
             }
             let calls = Self.parseTools(reply)
             guard !calls.isEmpty else {
@@ -666,6 +684,24 @@ final class ChatModel: ObservableObject {
     struct Call { let name: String; let raw: String; let args: [String: Any] }
 
     /// Every <tool> block in the reply, in order.
+    /// Summarizes older turns instead of dropping them when context overflows.
+    static func summarizeOlderTurns(_ transcript: [String], engine: Assistant.Engine?) async -> [String] {
+        guard transcript.count > 4 else {
+            return transcript.map { String($0.prefix(2_400)) }
+        }
+        let splitIndex = max(1, transcript.count - 4)
+        let older = transcript[..<splitIndex].map { String($0.prefix(600)) }.joined(separator: "\n")
+        let recent = Array(transcript[splitIndex...].map { String($0.prefix(2_200)) })
+        let summaryPrompt = "Summarize the key facts, message IDs, senders, and decisions from these earlier conversation turns in <= 6 concise bullets:\n\n\(String(older.prefix(6_000)))"
+        let digest: String
+        if let aiDigest = try? await Assistant.run(summaryPrompt, engine: engine, timeout: 25, purpose: "turn_summary", isBackground: true, tier: .small) {
+            digest = "Summary of earlier turns:\n\(aiDigest)"
+        } else {
+            digest = "Summary of earlier turns:\n" + transcript[..<splitIndex].prefix(8).map { "• " + String($0.prefix(160)) }.joined(separator: "\n")
+        }
+        return [digest] + recent
+    }
+
     static func parseTools(_ reply: String) -> [Call] {
         guard let re = try? NSRegularExpression(pattern: #"<tool name="([a-z_]+)">([\s\S]*?)</tool>"#) else { return [] }
         return re.matches(in: reply, range: NSRange(reply.startIndex..., in: reply)).compactMap { m -> Call? in

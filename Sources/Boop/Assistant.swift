@@ -3,6 +3,11 @@ import Foundation
 /// Runs the user's own AI command-line tools (Claude Code, Codex, Gemini CLI) for drafting and summarising.
 /// The tool only sees the text Boop passes it. It never sends or moves mail.
 enum Assistant {
+    enum ModelTier: String, Codable, Equatable {
+        case small
+        case large
+    }
+
     enum Engine: String, CaseIterable, Identifiable {
         case claude, codex, gemini, ollama
         case openAIAPI, anthropicAPI, geminiAPI
@@ -30,6 +35,12 @@ enum Assistant {
             }
         }
         var isAPI: Bool { [.openAIAPI, .anthropicAPI, .geminiAPI].contains(self) }
+        var isCLI: Bool { [.claude, .codex, .gemini].contains(self) }
+        var speedBadge: String {
+            if isAPI { return "Direct API · Fast" }
+            if self == .ollama { return "On-device · Private" }
+            return "Advanced · CLI (slower)"
+        }
         var apiKeyID: String? {
             switch self {
             case .openAIAPI: return "ai.apiKey.openai"
@@ -64,10 +75,26 @@ enum Assistant {
                 .trimmingCharacters(in: .whitespaces) ?? ""
             if !m.isEmpty { return m }
             switch self {
-            case .openAIAPI: return "gpt-6-astra"
-            case .anthropicAPI: return "claude-sonnet-5-5"
-            case .geminiAPI: return "gemini-3.8-flash"
+            case .openAIAPI: return "gpt-4o"
+            case .anthropicAPI: return "claude-sonnet-4-5"
+            case .geminiAPI: return "gemini-2.5-pro"
             default: return nil
+            }
+        }
+
+        /// Two-tier model selection: SMALL for classification/extraction/routing, LARGE for drafting/reasoning.
+        func model(for tier: ModelTier) -> String? {
+            let key = tier == .small ? "aiSmallModels" : "aiModels"
+            let configured = (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[rawValue]?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            if !configured.isEmpty { return configured }
+            guard tier == .small else { return model }
+            switch self {
+            case .anthropicAPI: return "claude-3-5-haiku-latest"
+            case .openAIAPI: return "gpt-4o-mini"
+            case .geminiAPI: return "gemini-2.5-flash"
+            case .ollama: return model
+            default: return model
             }
         }
         func arguments(_ prompt: String, outputFile: String? = nil) -> [String] {
@@ -175,9 +202,15 @@ enum Assistant {
     static var selectable: [Engine] { installed + Engine.allCases.filter(\.isAPI) }
     static var configured: [Engine] { installed + Engine.allCases.filter { $0.apiKeyID.map { Keychain.get($0) != nil } ?? false } }
     static var preferred: Engine? {
-        installed.first ?? Engine.allCases.first { engine in
-            engine.isAPI && (engine.apiKeyID.flatMap(Keychain.get)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        // Direct streaming API engines first (Anthropic → OpenAI → Gemini), then on-device Ollama, then CLI tools.
+        let apiOrder: [Engine] = [.anthropicAPI, .openAIAPI, .geminiAPI]
+        if let configuredAPI = apiOrder.first(where: { engine in
+            engine.apiKeyID.flatMap(Keychain.get)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }) {
+            return configuredAPI
         }
+        if path(for: .ollama) != nil { return .ollama }
+        return installed.first
     }
     static func canRun(_ engine: Engine?) -> Bool {
         guard let engine else { return preferred != nil }
@@ -269,11 +302,18 @@ enum Assistant {
         }
     }
 
+    static func isTransientError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return ["timed out", "timeout", "429", "rate limit", "overloaded", "502", "503", "504", "529", "network connection was lost", "temporarily unavailable"].contains(where: lower.contains)
+    }
+
     /// Runs one prompt through the chosen engine (or the first installed one) and returns its text output.
-    /// All model calls flow through this entry point for unified telemetry, token/cost tracking, and budget enforcement.
-    static func run(_ prompt: String, engine: Engine?, timeout: TimeInterval = 180,
+    /// All model calls flow through this entry point for unified telemetry, token/cost tracking, streaming, retry, and budget enforcement.
+    static func run(_ prompt: String, engine: Engine?, timeout: TimeInterval? = nil,
                     purpose: String = "chat", isBackground: Bool = false,
-                    promptBreakdown: PromptSectionBreakdown? = nil) async throws -> String {
+                    tier: ModelTier = .large, systemPrefix: String? = nil,
+                    promptBreakdown: PromptSectionBreakdown? = nil,
+                    onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
         if case .exceeded(let spent, let cap) = AIUsageTracker.shared.checkBudget() {
             throw AIError.failed("Daily AI usage cap reached ($\(String(format: "%.2f", spent)) / $\(String(format: "%.2f", cap))). Raise the cap in Settings → AI Assistant to continue.")
         }
@@ -282,50 +322,75 @@ enum Assistant {
         }
         let selected = engine ?? preferred
         let engineName = selected?.rawValue ?? "none"
-        let modelName = selected?.model ?? "default"
+        let modelName = selected?.model(for: tier) ?? selected?.model ?? "default"
+        let effectiveTimeout: TimeInterval = timeout ?? {
+            if selected?.isAPI == true { return tier == .small ? 45 : 90 }
+            return 120
+        }()
         let start = CFAbsoluteTimeGetCurrent()
         let signpost = PerfTelemetry.shared.beginInterval("AICall")
-        let tokensIn = AIUsageTracker.estimateTokens(prompt)
-        do {
-            let result = try await runRaw(prompt, engine: engine, timeout: timeout)
-            if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
-            PerfTelemetry.shared.endInterval("AICall", signpost)
-            let tokensOut = AIUsageTracker.estimateTokens(result)
-            let toolCalls = result.components(separatedBy: "<tool ").count - 1
-            let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
-            AIUsageTracker.shared.record(AICallRecord(
-                id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
-                purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
-                tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
-                estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
-            ))
-            if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
-            return result
-        } catch {
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
-            PerfTelemetry.shared.endInterval("AICall", signpost)
-            AIUsageTracker.shared.record(AICallRecord(
-                id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
-                purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
-                tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
-                estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: error.localizedDescription
-            ))
-            let notice = AssistantProviderNotice.parse(error.localizedDescription)
-            if let selected { await AssistantProviderStatus.shared.record(selected, notice: notice) }
-            throw AIError.failed(notice.message)
+        let tokensIn = AIUsageTracker.estimateTokens((systemPrefix ?? "") + prompt)
+        let ttftRecorded = FlagBox()
+
+        var lastError: Error?
+        for attempt in 0..<2 {
+            do {
+                let result = try await runRaw(prompt, engine: engine, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken.map { cb in
+                    { chunk in
+                        if !ttftRecorded.value { ttftRecorded.value = true }
+                        cb(chunk)
+                    }
+                })
+                if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
+                let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                PerfTelemetry.shared.endInterval("AICall", signpost)
+                let tokensOut = AIUsageTracker.estimateTokens(result)
+                let toolCalls = result.components(separatedBy: "<tool ").count - 1
+                let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
+                AIUsageTracker.shared.record(AICallRecord(
+                    id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
+                    purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
+                    tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
+                    estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
+                ))
+                if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
+                return result
+            } catch {
+                lastError = error
+                if attempt == 0 && isTransientError(error.localizedDescription) {
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    continue
+                }
+                break
+            }
         }
+
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        PerfTelemetry.shared.endInterval("AICall", signpost)
+        let errText = lastError?.localizedDescription ?? "Unknown AI error"
+        AIUsageTracker.shared.record(AICallRecord(
+            id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
+            purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
+            tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
+            estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
+        ))
+        let notice = AssistantProviderNotice.parse(errText)
+        if let selected { await AssistantProviderStatus.shared.record(selected, notice: notice) }
+        throw AIError.failed(notice.message)
     }
 
-    private static func runRaw(_ prompt: String, engine: Engine?, timeout: TimeInterval = 180) async throws -> String {
-        let timeout = timeout.isFinite ? min(180, max(5, timeout)) : 180
+    private static func runRaw(_ prompt: String, engine: Engine?, timeout: TimeInterval = 90,
+                               tier: ModelTier = .large, systemPrefix: String? = nil,
+                               onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        let timeout = timeout.isFinite ? min(150, max(5, timeout)) : 90
         guard let e = engine ?? preferred else { throw AIError.noEngine }
         if e.isAPI {
             guard let keyID = e.apiKeyID, let key = Keychain.get(keyID), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AIError.failed("Add an API key for \(e.title) in Settings → AI Assistant. The key is stored in macOS Keychain.")
             }
-            return try await runAPI(prompt, engine: e, key: key, timeout: timeout)
+            return try await runAPI(prompt, engine: e, key: key, timeout: timeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken)
         }
+        let prompt = systemPrefix.map { $0 + "\n\n" + prompt } ?? prompt
         guard let exe = path(for: e) else { throw AIError.failed("\(e.title) is selected but is not installed or could not be found in PATH.") }
         if e == .ollama, (e.model ?? "").isEmpty {
             throw AIError.failed("Choose an installed Ollama model in the assistant model picker first.")
@@ -411,32 +476,82 @@ enum Assistant {
         }
     }
 
-    private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval) async throws -> String {
+    private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval,
+                               tier: ModelTier = .large, systemPrefix: String? = nil,
+                               onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
         guard let url = engine.endpointURL, let host = engine.endpointHost else { throw AIError.failed("Invalid endpoint for \(engine.title).") }
-        let model = engine.model ?? ""
+        let model = engine.model(for: tier) ?? engine.model ?? ""
         guard !model.isEmpty else { throw AIError.failed("Enter a model ID for \(engine.title) in Settings → AI Assistant.") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = min(150, timeout)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let wantsStream = onToken != nil && (engine == .anthropicAPI || engine == .openAIAPI)
         var payload: [String: Any]
         switch engine {
         case .openAIAPI:
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            payload = ["model": model, "input": prompt]
+            if let systemPrefix, !systemPrefix.isEmpty {
+                payload = ["model": model, "instructions": systemPrefix, "input": prompt]
+            } else {
+                payload = ["model": model, "input": prompt]
+            }
+            if wantsStream { payload["stream"] = true }
         case .anthropicAPI:
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
-            payload = ["model": model, "max_tokens": 4096, "messages": [["role": "user", "content": prompt]]]
+            request.setValue(key, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            var body: [String: Any] = ["model": model, "max_tokens": 4096, "messages": [["role": "user", "content": prompt]]]
+            if let systemPrefix, !systemPrefix.isEmpty {
+                body["system"] = [["type": "text", "text": systemPrefix, "cache_control": ["type": "ephemeral"]]]
+            }
+            if wantsStream { body["stream"] = true }
+            payload = body
         case .geminiAPI:
             request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-            payload = ["contents": [["role": "user", "parts": [["text": prompt]]]]]
+            let combined = systemPrefix.map { $0 + "\n\n" + prompt } ?? prompt
+            payload = ["contents": [["role": "user", "parts": [["text": combined]]]]]
         default: throw AIError.failed("\(engine.title) is not an API provider.")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let auditID = ConnectionAudit.begin(host: host, port: 443, purpose: "AckAI · \(engine.title)")
         let started = Date()
         do {
+            if wantsStream, let onToken {
+                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                let http = response as? HTTPURLResponse
+                let success = (200..<300).contains(http?.statusCode ?? 0)
+                guard success else {
+                    ConnectionAudit.finish(auditID, succeeded: false, duration: Date().timeIntervalSince(started))
+                    throw AIError.failed("\(engine.title) streaming returned HTTP \(http?.statusCode ?? 0).")
+                }
+                var full = ""
+                for try await line in bytes.lines {
+                    guard line.hasPrefix("data:") else { continue }
+                    let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                    if jsonStr == "[DONE]" { break }
+                    guard let jsonData = jsonStr.data(using: .utf8),
+                          let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else { continue }
+                    var delta: String?
+                    if engine == .anthropicAPI,
+                       let d = obj["delta"] as? [String: Any],
+                       let t = d["text"] as? String {
+                        delta = t
+                    } else if engine == .openAIAPI {
+                        if let t = obj["delta"] as? String { delta = t }
+                        else if let choices = obj["choices"] as? [[String: Any]],
+                                let d = choices.first?["delta"] as? [String: Any],
+                                let t = d["content"] as? String { delta = t }
+                    }
+                    if let delta, !delta.isEmpty {
+                        full += delta
+                        onToken(delta)
+                    }
+                }
+                ConnectionAudit.finish(auditID, succeeded: true, duration: Date().timeIntervalSince(started))
+                let trimmed = full.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw AIError.failed("\(engine.title) returned an empty stream.") }
+                return trimmed
+            }
             let (data, response) = try await URLSession.shared.data(for: request)
             let http = response as? HTTPURLResponse
             let success = (200..<300).contains(http?.statusCode ?? 0)
@@ -474,5 +589,19 @@ enum Assistant {
             if !(error is AIError) { ConnectionAudit.finish(auditID, succeeded: false, duration: Date().timeIntervalSince(started)) }
             throw error
         }
+    }
+
+    static func phase2SelfTest() throws {
+        guard Engine.anthropicAPI.model(for: .small) == "claude-3-5-haiku-latest",
+              Engine.openAIAPI.model(for: .small) == "gpt-4o-mini",
+              Engine.geminiAPI.model(for: .small) == "gemini-2.5-flash",
+              Engine.claude.isCLI, Engine.codex.isCLI, Engine.gemini.isCLI,
+              !Engine.anthropicAPI.isCLI,
+              isTransientError("HTTP 429 rate limit exceeded"),
+              isTransientError("The request timed out"),
+              !isTransientError("Invalid API key") else {
+            throw AIError.failed("Phase 2 engine tier / transient retry checks failed")
+        }
+        print("Phase 2 engine tiers, streaming & retry helpers OK")
     }
 }
