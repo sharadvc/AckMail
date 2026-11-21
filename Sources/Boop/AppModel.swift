@@ -281,7 +281,7 @@ final class AppModel: ObservableObject {
     private let bodyWriteQueue = DispatchQueue(label: "boop.body-write", qos: .utility)
     private var readerGeneration = UUID()
     private var threadIndex: [String: [MailMessage]] = [:]
-    private var cacheLoading = true
+    private(set) var cacheLoading = true
     @Published private(set) var backfilling: Set<UUID> = []
     @Published private(set) var backfillStatus: [UUID: String] = [:]
     @Published private(set) var backfillErrors: [UUID: String] = [:]

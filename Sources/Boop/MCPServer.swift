@@ -31,8 +31,13 @@ final class MCPServer {
         let id = request["id"]
         let params = request["params"] as? [String: Any] ?? [:]
         switch method {
-        case "notifications/initialized": return nil
+        case let m where m.hasPrefix("notifications/"):
+            return nil
         case "ping": return id.map { ["jsonrpc": "2.0", "id": $0, "result": [String: Any]()] }
+        case "resources/list":
+            return id.map { ["jsonrpc": "2.0", "id": $0, "result": ["resources": [[String: Any]]()]] }
+        case "prompts/list":
+            return id.map { ["jsonrpc": "2.0", "id": $0, "result": ["prompts": [[String: Any]]()]] }
         case "initialize":
             let requested = params["protocolVersion"] as? String
             let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
@@ -41,7 +46,7 @@ final class MCPServer {
                 "jsonrpc": "2.0", "id": $0,
                 "result": ["protocolVersion": version,
                             "capabilities": ["tools": [String: Any]()],
-                            "serverInfo": ["name": "ackmail", "version": "1.0"]]
+                            "serverInfo": ["name": "ackmail", "version": "1.1"]]
             ] }
         case "tools/list":
             return id.map { ["jsonrpc": "2.0", "id": $0, "result": ["tools": Self.tools]] }
@@ -65,10 +70,17 @@ final class MCPServer {
         return model.accounts.filter { ids.contains($0.id.uuidString.lowercased()) }
     }
 
+    private func waitForCacheReady() async {
+        for _ in 0..<60 where model.cacheLoading {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     private func callTool(_ name: String, _ args: [String: Any]) async throws -> String {
         guard UserDefaults.standard.bool(forKey: "mcpEnabled") else {
             throw MailError("MCP access is turned off in AckMail Settings → MCP Access.")
         }
+        await waitForCacheReady()
         let allowed = allowedAccounts
         guard !allowed.isEmpty else { throw MailError("Select at least one account in AckMail Settings → MCP Access.") }
         func string(_ key: String) -> String { args[key] as? String ?? "" }
@@ -84,6 +96,21 @@ final class MCPServer {
         switch name {
         case "list_accounts":
             return allowed.map { "\($0.email) | \($0.preset.title) | inbox last synced: \(model.lastAccountSync[$0.id].map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "unknown")" }.joined(separator: "\n")
+        case "search_local":
+            let q = string("query")
+            let folder = string("folder")
+            let smartLabel = string("smart_label")
+            let unreadOnly = (args["unread_only"] as? Bool) ?? false
+            let limit = min(100, max(1, (args["limit"] as? NSNumber)?.intValue ?? 30))
+            var sections: [String] = []
+            for account in try selectedAccounts() {
+                var toolArgs: [String: Any] = ["query": q, "account": account.email, "limit": limit, "unread_only": unreadOnly]
+                if !folder.isEmpty { toolArgs["folder"] = folder }
+                if !smartLabel.isEmpty { toolArgs["smart_label"] = smartLabel }
+                let result = await model.agentRun("search_local", toolArgs)
+                sections.append("Account: \(account.email)\n\(result)")
+            }
+            return sections.joined(separator: "\n\n")
         case "list_messages":
             let folder = string("folder").isEmpty ? "inbox" : string("folder")
             let limit = min(50, max(1, (args["limit"] as? NSNumber)?.intValue ?? 20))
@@ -171,6 +198,8 @@ final class MCPServer {
     private static let tools: [[String: Any]] = [
         ["name": "list_accounts", "description": "List accounts explicitly enabled for MCP and their last successful inbox sync.",
          "inputSchema": ["type": "object", "properties": [String: Any]()]],
+        ["name": "search_local", "description": "Fast (<100ms) local SQLite FTS5 search across cached mail headers, bodies, and attachment filenames. Supports from:, to:, subject:, body:, after:YYYY-MM-DD, before:YYYY-MM-DD, has:attachment, smart_label, and unread_only.",
+         "inputSchema": ["type": "object", "properties": ["query": ["type": "string"], "account": ["type": "string"], "folder": ["type": "string"], "smart_label": ["type": "string", "enum": ["aiNews", "finance", "travel", "updates"]], "unread_only": ["type": "boolean"], "limit": ["type": "integer"]]]],
         ["name": "list_messages", "description": "List recent message headers from an account AckMail has explicitly allowed for MCP access. Read-only.",
          "inputSchema": ["type": "object", "properties": ["folder": ["type": "string", "enum": ["inbox", "sent", "archive", "drafts", "junk", "trash"]], "account": ["type": "string"], "limit": ["type": "integer"]]]],
         ["name": "search_messages", "description": "Search mail on the selected allowed account. Read-only.",
