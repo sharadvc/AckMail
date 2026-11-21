@@ -332,6 +332,7 @@ final class AppModel: ObservableObject {
     private var derivedSnapshotRunning = false
     private var derivedSnapshotPending = false
     private var derivedSnapshotCooldownTask: Task<Void, Never>?
+    private var lastBackgroundMemoryScan = Date.distantPast
     private var cacheSaveTask: Task<Void, Never>?
     @Published private(set) var listDataRevision = 0
     private var waitingReplySnapshot: [MailMessage] = []
@@ -501,6 +502,9 @@ final class AppModel: ObservableObject {
         let followUpDaysSnapshot = followUpDays
         let recentArrivalsSnapshot = recentArrivals
         let maximumAutomaticFollowUpAge = Self.maximumAutomaticFollowUpAge
+        let shouldRunBackgroundMemory = Date().timeIntervalSince(lastBackgroundMemoryScan) > 300
+        if shouldRunBackgroundMemory { lastBackgroundMemoryScan = Date() }
+        let hiddenMoveIDs = pendingMoveIDs
 
         derivedSnapshotTask = Task.detached(priority: .userInitiated) { [weak self] in
             let now = Date()
@@ -579,8 +583,9 @@ final class AppModel: ObservableObject {
                 .prefix(5)
                 .map { SenderStat(name: $0.name, addr: $0.addr, count: $0.count) }
 
-            // 2. Single pass over entire cache for O(1) messageByID, threads, sent candidates, and Smart Labels dedupe
+            // 2. Single pass over entire cache for O(1) messageByID, folderLists, threads, sent candidates, and Smart Labels dedupe
             var idIndex: [String: MailMessage] = [:]
+            var folderLists: [FolderRole: [MailMessage]] = [:]
             var threads: [String: [MailMessage]] = [:]
             var latestByThread: [String: MailMessage] = [:]
             var sentMessages: [MailMessage] = []
@@ -591,6 +596,9 @@ final class AppModel: ObservableObject {
                     for message in byUID.values {
                         if Task.isCancelled { return }
                         idIndex[message.id] = message
+                        if !hiddenMoveIDs.contains(message.id) {
+                            folderLists[message.role, default: []].append(message)
+                        }
                         let tKey = message.threadKey
                         threads[tKey, default: []].append(message)
                         if let cur = latestByThread[tKey] {
@@ -641,16 +649,21 @@ final class AppModel: ObservableObject {
             let waitingReplies = waitingByThread.values.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
             let waitingCounts = Dictionary(grouping: waitingReplies, by: \.accountID).mapValues(\.count)
 
-            // 4. Smart Labels buckets
+            // 4. Smart Labels buckets & sorted folder snapshots (off main thread!)
+            for role in folderLists.keys {
+                folderLists[role]?.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+            }
             let allOrganizable = dedupedByKey.values.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-            if LocalSearchIndex.shared.indexedCount < allOrganizable.count && !LocalSearchIndex.shared.backfillProgress.active {
+            if LocalSearchIndex.shared.indexedCount + 50 < allOrganizable.count && !LocalSearchIndex.shared.backfillProgress.active {
                 LocalSearchIndex.shared.indexBatch(allOrganizable)
             }
-            ProactiveInboxEngine.shared.scanSentCommitments(sentMessages)
-            if VoiceAndMemoryStore.shared.styleProfile == nil && !sentMessages.isEmpty {
-                VoiceAndMemoryStore.shared.rebuildStyle(from: sentMessages)
+            if shouldRunBackgroundMemory {
+                ProactiveInboxEngine.shared.scanSentCommitments(sentMessages)
+                if VoiceAndMemoryStore.shared.styleProfile == nil && !sentMessages.isEmpty {
+                    VoiceAndMemoryStore.shared.rebuildStyle(from: sentMessages)
+                }
+                VoiceAndMemoryStore.shared.updateContactMemory(from: allOrganizable, ownAddresses: ownAddresses)
             }
-            VoiceAndMemoryStore.shared.updateContactMemory(from: allOrganizable, ownAddresses: ownAddresses)
             var labelBuckets: [SmartLabel: [MailMessage]] = [:]
             var labelTotals: [SmartLabel: [UUID: Int]] = [:]
             var labelUnreads: [SmartLabel: [UUID: Int]] = [:]
@@ -676,6 +689,7 @@ final class AppModel: ObservableObject {
             let finalOther = otherInbox
             let finalCategories = categoryBuckets
             let finalIDIndex = idIndex
+            let finalFolderLists = folderLists
             let finalThreads = threads
             let finalWaiting = waitingReplies
             let finalWaitingCounts = waitingCounts
@@ -696,6 +710,7 @@ final class AppModel: ObservableObject {
                 self.otherCountsByAccount = otherCounts
                 self.inboxCategorySnapshots = finalCategories
                 self.messageByID = finalIDIndex
+                self.folderListSnapshots = finalFolderLists
                 self.threadIndex = finalThreads
                 self.waitingReplySnapshot = finalWaiting
                 self.waitingReplyCountsByAccount = finalWaitingCounts
@@ -1413,14 +1428,14 @@ final class AppModel: ObservableObject {
                         return
                     case .changed:
                         let arrivalStart = CFAbsoluteTimeGetCurrent()
-                        self.liveStatus[id] = "Live updates"
+                        if self.liveStatus[id] != "Live updates" { self.liveStatus[id] = "Live updates" }
                         await self.refresh(accountID: id)
                         PerfTelemetry.shared.recordNewMailLatency(ms: (CFAbsoluteTimeGetCurrent() - arrivalStart) * 1000.0, account: account.email)
                     case .timedOut:
-                        self.liveStatus[id] = "Live updates"
+                        if self.liveStatus[id] != "Live updates" { self.liveStatus[id] = "Live updates" }
                     }
                 } catch {
-                    self.liveStatus[id] = "Polling"
+                    if self.liveStatus[id] != "Polling" { self.liveStatus[id] = "Polling" }
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
             }
@@ -1469,8 +1484,9 @@ final class AppModel: ObservableObject {
                         guard !Task.isCancelled, self.account(id) != nil else { return }
                         let loaded = result.serverUIDs.count - result.remaining
                         batches += 1
-                        if batches % 5 == 0 || result.remaining == 0 {
-                            self.syncProgress[id] = "Folder \(index + 1)/\(ordered.count) · \(loaded.formatted())/\(result.serverUIDs.count.formatted()) messages"
+                        if batches % 15 == 0 || result.remaining == 0 {
+                            let nextProgress = "Folder \(index + 1)/\(ordered.count) · \(loaded.formatted())/\(result.serverUIDs.count.formatted()) messages"
+                            if self.syncProgress[id] != nextProgress { self.syncProgress[id] = nextProgress }
                         }
                         if let validity = result.uidValidity, self.uidValidities[id]?[folder.name] != validity {
                             didMutateCache = true

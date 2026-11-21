@@ -1761,17 +1761,17 @@ struct ListColumn: View {
     var wide: Bool = false
     @State private var selecting = false
     @State private var selectedIDs: Set<String> = []
-    @State private var visibleRowLimit = 120
+    @State private var visibleRowLimit = 60
     @State private var selectedLabel: String?
     @State private var smartLabelUnreadOnly = false
     private enum FlatListRow: Identifiable {
         case header(title: String, isFirst: Bool)
-        case message(MailMessage)
+        case message(MailMessage, SmartLabel?)
 
         var id: String {
             switch self {
             case .header(let title, _): return "hdr:\(title)"
-            case .message(let m): return m.id
+            case .message(let m, _): return m.id
             }
         }
     }
@@ -1839,7 +1839,8 @@ struct ListColumn: View {
         for (index, group) in groups.enumerated() {
             flat.append(.header(title: group.title, isFirst: index == 0))
             for message in group.messages {
-                flat.append(.message(message))
+                let tag = wide ? model.smartLabels(for: message).first : nil
+                flat.append(.message(message, tag))
             }
         }
         cachedItems = all
@@ -1991,7 +1992,7 @@ struct ListColumn: View {
                                     .padding(.horizontal, 12)
                                     .padding(.top, isFirst ? 10 : 18)
                                     .padding(.bottom, 6)
-                            case .message(let message):
+                            case .message(let message, let smartLabel):
                                 HStack(spacing: 2) {
                                     if selecting {
                                         Button {
@@ -2003,11 +2004,11 @@ struct ListColumn: View {
                                         }.buttonStyle(.plain).padding(.leading, 5).help("Select message")
                                     }
                                     if wide {
-                                        WideMailRow(model: model, m: message, selected: model.detail == .message(message.id))
+                                        WideMailRow(model: model, m: message, smartLabel: smartLabel, selected: model.detail == .message(message.id))
                                             .equatable()
                                             .onAppear {
                                                 if message.id == cachedLastVisibleID, visibleRowLimit < allItems.count {
-                                                    visibleRowLimit = min(allItems.count, visibleRowLimit + 120)
+                                                    visibleRowLimit = min(allItems.count, visibleRowLimit + 80)
                                                 }
                                             }
                                     } else {
@@ -2015,7 +2016,7 @@ struct ListColumn: View {
                                             .equatable()
                                             .onAppear {
                                                 if message.id == cachedLastVisibleID, visibleRowLimit < allItems.count {
-                                                    visibleRowLimit = min(allItems.count, visibleRowLimit + 120)
+                                                    visibleRowLimit = min(allItems.count, visibleRowLimit + 80)
                                                 }
                                             }
                                     }
@@ -2044,7 +2045,7 @@ struct ListColumn: View {
         .background(Theme.canvas)
         .onAppear { refreshCachedList() }
         .onChange(of: listScopeKey) { _, _ in
-            visibleRowLimit = 120
+            visibleRowLimit = 60
             selectedIDs.removeAll()
         }
         .onChange(of: listRefreshKey) { _, _ in
@@ -2404,11 +2405,13 @@ struct MailRow: View, Equatable {
 private struct WideMailRow: View, Equatable {
     let model: AppModel
     let m: MailMessage
+    let smartLabel: SmartLabel?
     let selected: Bool
     @State private var hovering = false
 
     static func == (lhs: WideMailRow, rhs: WideMailRow) -> Bool {
         lhs.selected == rhs.selected
+            && lhs.smartLabel == rhs.smartLabel
             && lhs.m.id == rhs.m.id
             && lhs.m.isRead == rhs.m.isRead
             && lhs.m.subject == rhs.m.subject
@@ -2421,7 +2424,6 @@ private struct WideMailRow: View, Equatable {
         let snippet = m.subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (m.preview.isEmpty ? "(No subject)" : m.preview)
             : m.subject
-        let smartLabel = model.smartLabels(for: m).first
         let isStarred = m.providerFlagged == true
         Button { model.open(m) } label: {
             VStack(spacing: 0) {
