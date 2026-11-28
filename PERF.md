@@ -33,3 +33,9 @@ One release run: inbox phase 883.89 ms, cache traversal 261.19 ms, waiting-reply
 ## List regroup baseline (linked-thread fixture)
 
 Release run on the same 50,000-message synthetic fixture after adding linked references: full snapshot 21,519.19 ms; inbox phase 869.59 ms; cache phase 282.07 ms; waiting phase 524.07 ms; sorting/labels phase 19,780.95 ms; inbox sort 21.22 ms; Home getter subset 76.24 ms; synthetic encode/write 353.79 ms. The list test invokes the production flat-row builder on a sorted all-folder synthetic source after the snapshot has warmed classification caches. Full-prefix rebuild time is 0.62 ms for 60 rows and 21.10 ms for 5,080 rows. This is a single sample, not a frame-time trace or a true incremental append. Real SwiftUI rendering, scroll/backfill hitches and network backfill remain unmeasured.
+
+## Headless main-actor simulation
+
+A 20.02 s synthetic run invoked the real flat-row builder at varying depths and `rebuild()` approximately every 2.5 s, while the detached snapshot worker ran. It recorded 654 passes, 8 publications, maximum wake delay 103.87 ms, accumulated wake delay 9,534.07 ms, and 229 delays above 16 ms. This is **not** a frame-rate measurement: it is a headless scheduling simulation without SwiftUI rendering, actual cache mutations, real network traffic, or Instruments. Each delay compares successive wakes against the requested 16 ms sleep, so it includes time spent doing the preceding work and scheduling delay.
+
+In the same run, cold snapshot was 25,373.23 ms (labels/sorting phase 23,322.40 ms), while subsequent warmed snapshot label phases were 529–667 ms. Cache warmth materially changes the comparison; future tests must compare like with like. Row rebuild at 5,080 visible messages was 32.46 ms in this run. Full fixture comparison tests and real scrolling/backfill profiling are still required.

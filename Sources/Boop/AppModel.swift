@@ -957,6 +957,37 @@ final class AppModel: ObservableObject {
             let count = ListColumn.benchmarkFlatRows(listSource, limit: limit, model: model)
             print(String(format: "list_depth=%d visible_limit=%d rows=%d rebuild_ms=%.2f", depth, limit, count, (CFAbsoluteTimeGetCurrent() - rowStart) * 1000))
         }
+        // Headless scheduling simulation; this measures the production grouping helper and
+        // model publication, not actual SwiftUI rendering or provider network throughput.
+        let simulationStart = CFAbsoluteTimeGetCurrent()
+        var nextPublish = simulationStart
+        var lastWake = simulationStart
+        var maxDelay = 0.0
+        var totalDelay = 0.0
+        var hitches = 0
+        var passes = 0
+        var publications = 0
+        while CFAbsoluteTimeGetCurrent() - simulationStart < 20 {
+            let wake = CFAbsoluteTimeGetCurrent()
+            if passes > 0 {
+                let delay = max(0, (wake - lastWake - 0.016) * 1000)
+                maxDelay = max(maxDelay, delay)
+                totalDelay += delay
+                if delay > 16 { hitches += 1 }
+            }
+            lastWake = wake
+            let limit = min(listSource.count, 60 + ((passes * 80) % 5020))
+            _ = ListColumn.benchmarkFlatRows(listSource, limit: limit, model: model)
+            if wake >= nextPublish {
+                model.folderListSnapshots.removeAll()
+                model.rebuild()
+                publications += 1
+                nextPublish = wake + 2.5
+            }
+            passes += 1
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        print(String(format: "headless_scroll_seconds=%.2f passes=%d publications=%d max_delay_ms=%.2f total_delay_ms=%.2f delays_over_16ms=%d", CFAbsoluteTimeGetCurrent() - simulationStart, passes, publications, maxDelay, totalDelay, hitches))
         let homeStart = CFAbsoluteTimeGetCurrent()
         let attention = model.latestUnread.count + model.waitingReplies.prefix(3).count
         let today = model.receivedTodayCount
@@ -968,7 +999,7 @@ final class AppModel: ObservableObject {
         try encoded.write(to: temp, options: .atomic)
         let saveMs = (CFAbsoluteTimeGetCurrent() - encodeStart) * 1000
         print(String(format: "messages=50000 accounts=3 folders_per_account=10 inbox=%d loaded_ms=%.2f snapshot_ms=%.2f home_ms=%.2f cache_save_ms=%.2f cache_bytes=%d attention=%d today=%d", inbox.count, loadMs, snapshotMs, homeMs, saveMs, encoded.count, attention, today))
-        print("UNMEASURED: live SwiftUI scrolling, scripted scroll/backfill, main-thread hitch distribution, server backfill throughput and search contention")
+        print("UNMEASURED: live SwiftUI rendering/scrolling, actual backfill/network throughput, and search contention")
     }
 
     /// A wake or interface change should not wait for the polling interval.
