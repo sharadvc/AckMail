@@ -7,7 +7,7 @@ Baseline branch: `perf-baseline`, commit `7453260`. Measurements must use `./bui
 | Synthetic messages / accounts / folders | 50,000 / 3 / 10 per account | — |
 | loaded inbox (5,001 messages) | 20.60 ms | — |
 | full derived snapshot | 20,796.91 ms | — |
-| first 60 rows / append at 60, 500, 2000, 5000 | Not yet measured | — |
+| list regroup: first 60 / rebuild at depth 60, 500, 2000, 5000 | 0.62 / 0.44 / 1.57 / 5.21 / 21.10 ms | — |
 | Home getter subset (priority unread + waiting + today) | 75.37 ms | — |
 | synthetic cache encode + temporary write | 364.47 ms; 19,202,226 bytes | — |
 | main-thread worst stall / hitch count, 20 s scroll + backfill | Not yet measured | — |
@@ -29,3 +29,7 @@ Baseline branch: `perf-baseline`, commit `7453260`. Measurements must use `./bui
 Run `./build.sh` then `./.build/release/AckMail --bench`. The isolated model does not start sync or write to the live search index. It generates 50,000 messages across three accounts and ten folders per account, including self-sent, bounce, bulk and read/unread examples. It does not yet simulate realistic multi-message threads, actual SwiftUI pagination/scroll, backfill publishing, or search contention. No network throughput is measured. The folder test currently measures the 5,001-message inbox, not a confirmed largest-folder path. Its cache save metric is synchronous synthetic encoding and temp-file write, not the production async queue.
 
 One release run: inbox phase 883.89 ms, cache traversal 261.19 ms, waiting-reply phase 503.72 ms, sorting/label phase 19,123.38 ms; total snapshot 20,796.91 ms. Thus label phase dominates **this synthetic run**, not a captured real-world scrolling profile. Timings are single samples, not medians. A reproducible full benchmark and repeated measurements remain outstanding.
+
+## List regroup baseline (linked-thread fixture)
+
+Release run on the same 50,000-message synthetic fixture after adding linked references: full snapshot 21,519.19 ms; inbox phase 869.59 ms; cache phase 282.07 ms; waiting phase 524.07 ms; sorting/labels phase 19,780.95 ms; inbox sort 21.22 ms; Home getter subset 76.24 ms; synthetic encode/write 353.79 ms. The list test invokes the production flat-row builder on a sorted all-folder synthetic source after the snapshot has warmed classification caches. Full-prefix rebuild time is 0.62 ms for 60 rows and 21.10 ms for 5,080 rows. This is a single sample, not a frame-time trace or a true incremental append. Real SwiftUI rendering, scroll/backfill hitches and network backfill remain unmeasured.

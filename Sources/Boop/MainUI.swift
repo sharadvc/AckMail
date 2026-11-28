@@ -1839,6 +1839,12 @@ struct ListColumn: View {
         defer { PerfTelemetry.shared.endInterval("ListRegroup", interval) }
         let all = computeItems()
         let visible = Array(all.prefix(visibleRowLimit))
+        cachedItems = all
+        cachedRows = Self.buildFlatRows(visible, model: model, wide: wide)
+        cachedLastVisibleID = visible.last?.id
+    }
+
+    private static func buildFlatRows(_ visible: [MailMessage], model: AppModel, wide: Bool) -> [FlatListRow] {
         let groups = dayGroups(visible)
         var flat: [FlatListRow] = []
         flat.reserveCapacity(visible.count + groups.count)
@@ -1849,9 +1855,11 @@ struct ListColumn: View {
                 flat.append(.message(message, tag))
             }
         }
-        cachedItems = all
-        cachedRows = flat
-        cachedLastVisibleID = visible.last?.id
+        return flat
+    }
+
+    static func benchmarkFlatRows(_ all: [MailMessage], limit: Int, model: AppModel) -> Int {
+        buildFlatRows(Array(all.prefix(limit)), model: model, wide: true).count
     }
 
     private var listScopeKey: String {
@@ -2113,7 +2121,7 @@ struct ListColumn: View {
         }
     }
 
-    private func dayGroups(_ items: [MailMessage]) -> [(title: String, messages: [MailMessage])] {
+    private static func dayGroups(_ items: [MailMessage]) -> [(title: String, messages: [MailMessage])] {
         let calendar = Calendar.current
         let now = Date()
         let startOfToday = calendar.startOfDay(for: now)

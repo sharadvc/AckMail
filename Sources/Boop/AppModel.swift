@@ -937,6 +937,7 @@ final class AppModel: ObservableObject {
             let sender = i % 37 == 0 ? account.email : (i % 29 == 0 ? "mailer-daemon@example.test" : "person\(i % 400)@example.test")
             var message = MailMessage(accountID: account.id, uid: uid, mailbox: mailbox, role: role, fromName: "Sender \(i % 400)", fromAddr: sender, subject: i % 29 == 0 ? "Delivery Status Notification (Failure)" : "Project update \(i % 100)", date: now.addingTimeInterval(-Double(i * 73)), isRead: i % 4 != 0, messageID: "<\(i)@example.test>", preview: "Please review the project update.")
             message.toAddresses = i % 37 == 0 ? account.email : "person\(i % 400)@example.test"
+            if i % 5 == 0 && i >= 30 { message.inReplyTo = "<\(i - 30)@example.test>"; message.references = message.inReplyTo }
             message.threadMetadataVersion = 2
             if i % 19 == 0 { message.listUnsubscribe = "<https://example.test/unsubscribe>"; message.precedence = "bulk" }
             synthetic[account.id, default: [:]][mailbox, default: [:]][uid] = message
@@ -949,6 +950,13 @@ final class AppModel: ObservableObject {
         model.refreshDerivedSnapshots(inbox: inbox)
         await model.derivedSnapshotTask?.value
         let snapshotMs = (CFAbsoluteTimeGetCurrent() - snapshotStart) * 1000
+        let listSource = synthetic.values.flatMap { $0.values.flatMap { $0.values } }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        for depth in [0, 60, 500, 2000, 5000] {
+            let limit = depth == 0 ? 60 : depth + 80
+            let rowStart = CFAbsoluteTimeGetCurrent()
+            let count = ListColumn.benchmarkFlatRows(listSource, limit: limit, model: model)
+            print(String(format: "list_depth=%d visible_limit=%d rows=%d rebuild_ms=%.2f", depth, limit, count, (CFAbsoluteTimeGetCurrent() - rowStart) * 1000))
+        }
         let homeStart = CFAbsoluteTimeGetCurrent()
         let attention = model.latestUnread.count + model.waitingReplies.prefix(3).count
         let today = model.receivedTodayCount
@@ -960,7 +968,7 @@ final class AppModel: ObservableObject {
         try encoded.write(to: temp, options: .atomic)
         let saveMs = (CFAbsoluteTimeGetCurrent() - encodeStart) * 1000
         print(String(format: "messages=50000 accounts=3 folders_per_account=10 inbox=%d loaded_ms=%.2f snapshot_ms=%.2f home_ms=%.2f cache_save_ms=%.2f cache_bytes=%d attention=%d today=%d", inbox.count, loadMs, snapshotMs, homeMs, saveMs, encoded.count, attention, today))
-        print("UNMEASURED: SwiftUI row pagination, scripted scroll/backfill, main-thread hitch distribution, server backfill throughput and search contention")
+        print("UNMEASURED: live SwiftUI scrolling, scripted scroll/backfill, main-thread hitch distribution, server backfill throughput and search contention")
     }
 
     /// A wake or interface change should not wait for the polling interval.
