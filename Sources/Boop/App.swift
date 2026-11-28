@@ -321,6 +321,13 @@ enum Main {
     @MainActor private static var appDelegate: AppDelegate?
 
     static func main() {
+        if CommandLine.arguments.contains("--bench") {
+            Task { @MainActor in
+                do { try await AppModel.runSyntheticBenchmark(); exit(0) }
+                catch { print("Benchmark failed: \(error)"); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains("--backuptest") {
             MainActor.assumeIsolated {
                 do { try BackupRestore.selfTest(); print("Backup validation and restore OK") }

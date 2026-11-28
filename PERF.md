@@ -4,12 +4,12 @@ Baseline branch: `perf-baseline`, commit `7453260`. Measurements must use `./bui
 
 | Metric | Baseline | After |
 |---|---:|---:|
-| Synthetic messages / accounts / folders | Not yet measured | — |
-| loaded largest folder | Not yet measured | — |
-| full derived snapshot | Not yet measured | — |
+| Synthetic messages / accounts / folders | 50,000 / 3 / 10 per account | — |
+| loaded inbox (5,001 messages) | 20.60 ms | — |
+| full derived snapshot | 20,796.91 ms | — |
 | first 60 rows / append at 60, 500, 2000, 5000 | Not yet measured | — |
-| Home computation | Not yet measured | — |
-| cache encode/write time | Not yet measured | — |
+| Home getter subset (priority unread + waiting + today) | 75.37 ms | — |
+| synthetic cache encode + temporary write | 364.47 ms; 19,202,226 bytes | — |
 | main-thread worst stall / hitch count, 20 s scroll + backfill | Not yet measured | — |
 | folder switch / backfill throughput | Not yet measured | — |
 | search while indexing / idle | Not yet measured | — |
@@ -23,3 +23,9 @@ Baseline branch: `perf-baseline`, commit `7453260`. Measurements must use `./bui
 - Home `scopedErrors` includes each selected account's `errors` or `backfillErrors`; any nonempty value produces “Sync needs attention”. Backfill without an error displays “Indexing mail history”. The cause and persistence of the screenshot's error are unknown without its Details.
 - Home shows at most four recent important unread messages (14-day limit) and three waiting replies. The total is the length of those displayed arrays. Waiting candidates come from sent messages older than the configured follow-up days (default 3) and at most 21 days old, primary and not automated, non-forwarded, with at least one parsed recipient outside own accounts, and the latest cached message in the thread must be the sent message. To/Cc parsing and incomplete account/thread metadata need controlled tests before identifying why a specific self-sent example passed. Delivery bounces are not a separate attention category.
 - Inbox/account badges use `unseen` (unread); smart-label sidebar counts use total classified messages; Home smart-label subtitle uses total and its chip uses unread. Home attention counts the bounded displayed rows; received-today counts cached inbox items in scope. These are not uniform definitions.
+
+## Partial synthetic benchmark
+
+Run `./build.sh` then `./.build/release/AckMail --bench`. The isolated model does not start sync or write to the live search index. It generates 50,000 messages across three accounts and ten folders per account, including self-sent, bounce, bulk and read/unread examples. It does not yet simulate realistic multi-message threads, actual SwiftUI pagination/scroll, backfill publishing, or search contention. No network throughput is measured. The folder test currently measures the 5,001-message inbox, not a confirmed largest-folder path. Its cache save metric is synchronous synthetic encoding and temp-file write, not the production async queue.
+
+One release run: inbox phase 883.89 ms, cache traversal 261.19 ms, waiting-reply phase 503.72 ms, sorting/label phase 19,123.38 ms; total snapshot 20,796.91 ms. Thus label phase dominates **this synthetic run**, not a captured real-world scrolling profile. Timings are single samples, not medians. A reproducible full benchmark and repeated measurements remain outstanding.

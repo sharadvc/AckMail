@@ -328,6 +328,7 @@ final class AppModel: ObservableObject {
     private var smartLabelSnapshots: [SmartLabel: [MailMessage]] = [:]
     private var smartLabelCountsByAccount: [SmartLabel: [UUID: Int]] = [:]
     private var smartLabelUnreadCountsByAccount: [SmartLabel: [UUID: Int]] = [:]
+    private var benchmarkIsolation = false
     private var derivedSnapshotTask: Task<Void, Never>?
     private var derivedSnapshotRunning = false
     private var derivedSnapshotPending = false
@@ -504,13 +505,15 @@ final class AppModel: ObservableObject {
         let followUpDaysSnapshot = followUpDays
         let recentArrivalsSnapshot = recentArrivals
         let maximumAutomaticFollowUpAge = Self.maximumAutomaticFollowUpAge
-        let shouldRunBackgroundMemory = Date().timeIntervalSince(lastBackgroundMemoryScan) > 300
+        let shouldRunBackgroundMemory = !benchmarkIsolation && Date().timeIntervalSince(lastBackgroundMemoryScan) > 300
+        let benchmarkIsolation = self.benchmarkIsolation
         if shouldRunBackgroundMemory { lastBackgroundMemoryScan = Date() }
         let hiddenMoveIDs = pendingMoveIDs
 
         derivedSnapshotTask = Task.detached(priority: .userInitiated) { [weak self] in
             let interval = PerfTelemetry.shared.beginInterval("DerivedSnapshot")
             defer { PerfTelemetry.shared.endInterval("DerivedSnapshot", interval) }
+            let benchmarkStart = CFAbsoluteTimeGetCurrent()
             let now = Date()
             let calendar = Calendar.current
             let startOfToday = calendar.startOfDay(for: now)
@@ -598,6 +601,8 @@ final class AppModel: ObservableObject {
                 self.listDataRevision &+= 1
             }
 
+            if benchmarkIsolation { print(String(format: "snapshot_inbox_phase_ms=%.2f", (CFAbsoluteTimeGetCurrent() - benchmarkStart) * 1000)) }
+            let cachePhaseStart = CFAbsoluteTimeGetCurrent()
             // 2. Single pass over entire cache for O(1) messageByID, folderLists, threads, sent candidates, and Smart Labels dedupe
             var idIndex: [String: MailMessage] = [:]
             var folderLists: [FolderRole: [MailMessage]] = [:]
@@ -642,6 +647,8 @@ final class AppModel: ObservableObject {
                 }
             }
 
+            if benchmarkIsolation { print(String(format: "snapshot_cache_phase_ms=%.2f", (CFAbsoluteTimeGetCurrent() - cachePhaseStart) * 1000)) }
+            let waitingPhaseStart = CFAbsoluteTimeGetCurrent()
             // 3. Waiting replies
             var waitingByThread: [String: MailMessage] = [:]
             for message in sentMessages {
@@ -664,12 +671,14 @@ final class AppModel: ObservableObject {
             let waitingReplies = waitingByThread.values.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
             let waitingCounts = Dictionary(grouping: waitingReplies, by: \.accountID).mapValues(\.count)
 
+            if benchmarkIsolation { print(String(format: "snapshot_waiting_phase_ms=%.2f", (CFAbsoluteTimeGetCurrent() - waitingPhaseStart) * 1000)) }
+            let labelsPhaseStart = CFAbsoluteTimeGetCurrent()
             // 4. Smart Labels buckets & sorted folder snapshots (off main thread!)
             for role in folderLists.keys {
                 folderLists[role]?.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
             }
             let allOrganizable = dedupedByKey.values.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-            if LocalSearchIndex.shared.indexedCount + 50 < allOrganizable.count && !LocalSearchIndex.shared.backfillProgress.active {
+            if !benchmarkIsolation && LocalSearchIndex.shared.indexedCount + 50 < allOrganizable.count && !LocalSearchIndex.shared.backfillProgress.active {
                 LocalSearchIndex.shared.indexBatch(allOrganizable)
             }
             if shouldRunBackgroundMemory {
@@ -700,6 +709,7 @@ final class AppModel: ObservableObject {
                 }
             }
 
+            if benchmarkIsolation { print(String(format: "snapshot_labels_phase_ms=%.2f", (CFAbsoluteTimeGetCurrent() - labelsPhaseStart) * 1000)) }
             let finalImportant = importantInbox
             let finalOther = otherInbox
             let finalCategories = categoryBuckets
@@ -853,7 +863,7 @@ final class AppModel: ObservableObject {
         return CacheDiskSnapshot(cache: cache, uidValidities: validities, inboxWatermarks: watermarks, unseen: unseen)
     }
 
-    init() {
+    init(benchmark: Bool = false) {
         let d = UserDefaults.standard
         allowImages = d.object(forKey: "allowRemoteEmailImages") as? Bool ?? false
         notchEnabled = d.object(forKey: "notchEnabled") as? Bool ?? true
@@ -866,6 +876,11 @@ final class AppModel: ObservableObject {
         assistantInstructions = d.string(forKey: "assistantInstructions") ?? ""
         aiModels = d.dictionary(forKey: "aiModels") as? [String: String] ?? [:]
         assistantReadsBodies = d.object(forKey: "assistantReadsBodies") as? Bool ?? false
+        if benchmark {
+            benchmarkIsolation = true
+            mailOrganization = MailOrganization()
+            return
+        }
         if let data = try? Data(contentsOf: Self.scheduleURL), let s = try? JSONDecoder().decode([ScheduledMail].self, from: data) { scheduled = s }
         if let data = try? Data(contentsOf: Self.snoozeURL), let s = try? JSONDecoder().decode([String: SnoozedMail].self, from: data) { snoozed = s }
         if let data = try? Data(contentsOf: Self.followUpURL), let reminders = try? JSONDecoder().decode([FollowUpReminder].self, from: data) { followUpReminders = reminders }
@@ -904,6 +919,48 @@ final class AppModel: ObservableObject {
             self.pendingRefresh = false
             await self.refresh()
         }
+    }
+
+    /// Isolated synthetic benchmark: never loads real accounts, starts sync, or writes the live index.
+    static func runSyntheticBenchmark() async throws {
+        let model = AppModel(benchmark: true)
+        let accounts = (0..<3).map { Account(preset: .gmail, email: "user\($0)@example.test", username: "user\($0)@example.test") }
+        model.accounts = accounts
+        let now = Date()
+        var synthetic: [UUID: [String: [UInt32: MailMessage]]] = [:]
+        for i in 0..<50_000 {
+            let account = accounts[i % 3]
+            let folder = (i / 3) % 10
+            let role: FolderRole = folder == 0 ? .inbox : (folder == 1 ? .sent : .other)
+            let mailbox = folder == 0 ? "INBOX" : "folder-\(folder)"
+            let uid = UInt32(i + 1)
+            let sender = i % 37 == 0 ? account.email : (i % 29 == 0 ? "mailer-daemon@example.test" : "person\(i % 400)@example.test")
+            var message = MailMessage(accountID: account.id, uid: uid, mailbox: mailbox, role: role, fromName: "Sender \(i % 400)", fromAddr: sender, subject: i % 29 == 0 ? "Delivery Status Notification (Failure)" : "Project update \(i % 100)", date: now.addingTimeInterval(-Double(i * 73)), isRead: i % 4 != 0, messageID: "<\(i)@example.test>", preview: "Please review the project update.")
+            message.toAddresses = i % 37 == 0 ? account.email : "person\(i % 400)@example.test"
+            message.threadMetadataVersion = 2
+            if i % 19 == 0 { message.listUnsubscribe = "<https://example.test/unsubscribe>"; message.precedence = "bulk" }
+            synthetic[account.id, default: [:]][mailbox, default: [:]][uid] = message
+        }
+        model.cache = synthetic
+        let start = CFAbsoluteTimeGetCurrent()
+        let inbox = model.loaded(.inbox)
+        let loadMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        let snapshotStart = CFAbsoluteTimeGetCurrent()
+        model.refreshDerivedSnapshots(inbox: inbox)
+        await model.derivedSnapshotTask?.value
+        let snapshotMs = (CFAbsoluteTimeGetCurrent() - snapshotStart) * 1000
+        let homeStart = CFAbsoluteTimeGetCurrent()
+        let attention = model.latestUnread.count + model.waitingReplies.prefix(3).count
+        let today = model.receivedTodayCount
+        let homeMs = (CFAbsoluteTimeGetCurrent() - homeStart) * 1000
+        let encodeStart = CFAbsoluteTimeGetCurrent()
+        let encoded = try JSONEncoder().encode(synthetic)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-benchmark-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try encoded.write(to: temp, options: .atomic)
+        let saveMs = (CFAbsoluteTimeGetCurrent() - encodeStart) * 1000
+        print(String(format: "messages=50000 accounts=3 folders_per_account=10 inbox=%d loaded_ms=%.2f snapshot_ms=%.2f home_ms=%.2f cache_save_ms=%.2f cache_bytes=%d attention=%d today=%d", inbox.count, loadMs, snapshotMs, homeMs, saveMs, encoded.count, attention, today))
+        print("UNMEASURED: SwiftUI row pagination, scripted scroll/backfill, main-thread hitch distribution, server backfill throughput and search contention")
     }
 
     /// A wake or interface change should not wait for the polling interval.
