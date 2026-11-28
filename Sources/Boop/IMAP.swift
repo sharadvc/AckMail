@@ -323,6 +323,8 @@ final class IMAPSession {
     static func backfill(_ a: Account, _ pw: String, mailbox: String, role: FolderRole,
                          known: Set<UInt32>, expectedValidity: UInt64? = nil, limit: Int = 100,
                          includeFlags: Bool = false) throws -> BackfillResult {
+        let interval = PerfTelemetry.shared.beginInterval("BackfillBatch")
+        defer { PerfTelemetry.shared.endInterval("BackfillBatch", interval) }
         let s = try IMAPSession(a, pw)
         defer { s.close() }
         let selected = try s.command("EXAMINE \(q(mailbox))")

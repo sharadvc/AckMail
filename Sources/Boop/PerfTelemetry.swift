@@ -219,7 +219,7 @@ final class AIUsageTracker {
 /// Lightweight os_signpost + rolling debug log for launch, sync, search, and AI latencies.
 final class PerfTelemetry {
     static let shared = PerfTelemetry()
-    static let subsystem = "com.sharad.boop"
+    static let subsystem = "com.sharad.boop.perf"
     private let logger = Logger(subsystem: subsystem, category: "perf")
     private let signposter = OSSignposter(subsystem: subsystem, category: "perf")
     private let lock = NSLock()
@@ -228,6 +228,24 @@ final class PerfTelemetry {
     private var firstInboxRecorded = false
     private var metrics: [String: Double] = [:]
     private let logURL: URL
+    private var hitchTimer: Timer?
+    private var previousTick: TimeInterval?
+
+    @MainActor func startHitchMonitorIfRequested() {
+        guard ProcessInfo.processInfo.environment["AM_PERF"] == "1", hitchTimer == nil else { return }
+        previousTick = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 0.016, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let previous = self.previousTick {
+                let delay = (now - previous - 0.016) * 1000
+                if delay > 16 { self.log(category: "hitch", message: "runloop_delay_ms=\(Int(delay)) section=unknown") }
+            }
+            self.previousTick = now
+        }
+        hitchTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
 
     init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

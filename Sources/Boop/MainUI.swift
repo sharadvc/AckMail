@@ -1835,6 +1835,8 @@ struct ListColumn: View {
     }
 
     private func refreshCachedList() {
+        let interval = PerfTelemetry.shared.beginInterval("ListRegroup")
+        defer { PerfTelemetry.shared.endInterval("ListRegroup", interval) }
         let all = computeItems()
         let visible = Array(all.prefix(visibleRowLimit))
         let groups = dayGroups(visible)

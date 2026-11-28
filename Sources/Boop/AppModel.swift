@@ -509,6 +509,8 @@ final class AppModel: ObservableObject {
         let hiddenMoveIDs = pendingMoveIDs
 
         derivedSnapshotTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let interval = PerfTelemetry.shared.beginInterval("DerivedSnapshot")
+            defer { PerfTelemetry.shared.endInterval("DerivedSnapshot", interval) }
             let now = Date()
             let calendar = Calendar.current
             let startOfToday = calendar.startOfDay(for: now)
@@ -982,6 +984,8 @@ final class AppModel: ObservableObject {
             let validityURL = Self.uidValidityURL
             let watermarkURL = Self.inboxWatermarkURL
             self.cacheWriteQueue.async {
+                let interval = PerfTelemetry.shared.beginInterval("CacheEncodeWrite")
+                defer { PerfTelemetry.shared.endInterval("CacheEncodeWrite", interval) }
                 if let data = try? JSONEncoder().encode(cacheSnapshot) {
                     try? PrivateFileStore.writeAtomically(data, to: cacheURL)
                 }
@@ -1602,6 +1606,8 @@ final class AppModel: ObservableObject {
     }
 
     private func loaded(_ role: FolderRole) -> [MailMessage] {
+        let interval = PerfTelemetry.shared.beginInterval("LoadedFolder")
+        defer { PerfTelemetry.shared.endInterval("LoadedFolder", interval) }
         if let snapshot = folderListSnapshots[role] { return snapshot }
         var result: [MailMessage] = []
         for (accountID, mailboxes) in cache {
@@ -1626,6 +1632,8 @@ final class AppModel: ObservableObject {
 
     /// Republishes the visible lists from the cache.
     private func rebuild(updateDerived: Bool = true) {
+        let interval = PerfTelemetry.shared.beginInterval("Rebuild")
+        defer { PerfTelemetry.shared.endInterval("Rebuild", interval) }
         folderListSnapshots.removeAll()
         let inbox = loaded(.inbox)
         if updateDerived { refreshDerivedSnapshots(inbox: inbox) }

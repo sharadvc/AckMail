@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        PerfTelemetry.shared.startHitchMonitorIfRequested()
         prepareForLaunch()
         show()
         if let restoreError {

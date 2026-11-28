@@ -156,6 +156,8 @@ final class LocalSearchIndex {
 
         var processed = 0
         for start in stride(from: 0, to: messages.count, by: chunkSize) {
+            let interval = PerfTelemetry.shared.beginInterval("IndexChunk")
+            defer { PerfTelemetry.shared.endInterval("IndexChunk", interval) }
             let slice = messages[start..<min(start + chunkSize, messages.count)]
             exec("BEGIN TRANSACTION;")
             for m in slice {
@@ -291,6 +293,8 @@ final class LocalSearchIndex {
     func searchSync(query: String, accountID: UUID? = nil, folder: String? = nil,
                     smartLabel: SmartLabel? = nil, category: MailCategory? = nil,
                     unreadOnly: Bool = false, limit: Int = 100) -> LocalSearchResult {
+        let interval = PerfTelemetry.shared.beginInterval("IndexSearch")
+        defer { PerfTelemetry.shared.endInterval("IndexSearch", interval) }
         let start = CFAbsoluteTimeGetCurrent()
         guard let db else { return LocalSearchResult(messageIDs: [], totalMatches: 0, elapsedMs: 0, indexedCount: 0) }
 
