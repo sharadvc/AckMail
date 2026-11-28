@@ -343,6 +343,8 @@ final class AppModel: ObservableObject {
     private var waitingReplyCountsByAccount: [UUID: Int] = [:]
     private var subscriptionCountsByAccount: [UUID: Int] = [:]
     private var receivedTodayByAccount: [UUID: Int] = [:]
+    @Published private(set) var homeSnapshotReady = false
+    @Published private(set) var labelSnapshotReady = false
     var receivedTodayCount: Int {
         if let filter { return receivedTodayByAccount[filter] ?? 0 }
         return receivedTodayByAccount.values.reduce(0, +)
@@ -583,6 +585,17 @@ final class AppModel: ObservableObject {
                 .prefix(5)
                 .map { SenderStat(name: $0.name, addr: $0.addr, count: $0.count) }
 
+            // Publish the inbox-derived Home metrics before the more expensive history scan.
+            let fastToday = todayByAccount
+            let fastUnread = unreadPopover
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.receivedTodayByAccount = fastToday
+                self.unreadPopoverSnapshot = fastUnread
+                self.homeSnapshotReady = true
+                self.listDataRevision &+= 1
+            }
+
             // 2. Single pass over entire cache for O(1) messageByID, folderLists, threads, sent candidates, and Smart Labels dedupe
             var idIndex: [String: MailMessage] = [:]
             var folderLists: [FolderRole: [MailMessage]] = [:]
@@ -722,6 +735,7 @@ final class AppModel: ObservableObject {
                 self.smartLabelSnapshots = finalLabelBuckets
                 self.smartLabelCountsByAccount = finalLabelTotals
                 self.smartLabelUnreadCountsByAccount = finalLabelUnreads
+                self.labelSnapshotReady = true
                 self.listDataRevision &+= 1
                 self.derivedSnapshotRunning = false
                 if self.derivedSnapshotPending {
@@ -939,7 +953,15 @@ final class AppModel: ObservableObject {
         for account in accounts where backfillErrors[account.id] != nil {
             startBackfill(account)
         }
-        if Date().timeIntervalSince(lastRefresh) >= refreshSeconds { Task { await refresh() } }
+        // Retry transient network failures sooner than the normal refresh interval.
+        // Authentication failures retain the normal cadence and remain visible for user action.
+        let transientFailure = errors.values.contains { error in
+            let message = error.lowercased()
+            return ["socket", "network", "offline", "timed out", "not connected"].contains { message.contains($0) }
+                && !["auth", "credential", "password", "sign-in"].contains { message.contains($0) }
+        }
+        let retryInterval = transientFailure ? min(refreshSeconds, 60) : refreshSeconds
+        if Date().timeIntervalSince(lastRefresh) >= retryInterval { Task { await refresh() } }
     }
 
     private func save() {
@@ -1530,9 +1552,6 @@ final class AppModel: ObservableObject {
                             if affectsVisibleMessages {
                                 self.schedulePublishLoadedFolder(role, immediately: result.remaining == 0)
                             }
-                            if role == .inbox && result.remaining == 0 {
-                                self.refreshDerivedSnapshots(inbox: self.inboxMessages)
-                            }
                             if batches % 20 == 0 { self.saveCache() }
                         }
                         firstBatch = false
@@ -1642,6 +1661,7 @@ final class AppModel: ObservableObject {
             let roles = self.pendingPublishRoles
             self.pendingPublishRoles = []
             for r in roles { self.publishLoadedFolder(r) }
+            if roles.contains(.inbox) { self.refreshDerivedSnapshots(inbox: self.inboxMessages) }
         }
     }
 

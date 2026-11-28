@@ -501,6 +501,11 @@ struct SidebarView: View {
             .padding(.horizontal, 12)
             .frame(height: 36)
 
+            brand
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+
             composeButton
 
             ScrollView {
@@ -567,10 +572,6 @@ struct SidebarView: View {
             }
             .scrollIndicators(.hidden)
 
-            brand
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-                .padding(.bottom, 10)
         }
     }
 
@@ -1049,7 +1050,7 @@ struct SidebarView: View {
     @State private var settingsHovered = false
 
     private var brand: some View {
-        let activeAccount = selectedAccount ?? model.accounts.first
+        let activeAccount = selectedAccount
         return HStack(spacing: 4) {
             Button {
                 showAccountSwitcher.toggle()
@@ -1086,7 +1087,7 @@ struct SidebarView: View {
 
                         VStack(alignment: .leading, spacing: 1.5) {
                             HStack(spacing: 4) {
-                                Text(userName)
+                                Text(activeAccount == nil ? "All accounts" : userName)
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(Color.primary)
                                     .lineLimit(1)
@@ -1100,7 +1101,7 @@ struct SidebarView: View {
                                         .background(Theme.accent.opacity(0.12), in: Capsule())
                                 }
                             }
-                            Text(activeAccount?.email ?? userSubtitle)
+                            Text(activeAccount?.email ?? "\(model.accounts.count) connected")
                                 .font(.system(size: 10, weight: .regular))
                                 .foregroundStyle(Theme.secondary)
                                 .lineLimit(1)
@@ -1140,7 +1141,7 @@ struct SidebarView: View {
                 }
             }
             .buttonStyle(.plain)
-            .popover(isPresented: $showAccountSwitcher, arrowEdge: .top) {
+            .popover(isPresented: $showAccountSwitcher, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("ACCOUNTS")
                         .font(.system(size: 9.5, weight: .semibold))
@@ -1980,6 +1981,14 @@ struct ListColumn: View {
                     .padding(.horizontal, 12)
                     .padding(.bottom, 6)
             }
+            if let actionError = model.actionError {
+                Text(actionError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.warning)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+            }
             if allItems.isEmpty {
                 ZStack { emptyState }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2272,9 +2281,8 @@ struct ListColumn: View {
     }
 
     private var banners: [String] {
-        var out = model.accounts.compactMap { a in model.errors[a.id].map { "\(a.email): \($0)" } }
-        if let e = model.actionError { out.append(e) }
-        return out
+        model.accounts.filter { model.filter == nil || model.filter == $0.id }
+            .compactMap { a in model.errors[a.id].map { "\(a.email): \($0)" } }
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -4539,7 +4547,7 @@ private struct SyncIssueChip: View {
     private var friendly: String {
         let joined = issues.joined(separator: " ").lowercased()
         if joined.contains("socket") || joined.contains("network") || joined.contains("offline") || joined.contains("timed out") || joined.contains("not connected") {
-            return "Connection lost · retrying"
+            return "Connection issue · retrying"
         }
         if joined.contains("sign-in") || joined.contains("auth") || joined.contains("password") || joined.contains("credential") {
             return "Sign-in needs attention"

@@ -155,15 +155,15 @@ struct HomeView: View {
     private var focusSummary: some View {
         HStack(spacing: 14) {
             HomeMetricTile(
-                value: actionCount.formatted(),
+                value: model.homeSnapshotReady && model.labelSnapshotReady ? actionCount.formatted() : "—",
                 label: "Need attention",
-                caption: actionCount == 0 ? "All caught up" : "Priority & follow-ups",
+                caption: model.homeSnapshotReady && model.labelSnapshotReady ? (actionCount == 0 ? "No recent priority items" : "Items shown below") : "Checking inbox…",
                 symbol: "checklist",
                 tint: Theme.accent
             ) { model.show(.inbox) }
 
             HomeMetricTile(
-                value: model.receivedTodayCount.formatted(),
+                value: model.homeSnapshotReady ? model.receivedTodayCount.formatted() : "—",
                 label: "Received today",
                 caption: scopedAccounts.count == 1 ? (scopedAccounts.first?.email ?? "Inbox") : "Across \(scopedAccounts.count) accounts",
                 symbol: "tray.and.arrow.down.fill",
@@ -190,7 +190,9 @@ struct HomeView: View {
                 HomeSmartLabelTile(
                     label: label,
                     total: model.smartLabelCount(label, in: model.filter),
-                    unread: model.smartLabelUnreadCount(label, in: model.filter)
+                    unread: model.smartLabelUnreadCount(label, in: model.filter),
+                    loading: !model.labelSnapshotReady,
+                    partial: scopedAccounts.contains { model.backfilling.contains($0.id) || model.backfillErrors[$0.id] != nil }
                 ) {
                     model.showSmartLabel(label)
                 }
@@ -269,7 +271,9 @@ struct HomeView: View {
 
     private var priorityCard: some View {
         homeCard("Needs your attention", subtitle: prioritySubtitle) {
-            if priorityUnread.isEmpty && followUps.isEmpty {
+            if !model.homeSnapshotReady || !model.labelSnapshotReady {
+                ProgressView("Checking your inbox…").controlSize(.small).padding(12)
+            } else if priorityUnread.isEmpty && followUps.isEmpty {
                 calmInbox
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -290,6 +294,7 @@ struct HomeView: View {
     }
 
     private var prioritySubtitle: String {
+        guard model.homeSnapshotReady && model.labelSnapshotReady else { return AppLanguage.text("Checking your inbox…") }
         let total = actionCount
         return total == 0 ? AppLanguage.text("No recent priority items found") : AppLanguage.format("%lld items to review", total)
     }
@@ -811,6 +816,8 @@ private struct HomeSmartLabelTile: View {
     let label: SmartLabel
     let total: Int
     let unread: Int
+    let loading: Bool
+    let partial: Bool
     let action: () -> Void
     @State private var hovered = false
 
@@ -828,7 +835,7 @@ private struct HomeSmartLabelTile: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
-                    Text("\(total.formatted()) mail")
+                    Text(loading ? "Indexing…" : (partial ? "\(total.formatted()) indexed" : "\(total.formatted()) mail"))
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.secondary)
                         .monospacedDigit()

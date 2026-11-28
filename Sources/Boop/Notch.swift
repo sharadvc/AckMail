@@ -343,6 +343,7 @@ struct NotchView: View {
     @State private var replySent = false
     @State private var dropTargeted = false
     @FocusState private var replyFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Notch Macs get black flush with the hardware notch. Other Macs get a dark floating panel.
     private var onNotch: Bool { controller.notchWidth > 0 }
@@ -452,6 +453,7 @@ struct NotchView: View {
                 Label("Reply sent", systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(.green)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
             } else {
                 ZStack(alignment: .topLeading) {
                     TextEditor(text: $replyText)
@@ -461,7 +463,7 @@ struct NotchView: View {
                         .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if replyText.isEmpty {
                         Text("Write a reply…").font(.system(size: 12)).foregroundStyle(.white.opacity(0.42))
-                            .padding(.top, 11).padding(.leading, 10).allowsHitTesting(false)
+                            .padding(.top, 7).padding(.leading, 10).allowsHitTesting(false)
                     }
                 }
                 if let replyError { Text(replyError).font(.system(size: 10)).foregroundStyle(.orange).lineLimit(2) }
@@ -470,14 +472,15 @@ struct NotchView: View {
                     Spacer()
                     Button {
                         let text = replyText
-                        replyError = nil; state.sending = true
+                        replyError = nil
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { state.sending = true }
                         Task {
                             do {
                                 try await model.quickReply(message, text: text)
-                                replySent = true
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { replySent = true }
                                 controller.notificationReplySent()
                             } catch {
-                                state.sending = false
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { state.sending = false }
                                 replyError = "Could not confirm delivery. Check Sent before retrying: \(error.localizedDescription)"
                             }
                         }
