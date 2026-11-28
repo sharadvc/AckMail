@@ -624,6 +624,26 @@ enum SelfTest {
         } catch { print("IDLE failed: \(error.localizedDescription)"); exit(1) }
     }
 
+    /// Measures the real IMAP backfill calls against the isolated loopback fixture.
+    static func backfillBenchmark() {
+        var account = Account(preset: .custom, email: "bench@example.test", username: "bench")
+        account.imapHost = "127.0.0.1"; account.imapPort = 11441; account.imapSecurity = .none
+        var known: Set<UInt32> = []
+        let start = CFAbsoluteTimeGetCurrent()
+        var batches = 0
+        do {
+            while true {
+                let result = try IMAPSession.backfill(account, "test", mailbox: "Custom", role: .other, known: known, expectedValidity: 7, includeFlags: batches == 0)
+                batches += 1
+                known.formUnion(result.messages.map(\.uid))
+                if result.remaining == 0 { break }
+            }
+            guard known.count == 235 else { print("Backfill benchmark incomplete: \(known.count)"); exit(1) }
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            print(String(format: "backfill_messages=%d batches=%d elapsed_ms=%.2f messages_per_second=%.2f", known.count, batches, elapsed * 1000, Double(known.count) / elapsed))
+        } catch { print("Backfill benchmark failed: \(error)"); exit(1) }
+    }
+
     /// Requires the local Tests/backfill_mock.py fixture on port 11441.
     static func backfillTest() {
         var a = Account(preset: .custom, email: "test@example.com", username: "test")

@@ -409,6 +409,7 @@ enum Main {
             dispatchMain()
         }
         if CommandLine.arguments.contains("--idletest") { SelfTest.idleTest(); return }
+        if CommandLine.arguments.contains("--backfillbench") { SelfTest.backfillBenchmark(); return }
         if CommandLine.arguments.contains("--backfilltest") { SelfTest.backfillTest(); return }
         if CommandLine.arguments.contains("--coretest") { SelfTest.coreTest(); return }
         if CommandLine.arguments.contains("--synctest") { SelfTest.syncTest(); return }
