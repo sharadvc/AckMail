@@ -1,10 +1,27 @@
 #!/bin/bash
-# Builds AckMail.app into ~/Applications
+# Builds AckMail.app into ~/Applications unless ACKMAIL_APP_PATH is set.
 set -e
 cd "$(dirname "$0")"
+APP="${ACKMAIL_APP_PATH:-$HOME/Applications/AckMail.app}"
+if [[ "$APP" != /*.app ]]; then
+  echo "ACKMAIL_APP_PATH must be an absolute .app path." >&2
+  exit 2
+fi
+if [[ -n "${ACKMAIL_DEVELOPER_ID:-}" ]]; then
+  IDENTITY=$(security find-identity -v -p codesigning | awk -v hash="$ACKMAIL_DEVELOPER_ID" '
+    $2 == hash && /"Developer ID Application:/ { print $2 }
+  ')
+  if [[ -z "$IDENTITY" ]]; then
+    echo "ACKMAIL_DEVELOPER_ID must match a valid Developer ID Application identity hash in Keychain." >&2
+    exit 2
+  fi
+  TIMESTAMP=(--timestamp)
+else
+  IDENTITY=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)
+  TIMESTAMP=()
+fi
 cargo build --release --manifest-path rust/boop-core/Cargo.toml
 swift build -c release
-APP="$HOME/Applications/AckMail.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp Assets/Boop.icns "$APP/Contents/Resources/Boop.icns"
 cp Assets/BoopLogo.png "$APP/Contents/Resources/BoopLogo.png"
@@ -39,10 +56,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 # Sign with a stable identity so Keychain access survives rebuilds. Ad-hoc signing ("-") changes every build.
-IDENTITY=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)
 if [ -n "$IDENTITY" ]; then
-  codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/Frameworks/libboop_core.dylib"
-  codesign --force --options runtime --sign "$IDENTITY" "$APP"
+  codesign --force --options runtime "${TIMESTAMP[@]}" --sign "$IDENTITY" "$APP/Contents/Frameworks/libboop_core.dylib"
+  codesign --force --options runtime "${TIMESTAMP[@]}" --sign "$IDENTITY" "$APP"
 else
   echo "warning: no Apple Development identity found; falling back to ad-hoc signing"
   codesign --force --options runtime --sign - "$APP/Contents/Frameworks/libboop_core.dylib"

@@ -54,6 +54,8 @@ open -a "$HOME/Applications/AckMail.app"
 
 The build script compiles the Rust core and Swift app, assembles an app bundle in `~/Applications`, and signs it with an available Apple Development identity. If no identity is available, it uses ad-hoc signing; Keychain access may need to be authorized again after rebuilding.
 
+For direct distribution, set `ACKMAIL_DEVELOPER_ID` to the hash of a valid Developer ID Application identity in Keychain and `ACKMAIL_NOTARY_PROFILE` to an existing notarytool Keychain profile. Run `bash release.sh /absolute/path/AckMail.zip` with a new output path. The script signs, submits to Apple, staples the ticket, and checks Gatekeeper before creating the distribution archive. Follow Apple's [notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/) to configure the signing identity and notary profile.
+
 ## Everyday workflows
 
 | What you want to do | Where to start |
