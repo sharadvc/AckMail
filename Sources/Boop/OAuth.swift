@@ -102,7 +102,7 @@ final class Loopback {
 }
 
 enum OAuth {
-    private static let lock = NSLock()
+    private static let refreshGate = OAuthRefreshGate()
 
     private static func b64url(_ d: Data) -> String {
         d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -114,7 +114,10 @@ enum OAuth {
 
     /// Blocking form POST. Call from a background thread.
     private static func post(_ url: String, _ form: [String: String]) throws -> [String: Any] {
-        var req = URLRequest(url: URL(string: url)!)
+        guard let endpoint = URL(string: url), endpoint.host != nil else {
+            throw MailError("Could not create the Microsoft token URL.")
+        }
+        var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.timeoutInterval = 20
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -145,7 +148,10 @@ enum OAuth {
 
     /// Current access token for an OAuth account, refreshing if needed. Call from a background thread.
     static func accessToken(_ a: Account) throws -> String {
-        lock.lock(); defer { lock.unlock() }
+        try refreshGate.run(account: a.id) { try loadOrRefreshToken(a) }
+    }
+
+    private static func loadOrRefreshToken(_ a: Account) throws -> String {
         guard let p = a.oauth, let s = Keychain.get(keychainKey(a)), var t = try? JSONDecoder().decode(OAuthTokens.self, from: Data(s.utf8)) else {
             throw MailError("This account needs to be signed in again.")
         }
@@ -177,7 +183,9 @@ enum OAuth {
         let challenge = b64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         let state = b64url(Data(stateBytes))
 
-        var c = URLComponents(string: p.authURL)!
+        guard var c = URLComponents(string: p.authURL) else {
+            throw MailError("Could not create the Microsoft sign-in URL.")
+        }
         c.queryItems = [
             .init(name: "client_id", value: clientID), .init(name: "redirect_uri", value: redirect),
             .init(name: "response_type", value: "code"), .init(name: "scope", value: p.scope),
