@@ -399,6 +399,24 @@ enum Main {
             dispatchMain()
         }
         if CommandLine.arguments.contains("--historytest") { MainActor.assumeIsolated { SelfTest.historyTest() }; return }
+        if let index = CommandLine.arguments.firstIndex(of: "--oauthtimeouttest"), CommandLine.arguments.count > index + 1 {
+            do { try OAuth.testPost(CommandLine.arguments[index + 1], timeout: 0.3); print("OAuth timeout unexpectedly succeeded"); exit(1) }
+            catch {
+                guard error.localizedDescription.localizedCaseInsensitiveContains("timed out") else { print("OAuth timeout test failed: \(error.localizedDescription)"); exit(1) }
+                print("OAuth request timeout is bounded")
+                exit(0)
+            }
+        }
+        if let index = CommandLine.arguments.firstIndex(where: { $0 == "--oauthredirecttest" || $0 == "--oauthrevokedtest" }),
+           CommandLine.arguments.count > index + 1 {
+            let expected = CommandLine.arguments[index] == "--oauthrevokedtest" ? "Reconnect this account in Settings." : "HTTP 307"
+            do { try OAuth.testPost(CommandLine.arguments[index + 1]); print("OAuth request unexpectedly succeeded"); exit(1) }
+            catch {
+                guard error.localizedDescription.contains(expected) else { print("OAuth test returned an unexpected error"); exit(1) }
+                print("OAuth returned expected diagnostic: \(expected)")
+                exit(0)
+            }
+        }
         if CommandLine.arguments.contains("--geminimodeltest") {
             Task {
                 let result = await Assistant.discoverGeminiModels()

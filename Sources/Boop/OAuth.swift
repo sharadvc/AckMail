@@ -34,13 +34,15 @@ private final class OAuthStartContinuation: @unchecked Sendable {
 }
 
 /// Tiny one-shot HTTP server on the loopback interface that catches the OAuth redirect.
-final class Loopback {
+final class Loopback: @unchecked Sendable {
     private let listener: NWListener
+    private let expectedState: String?
     private let lock = NSLock()
     private var cont: CheckedContinuation<[String: String], Error>?
     private var pending: Result<[String: String], Error>?
 
-    init() throws {
+    init(expectedState: String? = nil) throws {
+        self.expectedState = expectedState
         let p = NWParameters.tcp
         p.requiredInterfaceType = .loopback
         listener = try NWListener(using: p)
@@ -92,17 +94,36 @@ final class Loopback {
             if parts.count > 1, let comps = URLComponents(string: "http://localhost" + parts[1]) {
                 for i in comps.queryItems ?? [] { params[i.name] = i.value ?? "" }
             }
-            let ok = params["code"] != nil
+            let validState = self?.expectedState.map { params["state"] == $0 } ?? true
+            let ok = validState && params["code"] != nil
             let html = "<html><body style='font:16px -apple-system;text-align:center;margin-top:80px'><h2>\(ok ? "You're signed in" : "Sign-in failed")</h2><p>You can close this tab and go back to AckMail.</p></body></html>"
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n\(html)"
             conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in conn.cancel() })
-            if params["code"] != nil || params["error"] != nil { self?.finish(.success(params)) }
+            if validState && (params["code"] != nil || params["error"] != nil) { self?.finish(.success(params)) }
         }
     }
 }
 
 enum OAuth {
+    private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
     private static let refreshGate = OAuthRefreshGate()
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.timeoutIntervalForRequest = 20
+        cfg.httpCookieStorage = nil
+        cfg.urlCredentialStorage = nil
+        return URLSession(configuration: cfg, delegate: RejectRedirects(), delegateQueue: nil)
+    }()
 
     private static func b64url(_ d: Data) -> String {
         d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -113,27 +134,47 @@ enum OAuth {
     }
 
     /// Blocking form POST. Call from a background thread.
-    private static func post(_ url: String, _ form: [String: String]) throws -> [String: Any] {
+    private static func post(_ url: String, _ form: [String: String], timeout: TimeInterval = 25) throws -> [String: Any] {
         guard let endpoint = URL(string: url), endpoint.host != nil else {
             throw MailError("Could not create the Microsoft token URL.")
         }
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
-        req.timeoutInterval = 20
+        req.timeoutInterval = min(20, timeout)
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
         req.httpBody = Data(form.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }.joined(separator: "&").utf8)
         let sem = DispatchSemaphore(value: 0)
-        var out: Data?, err: Error?
-        URLSession.shared.dataTask(with: req) { d, _, e in out = d; err = e; sem.signal() }.resume()
-        sem.wait()
-        if let host = req.url?.host { ConnectionAudit.record(host: host, port: req.url?.port ?? 443, purpose: "Microsoft OAuth", succeeded: err == nil && out != nil) }
+        var out: Data?, err: Error?, response: URLResponse?
+        let task = session.dataTask(with: req) { d, r, e in out = d; response = r; err = e; sem.signal() }
+        task.resume()
+        guard sem.wait(timeout: .now() + timeout) == .success else {
+            task.cancel()
+            throw MailError("Microsoft sign-in timed out. Try again.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if let host = req.url?.host { ConnectionAudit.record(host: host, port: req.url?.port ?? 443, purpose: "Microsoft OAuth", succeeded: err == nil && (200..<300).contains(status)) }
         if let err { throw MailError(err.localizedDescription) }
+        if !(200..<300).contains(status) {
+            if (400..<500).contains(status), let out,
+               let json = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any],
+               let error = json["error"] as? String {
+                if error == "invalid_grant", form["grant_type"] == "refresh_token" {
+                    throw MailError("Microsoft sign-in expired or was revoked. Reconnect this account in Settings.")
+                }
+                throw MailError((json["error_description"] as? String) ?? "\(error)")
+            }
+            throw MailError("Microsoft sign-in returned HTTP \(status).")
+        }
         guard let out, let json = try? JSONSerialization.jsonObject(with: out) as? [String: Any] else { throw MailError("Unexpected response from \(url)") }
         if let e = json["error"] {
             throw MailError((json["error_description"] as? String) ?? "\(e)")
         }
         return json
+    }
+
+    static func testPost(_ url: String, timeout: TimeInterval = 25) throws {
+        _ = try post(url, ["grant_type": "refresh_token", "refresh_token": "fixture-secret"], timeout: timeout)
     }
 
     private static func tokens(from json: [String: Any], fallbackRefresh: String?) throws -> OAuthTokens {
@@ -169,10 +210,6 @@ enum OAuth {
     /// Opens the browser, waits for the redirect, exchanges the code.
     static func signIn(_ p: OAuthProvider, email: String, clientID: String) async throws -> OAuthTokens {
         guard !clientID.isEmpty else { throw MailError("Enter the Microsoft application (client) ID first.") }
-        let server = try Loopback()
-        let port = try await server.start()
-        defer { server.stop() }
-        let redirect = "http://localhost:\(port)"
         var verifierBytes = [UInt8](repeating: 0, count: 48)
         var stateBytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, verifierBytes.count, &verifierBytes) == errSecSuccess,
@@ -182,6 +219,10 @@ enum OAuth {
         let verifier = b64url(Data(verifierBytes))
         let challenge = b64url(Data(SHA256.hash(data: Data(verifier.utf8))))
         let state = b64url(Data(stateBytes))
+        let server = try Loopback(expectedState: state)
+        let port = try await server.start()
+        defer { server.stop() }
+        let redirect = "http://localhost:\(port)"
 
         guard var c = URLComponents(string: p.authURL) else {
             throw MailError("Could not create the Microsoft sign-in URL.")

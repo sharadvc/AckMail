@@ -55,6 +55,8 @@ def with_fixture(script, ports, test):
 
 for flag in ('--featuretest', '--modeltest', '--backuptest', '--summarytest'):
     run([BINARY, flag])
+run([sys.executable, 'Tests/oauth_redirect_test.py'])
+run([sys.executable, 'Tests/oauth_refresh_test.py'])
 run([sys.executable, 'Tests/scheduled_mock_test.py'])
 run([sys.executable, 'Tests/move_mock_test.py'])
 with_fixture('Tests/idle_mock.py', (11442, 11443), '--idletest')
