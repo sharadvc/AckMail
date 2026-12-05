@@ -1333,6 +1333,34 @@ enum SelfTest {
             } catch { print(PrivacySafeDiagnostic.error(error)) }
             return
         }
+        if args.contains("--oauth-deadline-test") {
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    let stalled = try Loopback()
+                    let started = Date()
+                    do {
+                        _ = try await stalled.start(startupTimeout: 0.1, startListener: { _ in })
+                        exit(1)
+                    } catch {
+                        guard Date().timeIntervalSince(started) < 1 else { exit(1) }
+                    }
+                    let callback = try Loopback(callbackTimeout: 0.15)
+                    defer { callback.stop() }
+                    let port = try await callback.start()
+                    let connection = try Conn(host: "127.0.0.1", port: Int(port), implicitTLS: false, insecure: false, deadline: 3)
+                    defer { connection.close() }
+                    let accepted = Date()
+                    do { _ = try connection.readLine(); exit(1) }
+                    catch {
+                        guard !connection.timedOut, Date().timeIntervalSince(accepted) < 1 else { exit(1) }
+                    }
+                    print("OAuth listener startup and silent callback receive deadlines passed")
+                } catch { print(PrivacySafeDiagnostic.error(error)); exit(1) }
+                sem.signal()
+            }
+            sem.wait(); return
+        }
         if args.contains("--oauthtest") {
             let sem = DispatchSemaphore(value: 0)
             Task {

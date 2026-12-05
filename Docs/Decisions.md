@@ -19,3 +19,7 @@ Performance output accepts numeric metrics only, with private OSLog interpolatio
 ## Insecure TLS exception
 
 Certificate validation remains on by default for every preset. An exception requires a critical, per-account consent dialog bound to its server endpoints. Imported/legacy exceptions without current consent refuse connections. A persistent warning and Settings control expose the exception and allow validation to be restored. The exception permits interception of credentials and mail; it is retained only for explicitly accepted local/custom server use. Test-only trust anchors are confined to SecTrust objects and never installed in Keychain. `Tests/tls_security_test.py` covers a trusted positive fixture, hostname/expiry rejection, untrusted loopback TLS rejection, default settings and endpoint-bound consent.
+
+## Network turn bounds
+
+OAuth listener startup and each accepted callback receive have 10-second deadlines; the overall sign-in retains its 240-second deadline. AI HTTP transfers use a per-turn resource deadline capped at 150 seconds, a 4 MiB wire limit, a 64 KiB event-line limit and a 1 MiB UTF-8 output limit. Completion events terminate the transfer, and redirects refuse credential forwarding. Quota requests use the same bounded reader with a 2 MiB cap and 15-second total deadline. Tests use loopback trickle, oversized and redirect fixtures; no provider keys are involved.

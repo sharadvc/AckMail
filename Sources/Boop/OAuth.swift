@@ -37,31 +37,41 @@ private final class OAuthStartContinuation: @unchecked Sendable {
 final class Loopback: @unchecked Sendable {
     private let listener: NWListener
     private let expectedState: String?
+    private let callbackTimeout: TimeInterval
     private let lock = NSLock()
     private var cont: CheckedContinuation<[String: String], Error>?
     private var pending: Result<[String: String], Error>?
 
-    init(expectedState: String? = nil) throws {
+    init(expectedState: String? = nil, callbackTimeout: TimeInterval = 10) throws {
         self.expectedState = expectedState
+        self.callbackTimeout = callbackTimeout
         let p = NWParameters.tcp
         p.requiredInterfaceType = .loopback
         listener = try NWListener(using: p)
     }
 
-    func start() async throws -> UInt16 {
+    func start(startupTimeout: TimeInterval = 10, startListener: ((NWListener) -> Void)? = nil) async throws -> UInt16 {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<UInt16, Error>) in
             let once = OAuthStartContinuation(c)
+            let timeout = DispatchWorkItem { [listener] in
+                once.finish(.failure(MailError("Could not open the local sign-in callback before its deadline.")))
+                listener.cancel()
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + startupTimeout, execute: timeout)
             listener.stateUpdateHandler = { [listener] st in
                 switch st {
                 case .ready:
+                    timeout.cancel()
                     if let port = listener.port?.rawValue { once.finish(.success(port)) }
                     else { once.finish(.failure(MailError("Could not open the local sign-in callback."))) }
-                case .failed(let e): once.finish(.failure(e))
+                case .failed(let e): timeout.cancel(); once.finish(.failure(e))
+                case .cancelled: timeout.cancel(); once.finish(.failure(CancellationError()))
                 default: break
                 }
             }
             listener.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
-            listener.start(queue: .global())
+            if let startListener { startListener(listener) }
+            else { listener.start(queue: .global()) }
         }
     }
 
@@ -85,8 +95,11 @@ final class Loopback: @unchecked Sendable {
     }
 
     private func handle(_ conn: NWConnection) {
+        let timeout = DispatchWorkItem { conn.cancel() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + callbackTimeout, execute: timeout)
         conn.start(queue: .global())
         conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, _, _ in
+            defer { timeout.cancel() }
             guard let data, let req = String(data: data, encoding: .utf8),
                   let line = req.split(separator: "\r\n").first else { conn.cancel(); return }
             let parts = line.split(separator: " ")
@@ -120,6 +133,7 @@ enum OAuth {
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 25
         cfg.httpCookieStorage = nil
         cfg.urlCredentialStorage = nil
         return URLSession(configuration: cfg, delegate: RejectRedirects(), delegateQueue: nil)

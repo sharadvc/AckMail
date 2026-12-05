@@ -81,12 +81,9 @@ enum AssistantQuotaReader {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let account = credentials.1 { request.setValue(account, forHTTPHeaderField: "ChatGPT-Account-Id") }
         if engine == .claude { request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta") }
-        let config = URLSessionConfiguration.ephemeral; config.httpShouldSetCookies = false; config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
         let audit = ConnectionAudit.begin(host: url.host!, port: 443, purpose: "AckAI quota · " + engine.title)
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await BoundedHTTPTransfer.read(request, timeout: 15, maximumBytes: 2_097_152)
             let http = response as? HTTPURLResponse
             let ok = http?.statusCode == 200 && data.count <= 2_097_152
             ConnectionAudit.finish(audit, succeeded: ok)

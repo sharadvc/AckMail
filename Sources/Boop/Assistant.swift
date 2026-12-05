@@ -519,16 +519,6 @@ enum Assistant {
         }
     }
 
-    private static let apiSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        return URLSession(configuration: configuration, delegate: RejectAPIRedirects(), delegateQueue: nil)
-    }()
-
     private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval,
                                tier: ModelTier = .large, systemPrefix: String? = nil,
                                onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
@@ -570,20 +560,13 @@ enum Assistant {
         let started = Date()
         do {
             if wantsStream, let onToken {
-                let (bytes, response) = try await apiSession.bytes(for: request)
-                let http = response as? HTTPURLResponse
-                let success = (200..<300).contains(http?.statusCode ?? 0)
-                guard success else {
-                    ConnectionAudit.finish(auditID, succeeded: false, duration: Date().timeIntervalSince(started))
-                    throw AIError.failed("\(engine.title) streaming returned HTTP \(http?.statusCode ?? 0).")
-                }
-                var full = ""
-                for try await line in bytes.lines {
-                    guard line.hasPrefix("data:") else { continue }
+                var full = BoundedTextOutput()
+                let (_, response) = try await BoundedHTTPTransfer.read(request, timeout: timeout) { data in
+                    guard let line = String(data: data, encoding: .utf8), line.hasPrefix("data:") else { return true }
                     let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    if jsonStr == "[DONE]" { break }
+                    if jsonStr == "[DONE]" { return false }
                     guard let jsonData = jsonStr.data(using: .utf8),
-                          let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else { continue }
+                          let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else { return true }
                     var delta: String?
                     if engine == .anthropicAPI,
                        let d = obj["delta"] as? [String: Any],
@@ -596,16 +579,21 @@ enum Assistant {
                                 let t = d["content"] as? String { delta = t }
                     }
                     if let delta, !delta.isEmpty {
-                        full += delta
+                        try full.append(delta)
                         onToken(delta)
                     }
+                    return true
+                }
+                let http = response as? HTTPURLResponse
+                guard (200..<300).contains(http?.statusCode ?? 0) else {
+                    throw AIError.failed("\(engine.title) streaming returned HTTP \(http?.statusCode ?? 0).")
                 }
                 ConnectionAudit.finish(auditID, succeeded: true, duration: Date().timeIntervalSince(started))
-                let trimmed = full.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = full.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { throw AIError.failed("\(engine.title) returned an empty stream.") }
                 return trimmed
             }
-            let (data, response) = try await apiSession.data(for: request)
+            let (data, response) = try await BoundedHTTPTransfer.read(request, timeout: timeout)
             let http = response as? HTTPURLResponse
             let success = (200..<300).contains(http?.statusCode ?? 0)
             ConnectionAudit.finish(auditID, succeeded: success, duration: Date().timeIntervalSince(started))
@@ -635,6 +623,7 @@ enum Assistant {
                     .compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
             default: output = ""
             }
+            guard output.utf8.count <= 1024 * 1024 else { throw HTTPTransferError.outputTooLarge }
             let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw AIError.failed("\(engine.title) returned no text. Check the selected model and key permissions.") }
             return trimmed
