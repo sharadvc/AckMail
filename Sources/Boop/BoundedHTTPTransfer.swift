@@ -28,7 +28,105 @@ struct BoundedTextOutput {
 /// request timeout, which a trickling peer can keep resetting. Byte-wise parsing
 /// bounds events before turning them into Strings. Redirects never carry secrets.
 enum BoundedHTTPTransfer {
-    private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+    // Process data delegate callbacks directly. AsyncBytes can defer small chunks
+    // on older Foundation versions, hiding a completion event until timeout.
+    private final class Transfer: NSObject, URLSessionDataDelegate {
+        let queue: OperationQueue = {
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            return queue
+        }()
+        let maximumBytes: Int
+        let maximumLineBytes: Int
+        let onLine: ((Data) throws -> Bool)?
+        var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+        var session: URLSession?
+        var response: URLResponse?
+        var data = Data()
+        var count = 0
+        var streaming = false
+        var cancelled = false
+        var finished = false
+
+        init(maximumBytes: Int, maximumLineBytes: Int, onLine: ((Data) throws -> Bool)?) {
+            self.maximumBytes = maximumBytes
+            self.maximumLineBytes = maximumLineBytes
+            self.onLine = onLine
+        }
+
+        func start(_ request: URLRequest, configuration: URLSessionConfiguration,
+                   deadline: TimeInterval, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+            queue.addOperation {
+                self.continuation = continuation
+                if self.cancelled { self.finish(.failure(CancellationError())); return }
+                let session = URLSession(configuration: configuration, delegate: self, delegateQueue: self.queue)
+                self.session = session
+                session.dataTask(with: request).resume()
+                DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { [weak self] in
+                    guard let self = self else { return }
+                    self.queue.addOperation {
+                        self.finish(.failure(URLError(.timedOut)))
+                    }
+                }
+            }
+        }
+
+        func cancel() {
+            queue.addOperation {
+                self.cancelled = true
+                if self.continuation != nil { self.finish(.failure(CancellationError())) }
+            }
+        }
+
+        private func finish(_ result: Result<(Data, URLResponse), Error>) {
+            guard !finished else { return }
+            finished = true
+            let pending = continuation
+            continuation = nil
+            session?.invalidateAndCancel()
+            session = nil
+            pending?.resume(with: result)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            self.response = response
+            streaming = onLine != nil && (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+            completionHandler(finished ? .cancel : .allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            guard !finished else { return }
+            do {
+                for byte in chunk {
+                    count += 1
+                    guard count <= maximumBytes else { throw HTTPTransferError.responseTooLarge }
+                    if streaming, byte == 10 {
+                        if try onLine?(data) == false {
+                            guard let response = response else { throw URLError(.badServerResponse) }
+                            finish(.success((Data(), response)))
+                            return
+                        }
+                        data.removeAll(keepingCapacity: true)
+                    } else {
+                        data.append(byte)
+                        if streaming, data.count > maximumLineBytes { throw HTTPTransferError.lineTooLarge }
+                    }
+                }
+            } catch { finish(.failure(error)) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard !finished else { return }
+            if let error = error { finish(.failure(error)); return }
+            do {
+                guard let response = response else { throw URLError(.badServerResponse) }
+                if streaming, !data.isEmpty { _ = try onLine?(data) }
+                finish(.success((streaming ? Data() : data, response)))
+            } catch { finish(.failure(error)) }
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest,
@@ -50,27 +148,13 @@ enum BoundedHTTPTransfer {
         let deadline = max(0.05, min(150, timeout))
         configuration.timeoutIntervalForRequest = deadline
         configuration.timeoutIntervalForResource = deadline
-        let session = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
         var boundedRequest = request
         boundedRequest.timeoutInterval = deadline
-        let (bytes, response) = try await session.bytes(for: boundedRequest)
-        let stream = onLine != nil && (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
-        var data = Data()
-        var count = 0
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            count += 1
-            guard count <= maximumBytes else { throw HTTPTransferError.responseTooLarge }
-            if stream, byte == 10 {
-                if try onLine?(data) == false { return (Data(), response) }
-                data.removeAll(keepingCapacity: true)
-            } else {
-                data.append(byte)
-                if stream, data.count > maximumLineBytes { throw HTTPTransferError.lineTooLarge }
+        let transfer = Transfer(maximumBytes: maximumBytes, maximumLineBytes: maximumLineBytes, onLine: onLine)
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                transfer.start(boundedRequest, configuration: configuration, deadline: deadline, continuation: continuation)
             }
-        }
-        if stream, !data.isEmpty { _ = try onLine?(data) }
-        return (stream ? Data() : data, response)
+        }, onCancel: { transfer.cancel() })
     }
 }

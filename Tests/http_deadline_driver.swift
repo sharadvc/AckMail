@@ -12,6 +12,17 @@ import Foundation
             print("UTF-8 output cap passed")
             return
         }
+        if mode == "cancel" {
+            let task = Task {
+                try await BoundedHTTPTransfer.read(URLRequest(url: url), timeout: 3, onLine: { _ in true })
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            task.cancel()
+            do { _ = try await task.value; preconditionFailure("Cancellation ignored") }
+            catch is CancellationError { }
+            print("Streaming cancellation passed")
+            return
+        }
         let started = Date()
         do {
             let (_, response) = try await BoundedHTTPTransfer.read(URLRequest(url: url), timeout: mode == "deadline" ? 0.2 : 3,

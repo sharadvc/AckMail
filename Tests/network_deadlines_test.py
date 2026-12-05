@@ -23,11 +23,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path == '/destination': Fixture.forwarded = True
         self.send_response(200)
-        if self.path in ('/deadline', '/done'):
+        if self.path in ('/deadline', '/done', '/cancel'):
             self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         try:
-            if self.path in ('/deadline', '/done'):
+            if self.path in ('/deadline', '/done', '/cancel'):
                 for _ in range(250):
                     self.wfile.write(b'6\r\n:ping\n\r\n')
                     self.wfile.flush()
@@ -43,7 +44,7 @@ try:
     with tempfile.TemporaryDirectory(prefix='ackmail-deadline-') as directory:
         driver = str(Path(directory)/'http-deadline')
         subprocess.run(['swiftc', 'Sources/Boop/BoundedHTTPTransfer.swift', 'Tests/http_deadline_driver.swift', '-o', driver], cwd=root, check=True, timeout=60)
-        for mode in ('success', 'line', 'response', 'deadline', 'redirect', 'output', 'done'):
+        for mode in ('success', 'line', 'response', 'deadline', 'redirect', 'output', 'done', 'cancel'):
             subprocess.run([driver, mode, f'http://127.0.0.1:{server.server_port}/{mode}'], check=True, timeout=5)
         assert not Fixture.forwarded, 'Redirect leaked request to another endpoint'
 finally:

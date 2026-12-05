@@ -9,8 +9,8 @@ app = Path(sys.argv[1]).resolve()
 with (app/'Contents/Info.plist').open('rb') as stream:
     info = plistlib.load(stream)
 assert info['CFBundleIdentifier'] == 'com.sharad.boop'
-assert info['CFBundleShortVersionString'] == '1.0.0'
-assert info['CFBundleVersion'] == '3'
+assert info['CFBundleShortVersionString'] == '1.0.1'
+assert info['CFBundleVersion'] == '4'
 assert info['LSMinimumSystemVersion'] == '14.0'
 assert re.fullmatch(r'[a-f0-9]{40}|UNKNOWN', info['AckMailSourceRevision'])
 binary = app/'Contents/MacOS/AckMail'
