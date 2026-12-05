@@ -23,11 +23,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         if self.path == '/destination': Fixture.forwarded = True
         self.send_response(200)
+        if self.path in ('/deadline', '/done'):
+            self.send_header('Transfer-Encoding', 'chunked')
         self.end_headers()
         try:
             if self.path in ('/deadline', '/done'):
                 for _ in range(250):
-                    self.wfile.write(b':ping\n')
+                    self.wfile.write(b'6\r\n:ping\n\r\n')
                     self.wfile.flush()
                     time.sleep(0.02)
             else:
