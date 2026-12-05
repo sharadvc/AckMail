@@ -28,12 +28,16 @@ extension SelfTest {
         account.imapPort = config.port
         account.imapSecurity = .none
         let password = "ackmail-local-fixture-only"
+        let fixtureEpochs = MailboxActionEpochs()
+        func fixtureTicket(_ mailbox: String) -> MailboxActionTicket {
+            fixtureEpochs.ticket(accountID: account.id, mailbox: mailbox)
+        }
         let ids = Dictionary(zip(config.uids, config.messageIDs), uniquingKeysWith: { first, _ in first })
         var output: [String: Any] = ["mode": config.mode, "guard_triggered": false]
         switch config.mode {
         case "single", "undo":
             let identity = try IMAPSession.move(account, password, uid: config.uids[0], from: config.source,
-                to: config.destination, expectedValidity: config.validity, messageID: config.messageIDs[0])
+                to: config.destination, expectedValidity: config.validity, messageID: config.messageIDs[0], actionTicket: fixtureTicket(config.source))
             guard let identity else { throw MailError("Move did not produce a verifiable destination identity.") }
             output["destination_validity"] = identity.validity
             output["destination_uid"] = identity.uid
@@ -41,17 +45,17 @@ extension SelfTest {
                 let message = MailMessage(accountID: account.id, uid: config.uids[0], mailbox: config.source, role: .other,
                     fromName: "Fixture", fromAddr: "fixture@example.test", subject: "", date: nil, isRead: false,
                     messageID: config.messageIDs[0], preview: "")
-                try IMAPSession.undoMove(ArchiveUndoRecord(message: message, destination: identity), account: account, password: password)
+                try IMAPSession.undoMove(ArchiveUndoRecord(message: message, destination: identity, actionTicket: fixtureTicket(identity.mailbox)), account: account, password: password)
             }
         case "bulk":
             let result = try IMAPSession.moveMany(account, password, uids: config.uids, from: config.source,
-                to: config.destination, expectedValidity: config.validity, messageIDs: ids)
+                to: config.destination, expectedValidity: config.validity, messageIDs: ids, actionTicket: fixtureTicket(config.source))
             guard result.failed.isEmpty, Set(result.moved) == Set(config.uids),
                   result.identities.count == config.uids.count else { throw MailError("Incomplete bulk move or undo identities.") }
             output["moved"] = result.moved.count
         case "read":
             try IMAPSession.setRead(account, password, uid: config.uids[0], mailbox: config.source,
-                read: true, expectedValidity: config.validity)
+                read: true, expectedValidity: config.validity, actionTicket: fixtureTicket(config.source))
         case "guard", "epoch":
             AppModel.testingStoreDirectory = url.deletingLastPathComponent()
             LocalSearchIndex.testingDatabaseURL = url.deletingLastPathComponent().appendingPathComponent("fixture.sqlite")
@@ -59,7 +63,7 @@ extension SelfTest {
             let model = AppModel.phase0bFixture(accounts: [account], messageCount: 3,
                                               mailbox: config.source, validity: config.validity)
             let ticket = model.mailboxActionTicket(accountID: account.id, mailbox: config.source)
-            let actionTicket: MailboxActionTicket? = config.mode == "epoch" ? ticket : nil
+            let actionTicket = ticket
             let operations: [() throws -> Void] = [
                 { try IMAPSession.setRead(account, password, uid: config.uids[0], mailbox: config.source,
                     read: true, expectedValidity: config.validity, actionTicket: actionTicket) },

@@ -307,11 +307,12 @@ final class AppModel: ObservableObject {
             let id = UUID()
             archiveNoticeID = id
             guard let status = archiveUndoStatus, status != "Restoring archived messages…" else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            let offersUndo = archiveUndoMessages?.isEmpty == false && !archiveUndoRecords.isEmpty
+            DispatchQueue.main.asyncAfter(deadline: .now() + (offersUndo ? 20 : 2.5)) { [weak self] in
                 guard let self, self.archiveNoticeID == id else { return }
                 self.archiveUndoRecords = [:]
                 self.archiveUndoMessages = nil
-                self.archiveUndoStatus = nil
+                self.archiveUndoStatus = offersUndo ? "Undo expired. Open the destination folder to move messages back." : nil
             }
         }
     }
@@ -1476,6 +1477,13 @@ final class AppModel: ObservableObject {
     }
 
     func removeAccount(_ a: Account) {
+        mailboxActionEpochs.invalidateAccount(a.id)
+        archiveUndoRecords = archiveUndoRecords.filter { $0.value.message.accountID != a.id }
+        if let messages = archiveUndoMessages {
+            let remaining = messages.filter { $0.accountID != a.id }
+            archiveUndoMessages = remaining.isEmpty ? nil : remaining
+            if remaining.isEmpty { archiveUndoStatus = "Undo unavailable because the account was removed." }
+        }
         do { try OfflineBodyStore.remove(accountID: a.id) }
         catch { surfaceStorageFailure((error as? StorageFailure) ?? StorageFailure(.offlineBody, error: error)) }
         let accountMessagePrefix = a.id.uuidString + "-"
@@ -1567,6 +1575,22 @@ final class AppModel: ObservableObject {
 
     func phase0bStartIdle(_ account: Account) { startIdle(account) }
 
+    @discardableResult func phase0bSuspendBodyWrites(_ suspended: Bool) -> Bool {
+        guard benchmarkIsolation else { return false }
+        if suspended { bodyWriteQueue.suspend() } else { bodyWriteQueue.resume() }
+        return true
+    }
+
+    func phase0bArmUndoFixture(_ accountID: UUID) -> Bool {
+        guard benchmarkIsolation, let message = cache[accountID]?["INBOX"]?[1] else { return false }
+        let destination = MailboxUIDIdentity(mailbox: "Archive", validity: 9, uid: 42)
+        archiveUndoRecords[message.id] = ArchiveUndoRecord(message: message, destination: destination,
+            actionTicket: mailboxActionTicket(accountID: accountID, mailbox: "Archive"))
+        archiveUndoMessages = [message]
+        archiveUndoStatus = "Archived"
+        return true
+    }
+
     func phase0bResetProbe(_ account: Account, reusesUID: Bool = false) async -> [String: Bool] {
         let queuedAction = mailboxActionTicket(accountID: account.id, mailbox: "INBOX")
         let other = accounts.first { $0.id != account.id }!
@@ -1656,6 +1680,18 @@ final class AppModel: ObservableObject {
               let current = uidValidities[accountID]?[mailbox],
               committedUIDValidities[accountID]?[mailbox] == current else { return nil }
         return current
+    }
+
+    private func mutationValiditySnapshot() -> [UUID: [String: UInt64]] {
+        var verified: [UUID: [String: UInt64]] = [:]
+        for (accountID, folders) in committedUIDValidities {
+            for mailbox in folders.keys {
+                if let validity = mailboxValidity(accountID: accountID, mailbox: mailbox) {
+                    verified[accountID, default: [:]][mailbox] = validity
+                }
+            }
+        }
+        return verified
     }
 
     func newestUID(_ account: UUID, _ role: FolderRole) -> UInt32? {
@@ -2717,7 +2753,7 @@ final class AppModel: ObservableObject {
         var movedMessages: [MailMessage] = []
         var failed = 0
         let grouped = Dictionary(grouping: items, by: \.mailbox)
-        let validities = committedUIDValidities[a.id]
+        let validities = mutationValiditySnapshot()[a.id]
         let tickets = mailboxActionEpochs.snapshot()
         for (mailbox, messages) in grouped {
             let ticket = mailboxActionEpochs.ticket(accountID: a.id, mailbox: mailbox, snapshot: tickets)
@@ -2761,7 +2797,10 @@ final class AppModel: ObservableObject {
     }
 
     func undoArchive() async {
-        guard let messages = archiveUndoMessages else { return }
+        guard let messages = archiveUndoMessages else {
+            actionError = "Archive undo is no longer available. Open the destination folder to move messages back."
+            return
+        }
         archiveUndoMessages = nil
         archiveUndoStatus = "Restoring archived messages…"
         let restoreNoticeID = archiveNoticeID
@@ -2853,7 +2892,10 @@ final class AppModel: ObservableObject {
             defer { workingMessageIDs.remove(m.id) }
             do {
                 try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: target, expectedValidity: validity, actionTicket: ticket) }
-                guard ticket.isCurrent else { return }
+                guard ticket.isCurrent else {
+                    actionError = "The mailbox changed while this action finished. Refresh before trying again."
+                    return
+                }
                 showActionNotice(target ? "Marked as read" : "Marked as unread")
             }
             catch {
@@ -2871,7 +2913,7 @@ final class AppModel: ObservableObject {
         actionError = nil
         defer { bulkWorking = false }
         let epochs = mailboxActionEpochs.snapshot()
-        let validities = committedUIDValidities
+        let validities = mutationValiditySnapshot()
         var failures = 0
         var movedForUndo: [MailMessage] = []
         var movedCount = 0
@@ -2968,6 +3010,7 @@ final class AppModel: ObservableObject {
                 guard ticket.isCurrent else {
                     workingMessageIDs.remove(m.id)
                     pendingMoveIDs.remove(m.id)
+                    actionError = "The mailbox changed while the move finished. Refresh and check the destination before trying again."
                     return
                 }
                 rememberUndo([m], identities: receipt.map { [m.uid: $0] } ?? [:])
@@ -4386,7 +4429,7 @@ extension AppModel {
                 return "Choose destination inbox, archive, junk, or trash."
             }
             let epochs = mailboxActionEpochs.snapshot()
-            let validities = committedUIDValidities
+            let validities = mutationValiditySnapshot()
             let result = await agentSearch(query: q, account: str("account"), folder: str("folder"), progress: progress)
             guard result.failures.isEmpty else {
                 return "No move plan was created because the server search was incomplete. Fix or narrow these scopes, then retry:\n" + result.failures.prefix(30).joined(separator: "\n")

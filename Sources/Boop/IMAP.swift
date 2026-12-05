@@ -656,23 +656,37 @@ final class IMAPSession {
         return (MIME.parse(raw), raw)
     }
 
-    static func body(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = true) throws -> MIME.Parsed {
-        try bodyWithRaw(a, pw, uid: uid, mailbox: mailbox, markRead: markRead).parsed
+    static func body(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = false,
+                     expectedValidity: UInt64? = nil, actionTicket: MailboxActionTicket? = nil) throws -> MIME.Parsed {
+        try bodyWithRaw(a, pw, uid: uid, mailbox: mailbox, markRead: markRead,
+                        expectedValidity: expectedValidity, actionTicket: actionTicket).parsed
     }
 
-    static func bodyWithRaw(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = true) throws -> (parsed: MIME.Parsed, raw: Data) {
+    static func bodyWithRaw(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", markRead: Bool = false,
+                            expectedValidity: UInt64? = nil, actionTicket: MailboxActionTicket? = nil) throws -> (parsed: MIME.Parsed, raw: Data) {
+        let ticket: MailboxActionTicket? = markRead ? try requireTicket(actionTicket, accountID: a.id, mailbox: mailbox) : nil
         let s = try IMAPSession(a, pw, deadline: 120)
         defer { s.close() }
-        try s.command("SELECT \(q(mailbox))")
+        if markRead { try s.selectForMutation(mailbox, expectedValidity: expectedValidity) }
+        else { try s.command("SELECT \(q(mailbox))") }
         let resps = try s.command("UID FETCH \(uid) (BODY.PEEK[])")
         guard let raw = resps.first(where: { !$0.lits.isEmpty })?.lits.first else { throw MailError("Message not found (it may have been moved).") }
-        if markRead { _ = try s.command("UID STORE \(uid) +FLAGS.SILENT (\\Seen)") }
+        if markRead {
+            try ticket?.validate(accountID: a.id, mailbox: mailbox)
+            _ = try s.command("UID STORE \(uid) +FLAGS.SILENT (\\Seen)")
+        }
         return (MIME.parse(raw), raw)
+    }
+
+    private static func requireTicket(_ ticket: MailboxActionTicket?, accountID: UUID, mailbox: String) throws -> MailboxActionTicket {
+        guard let ticket else { throw MailError("This action has no active mailbox epoch. Select the message again.") }
+        try ticket.validate(accountID: accountID, mailbox: mailbox)
+        return ticket
     }
 
     private func selectForMutation(_ mailbox: String, expectedValidity: UInt64?) throws {
         let responses = try command("SELECT \(Self.q(mailbox))")
-        guard let expectedValidity else {
+        guard let expectedValidity, expectedValidity > 0 else {
             throw MailError("This mailbox has no verified generation. Sync it before changing messages.")
         }
         let lines = responses.map(\.head) + [lastCommandCompletion ?? ""]
@@ -683,11 +697,11 @@ final class IMAPSession {
     }
 
     static func setRead(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", read: Bool, expectedValidity: UInt64? = nil, actionTicket: MailboxActionTicket? = nil) throws {
-        try actionTicket?.validate()
+        let ticket = try requireTicket(actionTicket, accountID: a.id, mailbox: mailbox)
         let s = try IMAPSession(a, pw)
         defer { s.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
-        try actionTicket?.validate()
+        try ticket.validate()
         try s.command("UID STORE \(uid) \(read ? "+" : "-")FLAGS.SILENT (\\Seen)")
     }
 
@@ -704,7 +718,7 @@ final class IMAPSession {
     @discardableResult
     static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String,
                      expectedValidity: UInt64? = nil, messageID: String = "", actionTicket: MailboxActionTicket? = nil) throws -> MailboxUIDIdentity? {
-        try actionTicket?.validate()
+        let ticket = try requireTicket(actionTicket, accountID: a.id, mailbox: mailbox)
         let s = try IMAPSession(a, pw)
         defer { s.conn.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
@@ -713,21 +727,21 @@ final class IMAPSession {
               search.head.split(separator: " ").dropFirst(2).contains(where: { UInt32($0) == uid }) else {
             throw MailError("This message is no longer in the source folder. Refresh and try again.")
         }
-        let identities = try s.moveSelected(uids: [uid], to: dest, actionTicket: actionTicket)
+        let identities = try s.moveSelected(uids: [uid], to: dest, actionTicket: ticket)
         return identities[uid] ?? (try? resolveIdentity(messageID: messageID, account: a, password: pw, mailbox: dest))
     }
 
-    private func moveSelected(uids: [UInt32], to destination: String, actionTicket: MailboxActionTicket? = nil) throws -> [UInt32: MailboxUIDIdentity] {
+    private func moveSelected(uids: [UInt32], to destination: String, actionTicket: MailboxActionTicket) throws -> [UInt32: MailboxUIDIdentity] {
         let set = uids.map(String.init).joined(separator: ",")
         let responses: [Resp]
         if try supportsMove() {
-            try actionTicket?.validate()
+            try actionTicket.validate()
             responses = try command("UID MOVE \(set) \(Self.q(destination))")
         } else {
             guard try serverCapabilities().contains("UIDPLUS") else {
                 throw MailError("The server does not support a safe move for this mailbox.")
             }
-            try actionTicket?.validate()
+            try actionTicket.validate()
             responses = try command("UID COPY \(set) \(Self.q(destination))")
         }
         let copyCompletion = lastCommandCompletion
@@ -745,9 +759,9 @@ final class IMAPSession {
             }
         }
         if !(try supportsMove()) {
-            try actionTicket?.validate()
+            try actionTicket.validate()
             try command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
-            try actionTicket?.validate()
+            try actionTicket.validate()
             try command("UID EXPUNGE \(set)")
         }
         return identities
@@ -788,7 +802,10 @@ final class IMAPSession {
     }
 
     static func undoMove(_ record: ArchiveUndoRecord, account: Account, password: String) throws {
-        try record.actionTicket?.validate()
+        guard record.message.accountID == account.id else {
+            throw MailError("This undo does not belong to the selected account.")
+        }
+        let ticket = try requireTicket(record.actionTicket, accountID: account.id, mailbox: record.destination.mailbox)
         let s = try IMAPSession(account, password)
         defer { s.conn.close() }
         try s.selectForMutation(record.destination.mailbox, expectedValidity: record.destination.validity)
@@ -797,7 +814,7 @@ final class IMAPSession {
         guard let matches = searchUIDs(in: responses), matches == [uid] else {
             throw MailError("The moved message is no longer in its destination folder.")
         }
-        _ = try s.moveSelected(uids: [uid], to: record.message.mailbox, actionTicket: record.actionTicket)
+        _ = try s.moveSelected(uids: [uid], to: record.message.mailbox, actionTicket: ticket)
     }
 
     /// Revalidates a prepared UID set after user approval, before any copies/deletes are attempted.
@@ -824,7 +841,7 @@ final class IMAPSession {
     static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String,
                          expectedValidity: UInt64? = nil, messageIDs: [UInt32: String] = [:], actionTicket: MailboxActionTicket? = nil)
         throws -> (moved: [UInt32], failed: [UInt32], identities: [UInt32: MailboxUIDIdentity]) {
-        try actionTicket?.validate()
+        let ticket = try requireTicket(actionTicket, accountID: a.id, mailbox: mailbox)
         let s = try IMAPSession(a, pw, deadline: 120)
         defer { s.conn.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
@@ -834,7 +851,7 @@ final class IMAPSession {
         for start in stride(from: 0, to: unique.count, by: 100) {
             let batch = Array(unique[start..<min(start + 100, unique.count)])
             do {
-                let receipt = try s.moveSelected(uids: batch, to: dest, actionTicket: actionTicket)
+                let receipt = try s.moveSelected(uids: batch, to: dest, actionTicket: ticket)
                 identities.merge(receipt) { _, new in new }
                 moved.append(contentsOf: batch)
             } catch {
@@ -888,8 +905,10 @@ final class IMAPSession {
         }
     }
 
-    static func trash(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String = "INBOX") throws {
-        try move(a, pw, uid: uid, from: mailbox, to: a.trashFolder)
+    static func trash(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String = "INBOX",
+                      expectedValidity: UInt64? = nil, actionTicket: MailboxActionTicket? = nil) throws {
+        try move(a, pw, uid: uid, from: mailbox, to: a.trashFolder,
+                 expectedValidity: expectedValidity, actionTicket: actionTicket)
     }
 
 }

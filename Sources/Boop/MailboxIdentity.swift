@@ -20,17 +20,24 @@ final class MailboxActionEpochs: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var epochs: [Key: UInt64] = [:]
+    private var accountEpochs: [UUID: UInt64] = [:]
 
-    func snapshot() -> [Key: UInt64] {
-        lock.lock()
-        defer { lock.unlock() }
-        return epochs
+    struct Snapshot: Sendable {
+        fileprivate let folders: [Key: UInt64]
+        fileprivate let accounts: [UUID: UInt64]
     }
 
-    func ticket(accountID: UUID, mailbox: String, snapshot: [Key: UInt64]? = nil) -> MailboxActionTicket {
+    func snapshot() -> Snapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return Snapshot(folders: epochs, accounts: accountEpochs)
+    }
+
+    func ticket(accountID: UUID, mailbox: String, snapshot: Snapshot? = nil) -> MailboxActionTicket {
         let key = Key(accountID: accountID, mailbox: mailbox)
-        let epoch = (snapshot ?? self.snapshot())[key] ?? 0
-        return MailboxActionTicket(store: self, key: key, epoch: epoch)
+        let state = snapshot ?? self.snapshot()
+        return MailboxActionTicket(store: self, key: key, epoch: state.folders[key] ?? 0,
+                                  accountEpoch: state.accounts[accountID] ?? 0)
     }
 
     func invalidate(accountID: UUID, mailbox: String) {
@@ -40,10 +47,16 @@ final class MailboxActionEpochs: @unchecked Sendable {
         lock.unlock()
     }
 
-    fileprivate func isCurrent(key: Key, epoch: UInt64) -> Bool {
+    func invalidateAccount(_ accountID: UUID) {
+        lock.lock()
+        accountEpochs[accountID, default: 0] &+= 1
+        lock.unlock()
+    }
+
+    fileprivate func isCurrent(key: Key, epoch: UInt64, accountEpoch: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return (epochs[key] ?? 0) == epoch
+        return (epochs[key] ?? 0) == epoch && (accountEpochs[key.accountID] ?? 0) == accountEpoch
     }
 }
 
@@ -51,8 +64,16 @@ struct MailboxActionTicket: Sendable {
     fileprivate let store: MailboxActionEpochs
     fileprivate let key: MailboxActionEpochs.Key
     fileprivate let epoch: UInt64
+    fileprivate let accountEpoch: UInt64
 
-    var isCurrent: Bool { store.isCurrent(key: key, epoch: epoch) }
+    var isCurrent: Bool { store.isCurrent(key: key, epoch: epoch, accountEpoch: accountEpoch) }
+
+    func validate(accountID: UUID, mailbox: String) throws {
+        guard key.accountID == accountID, key.mailbox.utf8.elementsEqual(mailbox.utf8) else {
+            throw MailError("This action does not belong to the selected account and mailbox. Select the message again.")
+        }
+        try validate()
+    }
 
     func validate() throws {
         guard isCurrent else {

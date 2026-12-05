@@ -1011,6 +1011,32 @@ enum SelfTest {
                   let data = try? Data(contentsOf: directory.appendingPathComponent("uid-validity.json")),
                   let saved = try? JSONDecoder().decode([UUID: [String: UInt64]].self, from: data),
                   saved[slow.id]?["INBOX"] == 7 else { print("First-use generation not committed"); exit(1) }
+        case "during-reset":
+            guard let message = model.message("\(slow.id.uuidString)-INBOX-1"), model.phase0bSuspendBodyWrites(true) else { exit(2) }
+            let reset = Task { try await model.phase0bResetFixtureMailbox(accountID: slow.id, mailbox: "INBOX") }
+            for _ in 0..<500 where model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") != nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == nil else { exit(2) }
+            await model.performBulk([message], action: .read)
+            let refused = model.actionError != nil
+            model.phase0bSuspendBodyWrites(false)
+            do { try await reset.value } catch { print("Reset fixture failed"); exit(2) }
+            guard refused else { print("Bulk action accepted unverified UIDs during reset"); exit(1) }
+        case "expired-undo":
+            guard model.phase0bArmUndoFixture(slow.id) else { exit(2) }
+            for _ in 0..<2400 where model.archiveUndoMessages != nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.archiveUndoMessages == nil, model.archiveUndoStatus?.lowercased().contains("expired") == true else {
+                print("Expired undo was silently discarded"); exit(1)
+            }
+            await model.undoArchive()
+            guard model.actionError != nil else { print("Refused undo had no visible error"); exit(1) }
+        case "removed-account-epoch":
+            let ticket = model.mailboxActionTicket(accountID: slow.id, mailbox: "INBOX")
+            model.removeAccount(slow)
+            guard !ticket.isCurrent else { print("Queued action survived account removal"); exit(1) }
         case "directory-sync-failure":
             model.phase0bForgetValidity(slow.id)
             setenv("BOOP_FAULT", "fail-directory-fsync", 1)
@@ -1263,6 +1289,57 @@ enum SelfTest {
         if let index = args.firstIndex(of: "--movetest"), args.count > index + 1, let port = Int(args[index + 1]) {
             var account = Account(preset: .custom, email: "test@example.test", username: "test")
             account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+            let fixtureEpochs = MailboxActionEpochs()
+            let fixtureAccountID = account.id
+            func fixtureTicket(_ mailbox: String = "INBOX") -> MailboxActionTicket {
+                fixtureEpochs.ticket(accountID: fixtureAccountID, mailbox: mailbox)
+            }
+            if args.contains("--mutation-guard-matrix") {
+                let epochs = MailboxActionEpochs()
+                let wrongFolder = epochs.ticket(accountID: account.id, mailbox: "Archive")
+                let wrongAccount = epochs.ticket(accountID: UUID(), mailbox: "INBOX")
+                let message = MailMessage(accountID: account.id, uid: 1, mailbox: "INBOX", role: .inbox,
+                    fromName: "Fixture", fromAddr: "fixture@example.test", subject: "", date: nil,
+                    isRead: false, messageID: "<fixture@example.test>", preview: "")
+                let operations: [() throws -> Void] = [
+                    { _ = try IMAPSession.bodyWithRaw(account, "test", uid: 1, mailbox: "INBOX", markRead: true) },
+                    { _ = try IMAPSession.bodyWithRaw(account, "test", uid: 1, mailbox: "INBOX", markRead: true,
+                        actionTicket: epochs.ticket(accountID: account.id, mailbox: "INBOX")) },
+                    { _ = try IMAPSession.body(account, "test", uid: 1, mailbox: "INBOX", markRead: true,
+                        expectedValidity: 8, actionTicket: epochs.ticket(accountID: account.id, mailbox: "INBOX")) },
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: 7) },
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: 7, actionTicket: wrongFolder) },
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: 7, actionTicket: wrongAccount) },
+                    { _ = try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7) },
+                    { _ = try IMAPSession.moveMany(account, "test", uids: [1, 2], from: "INBOX", to: "Archive", expectedValidity: 7) },
+                    { try IMAPSession.undoMove(ArchiveUndoRecord(message: message, destination: .init(mailbox: "Archive", validity: 9, uid: 42)), account: account, password: "test") },
+                ]
+                var accepted = 0
+                for operation in operations {
+                    do { try operation(); accepted += 1 }
+                    catch {
+                        guard ["no verified generation", "no active mailbox epoch", "does not belong", "action expired", "mailbox identity could not be confirmed"].contains(where: error.localizedDescription.contains) else {
+                            print("Unexpected guard fixture failure"); exit(1)
+                        }
+                    }
+                }
+                guard accepted == 0 else { print("Unguarded mutation paths accepted: \(accepted)"); exit(1) }
+                do {
+                    let current = epochs.ticket(accountID: account.id, mailbox: "INBOX")
+                    _ = try IMAPSession.bodyWithRaw(account, "test", uid: 100, mailbox: "INBOX", markRead: true,
+                        expectedValidity: 7, actionTicket: current)
+                    try IMAPSession.setRead(account, "test", uid: 101, mailbox: "INBOX", read: false,
+                        expectedValidity: 7, actionTicket: current)
+                    let captured = epochs.snapshot()
+                    epochs.invalidateAccount(account.id)
+                    let delayed = epochs.ticket(accountID: account.id, mailbox: "INBOX", snapshot: captured)
+                    guard !delayed.isCurrent, !current.isCurrent, wrongAccount.isCurrent else {
+                        print("Account epoch snapshot did not isolate removed account"); exit(1)
+                    }
+                } catch { print("Guarded positive control failed"); exit(1) }
+                print("All missing or mismatched mutation guards refused; valid controls and account snapshots passed")
+                return
+            }
             if args.contains("--epochidentitytest") {
                 let epochs = MailboxActionEpochs()
                 let ticket = epochs.ticket(accountID: account.id, mailbox: "INBOX")
@@ -1306,11 +1383,11 @@ enum SelfTest {
                 if args.contains("--copyuid-no-message-id") { message.messageID = "" }
                 do {
                     let destination = try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive",
-                        expectedValidity: 7, messageID: message.messageID)
+                        expectedValidity: 7, messageID: message.messageID, actionTicket: fixtureTicket())
                     guard let destination, destination == MailboxUIDIdentity(mailbox: "Archive", validity: 9, uid: 42) else {
                         print("Missing or incorrect undo receipt"); exit(1)
                     }
-                    let record = ArchiveUndoRecord(message: message, destination: destination)
+                    let record = ArchiveUndoRecord(message: message, destination: destination, actionTicket: fixtureTicket("Archive"))
                     do {
                         try IMAPSession.undoMove(record, account: account, password: "test")
                         guard !args.contains("--undo-reset") else { print("Undo mutated a reset mailbox"); exit(1) }
@@ -1323,9 +1400,9 @@ enum SelfTest {
             if args.contains("--movevaliditytest") {
                 let expected: UInt64? = args.contains("--unknown-generation") ? nil : 7
                 let operations: [() throws -> Void] = [
-                    { try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: expected) },
-                    { _ = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: expected) },
-                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: expected) },
+                    { try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: expected, actionTicket: fixtureTicket()) },
+                    { _ = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: expected, actionTicket: fixtureTicket()) },
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: expected, actionTicket: fixtureTicket()) },
                 ]
                 for operation in operations {
                     do {
@@ -1343,7 +1420,7 @@ enum SelfTest {
             }
             if args.contains("--movemissing") {
                 do {
-                    try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7)
+                    try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7, actionTicket: fixtureTicket())
                     fatalError("Missing message was reported as moved")
                 } catch {
                     guard error.localizedDescription.contains("no longer") else { fatalError("Unexpected failure: \(error)") }
@@ -1352,8 +1429,8 @@ enum SelfTest {
                 }
             }
             do {
-                try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7)
-                let result = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: 7)
+                try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7, actionTicket: fixtureTicket())
+                let result = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: 7, actionTicket: fixtureTicket())
                 if args.contains("--movefail") {
                     guard result.moved.isEmpty, result.failed == [2, 3] else { fatalError("Unexpected failure result") }
                 } else {
@@ -1443,14 +1520,16 @@ enum SelfTest {
         a.imapHost = "127.0.0.1"; a.imapPort = port; a.imapSecurity = .none
         a.smtpHost = "127.0.0.1"; a.smtpPort = port + 1; a.smtpSecurity = .none
         do {
-            let snap = try IMAPSession.inbox(a, "pw")
+            let result = try IMAPSession.sync(a, "pw", mailbox: "INBOX", role: .inbox, known: nil)
+            let snap = InboxSnapshot(messages: result.fetched, unseen: result.unseen)
             print("unseen:", snap.unseen)
                 print("Diagnostic message count: \(snap.messages.count)")
             for m in snap.messages {
                 _ = try IMAPSession.body(a, "pw", uid: m.uid)
                 print("Body fetched; content omitted from diagnostics")
             }
-            try IMAPSession.trash(a, "pw", uid: snap.messages[0].uid)
+            let fixtureTicket = MailboxActionEpochs().ticket(accountID: a.id, mailbox: "INBOX")
+            try IMAPSession.trash(a, "pw", uid: snap.messages[0].uid, expectedValidity: result.uidValidity, actionTicket: fixtureTicket)
             print("trash ok")
             let raw = MIME.build(from: "me@test.dev", to: ["you@test.dev"], cc: [], subject: "Héllo wörld", body: "Hi there\nsecond line", inReplyTo: nil)
             try SMTP.send(a, "pw", from: "me@test.dev", to: ["you@test.dev"], raw: raw)

@@ -11,7 +11,7 @@ Target build 2. Phase 0b is closed and Phase 1 is approved. Resume at the next u
 - [x] 2d HTML attack corpus and fixes — html_corpus_test.py reproduces srcset request before fix and blocks hostile WebKit requests after; release build and full local regressions passed
 - [x] 2e Credential audit, backup warning and FileVault guidance — credential_storage_test.py; encrypted-history backup regression failed before normalization/re-encryption, then release build and full local regressions passed
 - [x] 3a Surfaced persistence/index errors and directory fsync — storage_integrity_test.py, phase1_journal_test.py, backup_recovery_test.py and actual-model write-failure/relaunch tests; release build and full local regressions passed
-- [ ] 3b Complete mutation guards and visible refusal
+- [x] 3b Complete mutation guards and visible refusal — mutation_guard_test.py; missing/mismatched tickets, account removal, active reset and silent undo expiry failed before fixes; release build and full local regressions passed
 - [ ] 3c Partial COPY/STORE/EXPUNGE safe retry
 - [ ] 3d Capability-stripped Dovecot and ambiguous undo refusal
 - [ ] 3e Answered/deleted/keyword flag reconciliation and empty expunge

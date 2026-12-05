@@ -68,6 +68,9 @@ class Handler(socketserver.StreamRequestHandler):
                             header = f'From: fixture@example.test\r\nSubject: Fixture\r\nMessage-ID: <{message_id}@example.test>\r\n\r\n'
                             send(f'* {uid} FETCH (UID {uid} FLAGS () BODY[HEADER.FIELDS ()] {{{len(header)}}}\r\n{header})\r\n')
                     send(f'{tag} OK fetch\r\n')
+                elif upper.startswith('UID STORE '):
+                    self.server.mutations += 1
+                    send(f'{tag} OK flags\r\n')
                 elif upper == 'LOGOUT':
                     return
                 else:
@@ -86,7 +89,7 @@ class Server(socketserver.ThreadingTCPServer):
 def fixture(count, delay):
     with Server(('127.0.0.1', 0), Handler) as server:
         server.count, server.delay = count, delay
-        server.selects = server.active = server.maximum = 0
+        server.selects = server.active = server.maximum = server.mutations = 0
         server.idle_entries = []
         server.fetch_completed = []
         server.omit_headers = False
@@ -164,6 +167,19 @@ class ModelTests(unittest.TestCase):
             self.run_scenario('fast-during-all', slow, fast)
             self.assertEqual(len(fast.fetch_completed), 2)
             self.assertLess(fast.fetch_completed[-1], slow.fetch_completed[0])
+
+    def test_bulk_refuses_uids_during_invalidation(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('during-reset', slow, fast)
+            self.assertEqual(slow.mutations, 0)
+
+    def test_expired_undo_is_visible(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('expired-undo', slow, fast)
+
+    def test_account_removal_invalidates_queued_actions(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('removed-account-epoch', slow, fast)
 
     def test_wake_burst_catches_up_once(self):
         with fixture(100, 0.3) as slow, fixture(100, 0) as fast:
