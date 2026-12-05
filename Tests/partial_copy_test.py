@@ -35,6 +35,7 @@ class Handler(socketserver.StreamRequestHandler):
                     return True
             return False
         selected = 'INBOX'
+        selected_snapshot = None
         send('* OK disposable partial-copy fixture\r\n')
         try:
             for line in self.rfile:
@@ -46,6 +47,7 @@ class Handler(socketserver.StreamRequestHandler):
                     if upper.startswith(('SELECT ', 'EXAMINE ')):
                         selected = shlex.split(command)[1]
                         box = self.server.boxes[selected]
+                        selected_snapshot = copy.deepcopy(box)
                         next_uid = self.server.next_uid if selected == 'Archive' else max(box, default=0) + 1
                         send(f'* {len(box)} EXISTS\r\n* OK [UIDVALIDITY {self.server.generations[selected]}] generation\r\n* OK [UIDNEXT {next_uid}] next\r\n')
                     elif upper == 'CAPABILITY':
@@ -62,6 +64,8 @@ class Handler(socketserver.StreamRequestHandler):
                             wanted = {uid for uid in wanted if expected in box[uid]['id'].lower()}
                         send('* SEARCH' + ''.join(f' {uid}' for uid in sorted(wanted)) + '\r\n')
                     elif upper.startswith('UID FETCH '):
+                        if selected == 'Archive' and self.server.stale_selected_view:
+                            box = selected_snapshot
                         requested = uid_set(command.split()[2], maximum)
                         for sequence, uid in enumerate(sorted(box), 1):
                             if uid not in requested:
@@ -134,11 +138,12 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 class PartialCopyTests(unittest.TestCase):
-    def exercise(self, point, bulk=False, split_retry=False, fault=None, mutation=None, copyuid=True):
+    def exercise(self, point, bulk=False, split_retry=False, fault=None, mutation=None, copyuid=True, stale_selected_view=False):
         with Server(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory(prefix='ackmail-partial-copy-') as directory:
             server.lock = threading.RLock()
             server.drop, server.dropped = point, False
             server.copyuid = copyuid
+            server.stale_selected_view = stale_selected_view
             server.next_uid = 42
             server.generations = {'INBOX': 7, 'Archive': 9}
             server.boxes = {'INBOX': {1: {'id': '<fixture-1@example.test>', 'flags': set()},
@@ -164,6 +169,8 @@ class PartialCopyTests(unittest.TestCase):
             try:
                 uids = [1, 3] if bulk else [1]
                 first = attempt(uids, fault)
+                if stale_selected_view:
+                    self.assertEqual(first, "succeeded", "Destination view did not discover the newly copied message")
                 if mutation:
                     with server.lock:
                         if mutation == 'destination-generation':
@@ -217,6 +224,9 @@ class PartialCopyTests(unittest.TestCase):
         for mutation in ('destination-generation', 'source-flags', 'missing-copy', 'ambiguous-copy', 'substring-copy'):
             with self.subTest(mutation=mutation):
                 self.exercise('copy-before-ack', mutation=mutation)
+
+    def test_destination_view_is_refreshed_after_copy(self):
+        self.exercise(None, stale_selected_view=True)
 
     def test_missing_copyuid_uses_unique_exact_header(self):
         self.exercise(None, copyuid=False)

@@ -11,6 +11,7 @@ extension SelfTest {
             let validity: UInt64
             let uids: [UInt32]
             let messageIDs: [String]
+            let refuseMoves: Bool?
         }
         let url = URL(fileURLWithPath: configPath).resolvingSymlinksInPath()
         let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
@@ -35,10 +36,30 @@ extension SelfTest {
         }
         let ids = Dictionary(zip(config.uids, config.messageIDs), uniquingKeysWith: { first, _ in first })
         var output: [String: Any] = ["mode": config.mode, "guard_triggered": false]
-        switch config.mode {
-        case "single", "undo":
+        if config.refuseMoves == true && ["single", "bulk", "undo"].contains(config.mode) {
+            if config.mode == "bulk" {
+                let result = try IMAPSession.moveMany(account, password, uids: config.uids, from: config.source,
+                    to: config.destination, expectedValidity: config.validity, messageIDs: ids, actionTicket: fixtureTicket(config.source))
+                guard result.moved.isEmpty, Set(result.failed) == Set(config.uids) else { throw MailError("Unsafe bulk move was not refused.") }
+            } else {
+                do {
+                    _ = try IMAPSession.move(account, password, uid: config.uids[0], from: config.source,
+                        to: config.destination, expectedValidity: config.validity, messageID: config.messageIDs[0], actionTicket: fixtureTicket(config.source))
+                    throw MailError("Unsafe move was not refused.")
+                } catch {
+                    guard error.localizedDescription.contains("does not support a safe move") else { throw error }
+                }
+            }
+            output["guard_triggered"] = true
+        } else { switch config.mode {
+        case "single", "undo", "undo-zero", "undo-multiple":
             let identity = try IMAPSession.move(account, password, uid: config.uids[0], from: config.source,
                 to: config.destination, expectedValidity: config.validity, messageID: config.messageIDs[0], actionTicket: fixtureTicket(config.source))
+            if config.mode.hasPrefix("undo-"), identity == nil {
+                output["guard_triggered"] = true
+                break
+            }
+            guard !config.mode.hasPrefix("undo-") else { throw MailError("An ambiguous undo identity was accepted.") }
             guard let identity else { throw MailError("Move did not produce a verifiable destination identity.") }
             output["destination_validity"] = identity.validity
             output["destination_uid"] = identity.uid
@@ -102,7 +123,7 @@ extension SelfTest {
             }
             output["guard_triggered"] = true
         default: throw MailError("Unknown Dovecot fixture mode.")
-        }
+        } }
         output["status"] = "PASS"
         print(String(decoding: try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys]), as: UTF8.self))
     }

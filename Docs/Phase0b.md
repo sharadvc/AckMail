@@ -140,3 +140,40 @@ Docker, Colima and Lima command-line tools were installed for this verification.
 ### rc1 interrupted COPY regression
 
 `Tests/partial_copy_test.py` reproduced eight assertions failing before the fix: duplicate copies after lost acknowledgements, split-batch retry duplication and a missing crash receipt boundary. The six current tests cover six disconnect boundaries, before-COPY safe refusal, bulk-to-single retry, SIGKILL after durable COPYUID, missing COPYUID recovery, destination generation changes, source flag conflicts, missing/ambiguous/substring Message-ID matches and unrelated deleted-message preservation. These are loopback mock results, not real-provider certification.
+
+### rc1 capability-stripped live Dovecot verification
+
+Disposable Dovecot 2.4.5, pinned image `sha256:6b9904b24238f93539a54e409a0b93afe19fe03775844102a17b45a79e2d4ff5`; loopback only, no saved accounts or Keychain reads. `Tests/dovecot_live_test.py` changes server `imap_capability` using the captured default capability list, rather than assuming provider capabilities. Each run deletes its container. The no-copyuid variant strips only COPYUID response codes in the fixture proxy; other operations reach Dovecot. COPYUID counts below are upstream responses; hidden=yes means AckMail received none.
+
+| Environment | Scenario | Result | COPYUID upstream / hidden | Fallback searches | Guard |
+| --- | --- | --- | --- | --- | --- |
+| default | single | PASS | 1 / no | 0 | no |
+| default | bulk | PASS | 1 / no | 0 | no |
+| default | read | PASS | 0 / no | 0 | no |
+| default | undo | PASS | 2 / no | 0 | no |
+| default | guard | PASS | 0 / no | 0 | yes |
+| default | epoch | PASS | 0 / no | 0 | yes |
+| no-move | single | PASS | 1 / no | 0 | no |
+| no-move | bulk | PASS | 1 / no | 0 | no |
+| no-move | read | PASS | 0 / no | 0 | no |
+| no-move | undo | PASS | 2 / no | 0 | no |
+| no-move | guard | PASS | 0 / no | 0 | yes |
+| no-move | epoch | PASS | 0 / no | 0 | yes |
+| neither | single | PASS | 0 / no | 0 | yes |
+| neither | bulk | PASS | 0 / no | 0 | yes |
+| neither | read | PASS | 0 / no | 0 | no |
+| neither | undo | PASS | 0 / no | 0 | yes |
+| neither | guard | PASS | 0 / no | 0 | yes |
+| neither | epoch | PASS | 0 / no | 0 | yes |
+| no-copyuid | single | PASS | 1 / yes | 1 | no |
+| no-copyuid | bulk | PASS | 1 / yes | 3 | no |
+| no-copyuid | read | PASS | 0 / yes | 0 | no |
+| no-copyuid | undo | PASS | 2 / yes | 1 | no |
+| no-copyuid | guard | PASS | 0 / yes | 0 | yes |
+| no-copyuid | epoch | PASS | 0 / yes | 0 | yes |
+| no-copyuid | undo-zero | PASS | 1 / yes | 1 | yes |
+| no-copyuid | undo-multiple | PASS | 1 / yes | 1 | yes |
+
+With neither MOVE nor UIDPLUS, single/bulk/archive requests refuse without any mutation; mark-read still works. With MOVE hidden and UIDPLUS retained, COPY + targeted STORE/UID EXPUNGE and undo complete. Missing/duplicate Message-ID fallback leaves the completed native move in the destination and refuses to create an undo identity. A substring-only search hit also refuses exact-header validation (`IdentityTests.test_substring_search_is_not_an_exact_identity`, failed before the fix). A stale selected destination view failed the first live legacy move; reopening EXAMINE after COPY fixes it, proved by `PartialCopyTests.test_destination_view_is_refreshed_after_copy` (failed before fix) and the no-move Dovecot run. Forced generation reset and queued local-reset guards make zero mutation commands in every variant. Real providers remain unverified.
+
+Reproduce: run the default fixture with `--output /tmp/ackmail-rc1-dovecot-default.json`, then pass `--variant no-move` or `--variant neither --baseline /tmp/ackmail-rc1-dovecot-default.json` (both variants require the baseline argument). Use `--variant no-copyuid` for response-omission/undo ambiguity coverage. All require the explicit disposable `--docker-host`.

@@ -30,6 +30,11 @@ class Handler(socketserver.StreamRequestHandler):
                 send(f'* SEARCH {uid}\r\n')
             elif command.startswith('UID SEARCH HEADER '):
                 send('* SEARCH 42\r\n')
+            elif command.startswith('UID FETCH '):
+                header = ('Message-ID: ' + self.server.header + '\r\n\r\n').encode()
+                send(f'* 1 FETCH (UID 42 FLAGS () BODY[HEADER.FIELDS (MESSAGE-ID)] {{{len(header)}}}\r\n')
+                self.wfile.write(header)
+                send(')\r\n')
             elif command.startswith('UID MOVE 1 '):
                 if self.server.copyuid:
                     reply = 'OK [COPYUID 9 1 42] moved'
@@ -51,9 +56,9 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 class IdentityTests(unittest.TestCase):
-    def exercise(self, copyuid, reset, empty_id=False):
+    def exercise(self, copyuid, reset, empty_id=False, header="<original@example.test>"):
         with Server(('127.0.0.1', 0), Handler) as server:
-            server.copyuid, server.reset = copyuid, reset
+            server.copyuid, server.reset, server.header = copyuid, reset, header
             server.archive_selects = 0
             server.commands, server.lock = [], threading.Lock()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -65,8 +70,8 @@ class IdentityTests(unittest.TestCase):
                 if empty_id:
                     command.append('--copyuid-no-message-id')
                 result = subprocess.run(command, capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(sum(c.startswith('UID MOVE 42 ') for c in server.commands), 0 if reset else 1, server.commands)
+                self.assertEqual(result.returncode, 0 if header == "<original@example.test>" else 1, result.stdout + result.stderr)
+                self.assertEqual(sum(c.startswith('UID MOVE 42 ') for c in server.commands), 0 if reset or header != "<original@example.test>" else 1, server.commands)
                 self.assertEqual(sum(c.startswith('UID SEARCH HEADER ') for c in server.commands), 0 if copyuid else 1)
             finally:
                 server.shutdown()
@@ -88,6 +93,9 @@ class IdentityTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_substring_search_is_not_an_exact_identity(self):
+        self.exercise(False, False, header="<original@example.test>.different")
 
     def test_copyuid_receipt_without_message_id(self):
         self.exercise(True, False, True)

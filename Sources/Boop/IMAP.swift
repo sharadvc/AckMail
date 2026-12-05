@@ -879,6 +879,12 @@ final class IMAPSession {
             // Save COPYUID evidence immediately, including when Message-ID is
             // absent. A later verification failure must not lose that receipt.
             if mapped.count == fresh.count { try MoveCopyReceiptStore.save(records, lease: lease, confirmed: true) }
+            // A selected read-only connection can retain its pre-COPY view.
+            // Reopen it before searching/fetching the new UIDs, and confirm the
+            // destination generation again before allowing source removal.
+            guard try target.destinationGeneration(destination).validity == generation.validity else {
+                throw MailError("The destination generation changed during the copy. The source was preserved.")
+            }
             for uid in fresh where records[uid]?.identity == nil {
                 guard var record = records[uid] else { throw MailError("Missing move recovery information.") }
                 record.identity = try target.recoverCopyIdentity(record)
@@ -942,7 +948,11 @@ final class IMAPSession {
         guard let matches = searchUIDs(in: responses), matches.count <= 1 else {
             throw MailError("The message identity is ambiguous.")
         }
-        return matches.first.map { MailboxUIDIdentity(mailbox: mailbox, validity: validity, uid: $0) }
+        guard let uid = matches.first else { return nil }
+        guard let candidate = try s.copyInfo([uid])[uid], candidate.messageID == messageID else {
+            throw MailError("The message identity could not be verified exactly.")
+        }
+        return MailboxUIDIdentity(mailbox: mailbox, validity: validity, uid: uid)
     }
 
     static func undoMove(_ record: ArchiveUndoRecord, account: Account, password: String) throws {

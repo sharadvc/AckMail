@@ -32,6 +32,7 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         with socket.create_connection(('127.0.0.1', self.server.upstream_port), timeout=10) as upstream:
             peers = {self.request: upstream, upstream: self.request}
             pending = {self.request: b'', upstream: b''}
+            rewrite_buffer = b''
             while True:
                 ready, _, _ = select.select(list(peers), [], [], 30)
                 if not ready:
@@ -47,18 +48,26 @@ class ProxyHandler(socketserver.BaseRequestHandler):
                         with self.server.lock:
                             if peer is upstream:
                                 self.server.copyuid += len(re.findall(rb'\[COPYUID [0-9]+ [0-9:,]+ [0-9:,]+\]', line, re.I))
-                            elif re.match(rb'\S+ UID SEARCH HEADER Message-ID ', line, re.I):
+                            elif re.match(rb'\S+ UID SEARCH (?:UID [0-9:* ,]+ )?HEADER Message-ID ', line, re.I):
                                 self.server.fallback += 1
                             elif re.match(rb'\S+ UID (?:STORE|MOVE|COPY|EXPUNGE) ', line, re.I):
                                 self.server.mutations += 1
-                    peers[peer].sendall(data)
+                    if peer is upstream and self.server.hide_copyuid:
+                        # Synthetic COPYUID omission only; fixture messages are CRLF text.
+                        # Keep stream buffering intact until complete lines arrive.
+                        rewrite_buffer += data
+                        lines = rewrite_buffer.split(b'\r\n')
+                        rewrite_buffer = lines.pop()
+                        data = b''.join(re.sub(rb'(?i)^(\S+ OK) \[COPYUID [0-9]+ [0-9:,]+ [0-9:,]+\]', rb'\1', line) + b'\r\n' for line in lines)
+                    if data:
+                        peers[peer].sendall(data)
 
 
 class Proxy(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def run(docker_host, image):
+def run(docker_host, image, variant="default", baseline=None):
     docker = ['docker', '--host', docker_host]
     name = 'ackmail-phase0b-' + uuid.uuid4().hex[:12]
     container = None
@@ -70,7 +79,15 @@ def run(docker_host, image):
         ], text=True).strip()
         with tempfile.TemporaryDirectory(prefix='ackmail-dovecot-config-') as config_dir:
             config_path = Path(config_dir) / '99-ackmail.conf'
-            config_path.write_text('auth_allow_cleartext = yes\n')
+            configuration = 'auth_allow_cleartext = yes\n'
+            if variant in ('no-move', 'neither'):
+                assert baseline, 'A captured default capability report is required'
+                caps = json.loads(Path(baseline).read_text())['capabilities']
+                stripped = {'MOVE'} if variant == 'no-move' else {'MOVE', 'UIDPLUS'}
+                caps = [cap for cap in caps if cap.upper() not in stripped]
+                assert all(re.fullmatch(r'[A-Za-z0-9=+._-]+', cap) for cap in caps)
+                configuration += 'imap_capability = ' + ' '.join(caps) + '\n'
+            config_path.write_text(configuration)
             subprocess.run(docker + ['cp', str(config_path), container + ':/etc/dovecot/conf.d/99-ackmail.conf'], check=True)
         subprocess.run(docker + ['start', container], check=True, stdout=subprocess.DEVNULL)
         info = json.loads(subprocess.check_output(docker + ['inspect', container], text=True))[0]
@@ -89,6 +106,10 @@ def run(docker_host, image):
                     raise
                 time.sleep(0.25)
         capabilities = checked(*client.capability())[0].decode().split()
+        if variant in ('no-move', 'neither'):
+            assert 'MOVE' not in capabilities, capabilities
+        if variant == 'neither':
+            assert 'UIDPLUS' not in capabilities, capabilities
         version = subprocess.check_output(docker + ['exec', container, 'dovecot', '--version'], text=True).strip()
         image_id = info['Image']
 
@@ -96,6 +117,7 @@ def run(docker_host, image):
             proxy.upstream_port = port
             proxy.lock = threading.Lock()
             proxy.copyuid = proxy.fallback = proxy.mutations = 0
+            proxy.hide_copyuid = variant == "no-copyuid"
             thread = threading.Thread(target=proxy.serve_forever, daemon=True)
             thread.start()
             try:
@@ -128,7 +150,8 @@ def run(docker_host, image):
                     client.unselect()
                     return rows
 
-                for mode in ('single', 'bulk', 'read', 'undo', 'guard', 'epoch'):
+                modes = ('single', 'bulk', 'read', 'undo', 'guard', 'epoch') + (('undo-zero', 'undo-multiple') if variant == 'no-copyuid' else ())
+                for mode in modes:
                     source, destination = prefix + '-' + mode, prefix + '-' + mode + '-Archive'
                     create(source)
                     create(destination)
@@ -140,23 +163,33 @@ def run(docker_host, image):
                         new_validity, new_uids, new_ids = seed(source)
                         assert new_validity != validity, 'Dovecot did not change UIDVALIDITY'
                         assert new_uids == uids, 'Fixture must reuse the old UIDs'
+                    if mode == 'undo-multiple':
+                        seed(destination)
                     before_source, before_destination = state(source), state(destination)
+                    supplied_ids = ids if mode != 'undo-zero' else ['<missing@example.test>'] * len(ids)
                     with proxy.lock:
                         before = proxy.copyuid, proxy.fallback, proxy.mutations
                     config = dict(port=proxy.server_address[1], mode=mode, source=source,
-                                  destination=destination, validity=validity, uids=uids, messageIDs=ids)
+                                  destination=destination, validity=validity, uids=uids, messageIDs=supplied_ids, refuseMoves=variant == "neither")
                     config_file = Path(directory) / 'dovecot-fixture.json'
                     config_file.write_text(json.dumps(config))
                     child = subprocess.run([str(ROOT / '.build/release/AckMail'), '--selftest', '--dovecot-fixture', str(config_file)],
                                            capture_output=True, text=True, timeout=45)
-                    assert child.returncode == 0, child.stdout + child.stderr
+                    assert child.returncode == 0, (child.stdout + child.stderr, dict(copyuid=proxy.copyuid, fallback=proxy.fallback, mutations=proxy.mutations))
                     row = json.loads(child.stdout.strip().splitlines()[-1])
                     after_source, after_destination = state(source), state(destination)
                     with proxy.lock:
                         copyuid = proxy.copyuid - before[0]
                         fallback = proxy.fallback - before[1]
                         mutations = proxy.mutations - before[2]
-                    if mode == 'single':
+                    if variant == 'neither' and mode in ('single', 'bulk', 'undo'):
+                        assert after_source == before_source and after_destination == before_destination
+                        assert row['guard_triggered'] and mutations == 0
+                    elif mode in ('undo-zero', 'undo-multiple'):
+                        assert set(after_source) == set(ids[1:])
+                        assert set(after_destination) == ({ids[0]} if mode == 'undo-zero' else set(ids))
+                        assert row['guard_triggered'] and mutations == 1 and fallback > 0
+                    elif mode == 'single':
                         assert set(after_source) == set(ids[1:]) and set(after_destination) == {ids[0]}
                     elif mode == 'bulk':
                         assert not after_source and set(after_destination) == set(ids)
@@ -167,13 +200,13 @@ def run(docker_host, image):
                         assert after_source == before_source and after_destination == before_destination
                     if mode in ('guard', 'epoch'):
                         assert row['guard_triggered'] and mutations == 0
-                    row.update(copyuid_responses=copyuid, fallback_searches=fallback, mutation_commands=mutations)
+                    row.update(copyuid_responses=copyuid, copyuid_hidden=proxy.hide_copyuid, fallback_searches=fallback, mutation_commands=mutations)
                     results.append(row)
                     print(json.dumps(row, sort_keys=True), flush=True)
             finally:
                 proxy.shutdown()
                 thread.join()
-        return dict(provider='Local Dovecot container', version=version, image_id=image_id,
+        return dict(provider='Local Dovecot container', variant=variant, version=version, image_id=image_id,
                     capabilities=capabilities, results=results)
     finally:
         if container:
@@ -185,6 +218,8 @@ if __name__ == '__main__':
     parser.add_argument('--docker-host', required=True)
     parser.add_argument('--image', default='dovecot/dovecot@sha256:6b9904b24238f93539a54e409a0b93afe19fe03775844102a17b45a79e2d4ff5')
     parser.add_argument('--output', required=True)
+    parser.add_argument('--variant', choices=('default', 'no-move', 'neither', 'no-copyuid'), default='default')
+    parser.add_argument('--baseline')
     args = parser.parse_args()
-    report = run(args.docker_host, args.image)
+    report = run(args.docker_host, args.image, args.variant, args.baseline)
     Path(args.output).write_text(json.dumps(report, indent=2) + '\n')
