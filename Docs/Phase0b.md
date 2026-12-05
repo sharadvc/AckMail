@@ -80,3 +80,5 @@ Executed capture completed successfully for the three accounts in the current in
 Gmail additionally advertised LITERAL-; iCloud advertised XAPPLELITERAL. Neither is a claim of LITERAL+ support. Outlook and other provider types were not present in this inventory and remain unverified. Pre-auth Gmail advertised IDLE/X-GM-EXT-1; iCloud did not advertise IDLE until after authentication. This validates that capability checks must be authentication-stage-specific.
 
 First-use identity regression passed. A missing saved generation forces header refetch and discards unverified folder copies. Mutations reject missing generations and use a generation only after the cache journal commit. The model fixture verifies the committed generation on disk.
+
+Undo identity fixtures passed for COPYUID without a Message-ID, Message-ID fallback, and a destination reset after either identity was captured. Undo verifies the recorded destination generation and UID on the connection that performs the restore.

@@ -960,7 +960,7 @@ enum SelfTest {
         var account = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
         account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
         do {
-            let result = try IMAPSession.sync(account, "fixture", mailbox: "INBOX", role: .inbox, known: count)
+            let result = try IMAPSession.sync(account, "fixture", mailbox: "INBOX", role: .inbox, known: count, expectedValidity: 7)
             guard result.read[1] == true, result.flagged[1] == true,
                   result.read[2] == false, result.flagged[2] == false else {
                 print("FAIL: normal refresh omitted changed read or starred flags on old UIDs")
@@ -1188,6 +1188,27 @@ enum SelfTest {
         if let index = args.firstIndex(of: "--movetest"), args.count > index + 1, let port = Int(args[index + 1]) {
             var account = Account(preset: .custom, email: "test@example.test", username: "test")
             account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+            if args.contains("--undoidentitytest") {
+                var message = MailMessage(accountID: account.id, uid: 1, mailbox: "INBOX", role: .inbox,
+                    fromName: "Fixture", fromAddr: "fixture@example.test", subject: "", date: nil,
+                    isRead: false, messageID: "<original@example.test>", preview: "")
+                if args.contains("--copyuid-no-message-id") { message.messageID = "" }
+                do {
+                    let destination = try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive",
+                        expectedValidity: 7, messageID: message.messageID)
+                    guard let destination, destination == MailboxUIDIdentity(mailbox: "Archive", validity: 9, uid: 42) else {
+                        print("Missing or incorrect undo receipt"); exit(1)
+                    }
+                    let record = ArchiveUndoRecord(message: message, destination: destination)
+                    do {
+                        try IMAPSession.undoMove(record, account: account, password: "test")
+                        guard !args.contains("--undo-reset") else { print("Undo mutated a reset mailbox"); exit(1) }
+                    } catch {
+                        guard args.contains("--undo-reset") else { throw error }
+                    }
+                } catch { print("Undo identity test failed: \(error.localizedDescription)"); exit(1) }
+                return
+            }
             if args.contains("--movevaliditytest") {
                 let expected: UInt64? = args.contains("--unknown-generation") ? nil : 7
                 let operations: [() throws -> Void] = [

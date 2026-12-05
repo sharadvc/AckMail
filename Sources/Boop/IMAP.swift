@@ -698,29 +698,97 @@ final class IMAPSession {
     private func supportsMove() throws -> Bool { try serverCapabilities().contains("MOVE") }
 
     /// Copies to the destination first; only removes from the source once the copy succeeded.
-    static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String, expectedValidity: UInt64? = nil) throws {
+    @discardableResult
+    static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String,
+                     expectedValidity: UInt64? = nil, messageID: String = "") throws -> MailboxUIDIdentity? {
         let s = try IMAPSession(a, pw)
-        // The move result is already confirmed; do not block the UI on LOGOUT.
         defer { s.conn.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
         let matches = try s.command("UID SEARCH UID \(uid)")
-        guard let search = matches.first(where: { $0.head.uppercased().hasPrefix("* SEARCH") }) else {
-            throw MailError("The server could not verify that this message is still in the source folder.")
-        }
-        guard search.head.split(separator: " ").dropFirst(2).contains(where: { UInt32($0) == uid }) else {
+        guard let search = matches.first(where: { $0.head.uppercased().hasPrefix("* SEARCH") }),
+              search.head.split(separator: " ").dropFirst(2).contains(where: { UInt32($0) == uid }) else {
             throw MailError("This message is no longer in the source folder. Refresh and try again.")
         }
-        if try s.supportsMove() {
-            try s.command("UID MOVE \(uid) \(q(dest))")
-            return
+        let identities = try s.moveSelected(uids: [uid], to: dest)
+        return identities[uid] ?? (try? resolveIdentity(messageID: messageID, account: a, password: pw, mailbox: dest))
+    }
+
+    private func moveSelected(uids: [UInt32], to destination: String) throws -> [UInt32: MailboxUIDIdentity] {
+        let set = uids.map(String.init).joined(separator: ",")
+        let responses: [Resp]
+        if try supportsMove() {
+            responses = try command("UID MOVE \(set) \(Self.q(destination))")
+        } else {
+            guard try serverCapabilities().contains("UIDPLUS") else {
+                throw MailError("The server does not support a safe move for this mailbox.")
+            }
+            responses = try command("UID COPY \(set) \(Self.q(destination))")
         }
-        guard try s.serverCapabilities().contains("UIDPLUS") else {
-            throw MailError("The server does not support a safe move for this mailbox.")
+        let copyCompletion = lastCommandCompletion
+        var identities: [UInt32: MailboxUIDIdentity] = [:]
+        let lines = responses.map(\.head) + [copyCompletion ?? ""]
+        for line in lines {
+            guard let fields = line.captures(#"(?i)\[COPYUID (\d+) ([0-9:,]+) ([0-9:,]+)\]"#),
+                  let validity = UInt64(fields[1]), validity > 0,
+                  let sources = Self.expandUIDSet(fields[2], limit: uids.count),
+                  let targets = Self.expandUIDSet(fields[3], limit: uids.count),
+                  sources.count == targets.count, Set(sources) == Set(uids),
+                  Set(targets).count == targets.count else { continue }
+            for (source, target) in zip(sources, targets) {
+                identities[source] = MailboxUIDIdentity(mailbox: destination, validity: validity, uid: target)
+            }
         }
-        do { try s.command("UID COPY \(uid) \(q(dest))") }
-        catch { throw MailError("Couldn't copy to “\(dest)”, so nothing was moved. (\(error.localizedDescription))") }
-        try s.command("UID STORE \(uid) +FLAGS.SILENT (\\Deleted)")
-        try s.command("UID EXPUNGE \(uid)")
+        if !(try supportsMove()) {
+            try command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
+            try command("UID EXPUNGE \(set)")
+        }
+        return identities
+    }
+
+    private static func expandUIDSet(_ value: String, limit: Int) -> [UInt32]? {
+        var result: [UInt32] = []
+        for item in value.split(separator: ",") {
+            let bounds = item.split(separator: ":")
+            guard (1...2).contains(bounds.count), let start = UInt32(bounds[0]), start > 0,
+                  let end = UInt32(bounds.last!), end > 0 else { return nil }
+            let count = UInt64(max(start, end)) - UInt64(min(start, end)) + 1
+            guard count <= UInt64(max(0, limit - result.count)) else { return nil }
+            var uid = start
+            for index in 0..<Int(count) {
+                result.append(uid)
+                if index + 1 < Int(count) { uid = start <= end ? uid + 1 : uid - 1 }
+            }
+        }
+        return result
+    }
+
+    /// Resolves identity and generation on the same selected connection.
+    static func resolveIdentity(messageID: String, account: Account, password: String,
+                                mailbox: String) throws -> MailboxUIDIdentity? {
+        guard !messageID.isEmpty else { return nil }
+        let s = try IMAPSession(account, password)
+        defer { s.conn.close() }
+        let selected = try s.command("SELECT \(q(mailbox))")
+        let lines = selected.map(\.head) + [s.lastCommandCompletion ?? ""]
+        guard let validity = lines.compactMap({ $0.captures(#"(?i)\[UIDVALIDITY (\d+)\]"#).flatMap { UInt64($0[1]) } }).first,
+              validity > 0 else { throw MailError("The mailbox generation could not be verified.") }
+        let responses = try s.command("UID SEARCH HEADER Message-ID \(q(messageID))")
+        guard let matches = searchUIDs(in: responses), matches.count <= 1 else {
+            throw MailError("The message identity is ambiguous.")
+        }
+        return matches.first.map { MailboxUIDIdentity(mailbox: mailbox, validity: validity, uid: $0) }
+    }
+
+    static func undoMove(_ record: ArchiveUndoRecord, account: Account, password: String) throws {
+        let s = try IMAPSession(account, password)
+        defer { s.conn.close() }
+        try s.selectForMutation(record.destination.mailbox, expectedValidity: record.destination.validity)
+        let uid = record.destination.uid
+        let responses = try s.command("UID SEARCH UID \(uid)")
+        guard let matches = searchUIDs(in: responses), matches == [uid] else {
+            throw MailError("The moved message is no longer in its destination folder.")
+        }
+        _ = try s.moveSelected(uids: [uid], to: record.message.mailbox)
     }
 
     /// Revalidates a prepared UID set after user approval, before any copies/deletes are attempted.
@@ -744,37 +812,32 @@ final class IMAPSession {
     }
 
     /// Moves batches over one IMAP connection; used for bulk subscription cleanup.
-    static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String, expectedValidity: UInt64? = nil)
-        throws -> (moved: [UInt32], failed: [UInt32]) {
+    static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String,
+                         expectedValidity: UInt64? = nil, messageIDs: [UInt32: String] = [:])
+        throws -> (moved: [UInt32], failed: [UInt32], identities: [UInt32: MailboxUIDIdentity]) {
         let s = try IMAPSession(a, pw, deadline: 120)
         defer { s.conn.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
-        let nativeMove = try s.supportsMove()
-        if !nativeMove {
-            guard try s.serverCapabilities().contains("UIDPLUS") else {
-                throw MailError("The server does not support a safe move for this mailbox.")
-            }
-        }
-        let batches = stride(from: 0, to: uids.count, by: 100).map { Array(uids[$0..<min($0 + 100, uids.count)]) }
         var moved: [UInt32] = []
-        var failed: [UInt32] = []
-        for (index, batch) in batches.enumerated() {
-            let set = batch.sorted().map(String.init).joined(separator: ",")
+        var identities: [UInt32: MailboxUIDIdentity] = [:]
+        let unique = Array(Set(uids)).sorted()
+        for start in stride(from: 0, to: unique.count, by: 100) {
+            let batch = Array(unique[start..<min(start + 100, unique.count)])
             do {
-                if nativeMove {
-                    try s.command("UID MOVE \(set) \(q(dest))")
-                } else {
-                    try s.command("UID COPY \(set) \(q(dest))")
-                    try s.command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
-                    try s.command("UID EXPUNGE \(set)")
-                }
+                let receipt = try s.moveSelected(uids: batch, to: dest)
+                identities.merge(receipt) { _, new in new }
                 moved.append(contentsOf: batch)
             } catch {
-                failed.append(contentsOf: batches[index...].flatMap { $0 })
-                break
+                return (moved, Array(unique[start...]), identities)
             }
         }
-        return (moved, failed)
+        // Failure to recover an undo identity must never turn a confirmed move into a retry.
+        for uid in moved where identities[uid] == nil {
+            if let messageID = messageIDs[uid] {
+                identities[uid] = try? resolveIdentity(messageID: messageID, account: a, password: pw, mailbox: dest)
+            }
+        }
+        return (moved, [], identities)
     }
 
     /// Finds a copied message by its RFC Message-ID so the UI can offer a reliable archive undo.

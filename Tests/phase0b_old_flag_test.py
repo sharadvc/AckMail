@@ -29,7 +29,7 @@ class Handler(socketserver.StreamRequestHandler):
             elif upper.startswith('STATUS '):
                 send(f'* STATUS INBOX (UNSEEN {self.server.count - 1})\r\n{tag} OK status\r\n')
             elif upper.startswith('SELECT '):
-                send(f'* {self.server.count} EXISTS\r\n{tag} OK selected\r\n')
+                send(f'* {self.server.count} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK selected\r\n')
             elif upper.startswith('FETCH '):
                 start, end = map(int, upper.split()[1].split(':'))
                 for uid in range(start, end + 1):

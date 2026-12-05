@@ -305,12 +305,14 @@ final class AppModel: ObservableObject {
             guard let status = archiveUndoStatus, status != "Restoring archived messages…" else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 guard let self, self.archiveNoticeID == id else { return }
+                self.archiveUndoRecords = [:]
                 self.archiveUndoMessages = nil
                 self.archiveUndoStatus = nil
             }
         }
     }
     private var archiveNoticeID = UUID()
+    private var archiveUndoRecords: [String: ArchiveUndoRecord] = [:]
     private var undoMoveDestination: FolderRole = .archive
     private(set) var senderOpenCounts = UserDefaults.standard.dictionary(forKey: "senderOpenCounts") as? [String: Int] ?? [:]
     private var idleTasks: [UUID: Task<Void, Never>] = [:]
@@ -2647,8 +2649,9 @@ final class AppModel: ObservableObject {
             let password = pw(a)
             do {
                 let result = try await Self.background {
-                    try IMAPSession.moveMany(a, password, uids: messages.map(\.uid), from: mailbox, to: destination, expectedValidity: validities?[mailbox])
+                    try IMAPSession.moveMany(a, password, uids: messages.map(\.uid), from: mailbox, to: destination, expectedValidity: validities?[mailbox], messageIDs: Dictionary(messages.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { first, _ in first }))
                 }
+                rememberUndo(messages, identities: result.identities)
                 let movedUIDs = Set(result.moved)
                 let moved = messages.filter { movedUIDs.contains($0.uid) }
                 movedMessages.append(contentsOf: moved)
@@ -2670,6 +2673,16 @@ final class AppModel: ObservableObject {
 
     }
 
+    private func rememberUndo(_ messages: [MailMessage], identities: [UInt32: MailboxUIDIdentity]) {
+        for message in messages {
+            if let destination = identities[message.uid] {
+                archiveUndoRecords[message.id] = ArchiveUndoRecord(message: message, destination: destination)
+            } else {
+                archiveUndoRecords[message.id] = nil
+            }
+        }
+    }
+
     func undoArchive() async {
         guard let messages = archiveUndoMessages else { return }
         archiveUndoMessages = nil
@@ -2677,18 +2690,13 @@ final class AppModel: ObservableObject {
         let restoreNoticeID = archiveNoticeID
         var restored = 0
         var failed = 0
+        let records = archiveUndoRecords
+        archiveUndoRecords = [:]
         for message in messages {
-            guard let a = account(message.accountID), !message.messageID.isEmpty,
-                  let archive = folders[a.id]?.first(where: { $0.role == undoMoveDestination })?.name
-                    ?? (undoMoveDestination == .trash ? a.trashFolder : nil) else { failed += 1; continue }
+            guard let a = account(message.accountID), let record = records[message.id] else { failed += 1; continue }
             let password = pw(a)
             do {
-                try await Self.background {
-                    guard let uid = try IMAPSession.uid(messageID: message.messageID, account: a, password: password, mailbox: archive) else {
-                        throw MailError("Archived copy not found.")
-                    }
-                    try IMAPSession.move(a, password, uid: uid, from: archive, to: message.mailbox)
-                }
+                try await Self.background { try IMAPSession.undoMove(record, account: a, password: password) }
                 restored += 1
             } catch { failed += 1 }
         }
@@ -2798,13 +2806,14 @@ final class AppModel: ObservableObject {
                 let password = pw(a)
                 do {
                     let result = try await Self.background {
-                        try IMAPSession.moveMany(a, password, uids: group.map(\.uid), from: key.mailbox, to: dest, expectedValidity: validities[a.id]?[key.mailbox])
+                        try IMAPSession.moveMany(a, password, uids: group.map(\.uid), from: key.mailbox, to: dest, expectedValidity: validities[a.id]?[key.mailbox], messageIDs: Dictionary(group.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { first, _ in first }))
                     }
+                    rememberUndo(group, identities: result.identities)
                     let moved = Set(result.moved)
                     for m in group where moved.contains(m.uid) {
                         removeLocal(m, updateUI: false)
                         movedCount += 1
-                        if !m.messageID.isEmpty { movedForUndo.append(m) }
+                        if archiveUndoRecords[m.id] != nil { movedForUndo.append(m) }
                     }
                     failures += result.failed.count
                 } catch { failures += group.count }
@@ -2826,7 +2835,7 @@ final class AppModel: ObservableObject {
                     try await Self.background { try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validities[a.id]?[m.mailbox]) }
                     removeLocal(m, updateUI: false)
                     movedCount += 1
-                    if !m.messageID.isEmpty { movedForUndo.append(m) }
+                    if archiveUndoRecords[m.id] != nil { movedForUndo.append(m) }
                 }
             } catch { failures += 1 }
         } }
@@ -2865,11 +2874,12 @@ final class AppModel: ObservableObject {
         workingMessageIDs.insert(m.id)
         Task {
             do {
-                let password = try await Self.background {
+                let (password, receipt) = try await Self.background {
                     let password = Keychain.get(a.id.uuidString) ?? ""
-                    try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity)
-                    return password
+                    let receipt = try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity, messageID: m.messageID)
+                    return (password, receipt)
                 }
+                rememberUndo([m], identities: receipt.map { [m.uid: $0] } ?? [:])
                 // A refresh or backfill started before the move can finish later with a stale copy.
                 confirmedMoveUntil[m.id] = Date().addingTimeInterval(180)
                 removeLocal(m, updateUI: false)
@@ -2886,12 +2896,12 @@ final class AppModel: ObservableObject {
                 }
                 pendingMoveIDs.remove(m.id)
                 saveCache()
-                if [.archive, .trash].contains(role), !m.messageID.isEmpty {
+                if [.archive, .trash].contains(role), receipt != nil {
                     undoMoveDestination = role
                     archiveUndoMessages = [m]
                     archiveUndoStatus = role == .trash ? "Moved to Trash" : "Archived"
                 }
-                if ![.archive, .trash].contains(role) || m.messageID.isEmpty {
+                if ![.archive, .trash].contains(role) || receipt == nil {
                     showActionNotice("Moved to \(role.title)")
                 }
                 workingMessageIDs.remove(m.id)
@@ -4365,8 +4375,9 @@ extension AppModel {
                         let batch = Array(valid[start..<min(start + 1000, valid.count)])
                         do {
                             let outcome = try await Self.background {
-                                try IMAPSession.moveMany(account, password, uids: batch, from: group.mailbox, to: group.destination, expectedValidity: group.expectedValidity)
+                                try IMAPSession.moveMany(account, password, uids: batch, from: group.mailbox, to: group.destination, expectedValidity: group.expectedValidity, messageIDs: Dictionary(batch.compactMap { uid in undoByID["\(account.id.uuidString)-\(group.mailbox)-\(uid)"].map { (uid, $0.messageID) } }, uniquingKeysWith: { first, _ in first }))
                             }
+                            rememberUndo(batch.compactMap { undoByID["\(account.id.uuidString)-\(group.mailbox)-\($0)"] }, identities: outcome.identities)
                             moved += outcome.moved.count
                             failed += outcome.failed.count
                             let movedUIDs = Set(outcome.moved)
