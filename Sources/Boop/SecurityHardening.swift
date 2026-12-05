@@ -5,7 +5,8 @@ import Foundation
 enum SecretRedactor {
     private static let patterns: [(name: String, regex: NSRegularExpression)] = {
         let defs: [(String, String)] = [
-            ("API_KEY", #"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z\-]{16,})\b"#),
+            ("API_KEY", #"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z\-]{16,})\b"#),
+            ("BEARER_TOKEN", #"(?i)\b(Bearer)\s+([A-Za-z0-9._~+/\-]{20,}=*)"#),
             ("OTP_CODE", #"(?i)((?:verification|security|one[- ]time|login|sign[- ]in|auth(?:entication)?)\s+code|otp)\s*(?:is|:|#)?\s*([0-9]{4,8})\b"#),
             ("TEMP_PASSWORD", #"(?i)((?:temporary|one[- ]time|initial)\s+password|reset\s+token)\s*(?:is|:)\s*(\S{6,64})"#)
         ]
@@ -42,19 +43,31 @@ enum EncryptedHistoryStore {
     private static let keyID = "ackmail.aiHistoryKey.v1"
     private static let magic = Data("ACKENC1:".utf8)
 
-    private static func symmetricKey(overrideKeyData: Data? = nil) -> SymmetricKey {
+    private static let keyLock = NSLock()
+    private static var cachedKey: SymmetricKey?
+
+    private static func symmetricKey(overrideKeyData: Data? = nil, createIfMissing: Bool) throws -> SymmetricKey {
         if let overrideKeyData { return SymmetricKey(data: overrideKeyData) }
-        if let stored = Keychain.get(keyID), let data = Data(base64Encoded: stored), data.count == 32 {
-            return SymmetricKey(data: data)
+        keyLock.lock(); defer { keyLock.unlock() }
+        if let cachedKey { return cachedKey }
+        if let stored = try Keychain.read(keyID) {
+            guard let data = Data(base64Encoded: stored), data.count == 32 else {
+                throw MailError("The AI history encryption key is invalid.")
+            }
+            let key = SymmetricKey(data: data)
+            cachedKey = key
+            return key
         }
+        guard createIfMissing else { throw MailError("The AI history encryption key is missing from Keychain.") }
         let fresh = SymmetricKey(size: .bits256)
         let raw = fresh.withUnsafeBytes { Data($0) }
-        try? Keychain.set(raw.base64EncodedString(), for: keyID)
+        try Keychain.set(raw.base64EncodedString(), for: keyID)
+        cachedKey = fresh
         return fresh
     }
 
     static func encrypt(_ plaintext: Data, overrideKeyData: Data? = nil) throws -> Data {
-        let key = symmetricKey(overrideKeyData: overrideKeyData)
+        let key = try symmetricKey(overrideKeyData: overrideKeyData, createIfMissing: true)
         let sealed = try AES.GCM.seal(plaintext, using: key)
         guard let combined = sealed.combined else { throw MailError("Could not seal AI history.") }
         return magic + combined
@@ -64,7 +77,7 @@ enum EncryptedHistoryStore {
         if data.starts(with: magic) {
             let payload = data.dropFirst(magic.count)
             let box = try AES.GCM.SealedBox(combined: payload)
-            let key = symmetricKey(overrideKeyData: overrideKeyData)
+            let key = try symmetricKey(overrideKeyData: overrideKeyData, createIfMissing: false)
             return (try AES.GCM.open(box, using: key), false)
         }
         // Legacy plaintext JSON -> caller can re-encrypt transparently
@@ -162,6 +175,14 @@ enum SecurityHardeningTests {
               redacted.contains("[REDACTED_API_KEY]"),
               redacted.contains("[REDACTED_TEMP_PASSWORD]") else {
             throw MailError("SecretRedactor failed: \(redacted) (count=\(count))")
+        }
+
+        let bearer = "Bearer abcdefghijklmnopqrstu+/=="
+        let stripe = "sk_live_abcdefghijklmnopqrstuvwxyz123456"
+        let protected = SecretRedactor.redact(bearer + " " + stripe)
+        guard protected.count == 2, !protected.redacted.contains("abcdefghijklmnopqrstu"),
+              !protected.redacted.contains(stripe), !protected.redacted.contains("+/==") else {
+            throw MailError("Bearer or Stripe token was not fully redacted")
         }
 
         // 2. AES-GCM encryption at rest + plaintext migration

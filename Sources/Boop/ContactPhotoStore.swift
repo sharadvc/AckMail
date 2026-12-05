@@ -12,11 +12,20 @@ extension Notification.Name {
 final class ContactPhotoStore {
     static let shared = ContactPhotoStore()
     private let lock = NSLock()
-    private var contactCache: [String: NSImage] = [:]
+    private let contactCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 300
+        return c
+    }()
     private var contactMisses = Set<String>()
     // NSCache auto-evicts under memory pressure; use it for network-fetched images.
-    private let gravatarCache = NSCache<NSString, NSImage>()
+    private let gravatarCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 300
+        return c
+    }()
     private var gravatarMisses = Set<String>()
+    private static let maxMissEntries = 5_000
     private var gravatarInflight: [String: [(NSImage?) -> Void]] = [:]
     private let contactQueue = DispatchQueue(label: "com.sharad.boop.contact-photos", qos: .utility)
     private let gravatarQueue = DispatchQueue(label: "com.sharad.boop.gravatar", qos: .utility)
@@ -66,7 +75,7 @@ final class ContactPhotoStore {
         let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return nil }
         lock.lock()
-        if let image = contactCache[key] { lock.unlock(); return image }
+        if let image = contactCache.object(forKey: key as NSString) { lock.unlock(); return image }
         if allowGravatar {
             let hash = gravatarHash(key)
             if let img = gravatarCache.object(forKey: hash as NSString) { lock.unlock(); return img }
@@ -81,7 +90,7 @@ final class ContactPhotoStore {
 
         // 1. Fast path: check in-memory contact cache & misses without touching any queue
         lock.lock()
-        if let image = contactCache[key] { lock.unlock(); completion(image); return }
+        if let image = contactCache.object(forKey: key as NSString) { lock.unlock(); completion(image); return }
         let knownContactMiss = contactMisses.contains(key)
         lock.unlock()
 
@@ -90,7 +99,7 @@ final class ContactPhotoStore {
             contactQueue.async { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
-                if let image = self.contactCache[key] {
+                if let image = self.contactCache.object(forKey: key as NSString) {
                     self.lock.unlock()
                     DispatchQueue.main.async { completion(image) }
                     return
@@ -112,10 +121,11 @@ final class ContactPhotoStore {
                 let image = data.flatMap(NSImage.init(data:))
                 self.lock.lock()
                 if let image {
-                    self.contactCache[key] = image
+                    self.contactCache.setObject(image, forKey: key as NSString)
                     self.lock.unlock()
                     DispatchQueue.main.async { completion(image) }
                 } else {
+                    if self.contactMisses.count >= Self.maxMissEntries { self.contactMisses.removeAll(keepingCapacity: false) }
                     self.contactMisses.insert(key)
                     self.lock.unlock()
                     if allowGravatar { self.fetchGravatar(key: key, completion: completion) }
@@ -127,6 +137,13 @@ final class ContactPhotoStore {
         } else {
             DispatchQueue.main.async { completion(nil) }
         }
+    }
+
+    /// Fetch only Gravatar: callers have already decided whether to consult Contacts.
+    func gravatarImage(for email: String, completion: @escaping (NSImage?) -> Void) {
+        let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { completion(nil); return }
+        fetchGravatar(key: key, completion: completion)
     }
 
     private func gravatarHash(_ email: String) -> String {
@@ -163,7 +180,10 @@ final class ContactPhotoStore {
             }
             self.lock.lock()
             if let image { self.gravatarCache.setObject(image, forKey: hash as NSString) }
-            else { self.gravatarMisses.insert(hash) }
+            else {
+                if self.gravatarMisses.count >= Self.maxMissEntries { self.gravatarMisses.removeAll(keepingCapacity: false) }
+                self.gravatarMisses.insert(hash)
+            }
             let callbacks = self.gravatarInflight.removeValue(forKey: hash) ?? []
             self.lock.unlock()
             DispatchQueue.main.async { callbacks.forEach { $0(image) } }
@@ -181,7 +201,11 @@ final class ContactPhotoStore {
 final class BrandLogoStore {
     static let shared = BrandLogoStore()
     private let lock = NSLock()
-    private let memory = NSCache<NSString, NSImage>()
+    private let memory: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 400
+        return c
+    }()
     private var misses: [String: Date] = [:]
     private var inflight: [String: [(NSImage?) -> Void]] = [:]
     private let ioQueue = DispatchQueue(label: "com.sharad.boop.brand-logos", qos: .utility)
@@ -224,10 +248,28 @@ final class BrandLogoStore {
         "tldrnewsletter.com": "tldr.tech"
     ]
 
+    /// Only DNS names are accepted from message headers. Reject URL syntax,
+    /// IP literals and malformed labels before constructing a request or cache path.
+    static func isValidLogoDomain(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, let tld = labels.last, tld.count >= 2,
+              (tld.lowercased().hasPrefix("xn--") || tld.unicodeScalars.allSatisfy({ (65...90).contains($0.value) || (97...122).contains($0.value) })) else { return false }
+        return labels.allSatisfy { label in
+            guard !label.isEmpty, label.utf8.count <= 63,
+                  label.first != "-", label.last != "-" else { return false }
+            return label.unicodeScalars.allSatisfy {
+                (65...90).contains($0.value) || (97...122).contains($0.value) ||
+                (48...57).contains($0.value) || $0.value == 45
+            }
+        }
+    }
+
     /// Registrable domain: "mail.beehiiv.com" → "beehiiv.com", "communications.sbi.bank.in" → "sbi.co.in".
     static func registrableDomain(fromEmail email: String) -> String? {
         guard let at = email.lastIndex(of: "@") else { return nil }
         let host = email[email.index(after: at)...].lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "<> \t\n"))
+        guard isValidLogoDomain(host) else { return nil }
         if let mapped = domainAliases[host] { return mapped }
         let labels = host.split(separator: ".").map(String.init)
         guard labels.count >= 2 else { return nil }
@@ -244,6 +286,7 @@ final class BrandLogoStore {
     }
 
     func image(forDomain domain: String, completion: @escaping (NSImage?) -> Void) {
+        guard Self.isValidLogoDomain(domain) else { completion(nil); return }
         if let hit = memory.object(forKey: domain as NSString) { completion(hit); return }
         lock.lock()
         if let missed = misses[domain], Date().timeIntervalSince(missed) < 3600 { lock.unlock(); completion(nil); return }
@@ -265,8 +308,7 @@ final class BrandLogoStore {
             let candidates = [
                 "https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://\(domain)&size=128",
                 "https://www.google.com/s2/favicons?domain=\(domain)&sz=128",
-                "https://icons.duckduckgo.com/ip3/\(domain).ico",
-                "https://\(domain)/apple-touch-icon.png"
+                "https://icons.duckduckgo.com/ip3/\(domain).ico"
             ].compactMap(URL.init(string:))
             self.fetch(candidates[...], domain: domain) { image, data in
                 if let image, let data {

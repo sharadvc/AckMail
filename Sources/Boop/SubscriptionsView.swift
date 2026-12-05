@@ -145,7 +145,7 @@ struct SubscriptionsView: View {
             let subID = subscription.id
             Task {
                 try? await Task.sleep(for: .seconds(2.4))
-                withAnimation(.easeOut(duration: 0.25)) {
+                _ = withAnimation(.easeOut(duration: 0.25)) {
                     recentlyUnsubscribedIDs.remove(subID)
                 }
             }

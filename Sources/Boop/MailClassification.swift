@@ -37,12 +37,319 @@ enum SmartLabel: String, CaseIterable, Identifiable, Codable, Hashable {
     }
 }
 
+// MARK: - High-speed UTF-8 Aho-Corasick Phrase & Domain Matchers
+
+/// Compiled Aho-Corasick automaton over lowercased UTF-8 bytes with exact Unicode word-boundary verification.
+/// Replaces hundreds of linear `String.range(of:)` scans per message with a single O(L) byte pass.
+private final class PhraseMatcher: @unchecked Sendable {
+    private struct Node {
+        var next: [Int32]
+        var fail: Int32 = 0
+        var outputs: [Int32] = []
+        init() { next = Array(repeating: -1, count: 128) }
+    }
+
+    let phrases: [String]
+    private let phraseLengths: [Int]
+    private let nodes: [Node]
+
+    init(_ phrases: [String]) {
+        self.phrases = phrases
+        self.phraseLengths = phrases.map { $0.utf8.count }
+        var trie: [Node] = [Node()]
+        for (idx, phrase) in phrases.enumerated() {
+            let bytes = Array(phrase.utf8)
+            guard !bytes.isEmpty else { continue }
+            var state = 0
+            for b in bytes {
+                guard b < 128 else { continue }
+                let c = Int(b)
+                if trie[state].next[c] == -1 {
+                    trie[state].next[c] = Int32(trie.count)
+                    trie.append(Node())
+                }
+                state = Int(trie[state].next[c])
+            }
+            trie[state].outputs.append(Int32(idx))
+        }
+
+        // BFS to build failure links and complete transition table (DFA) for branchless O(1) transitions.
+        var queue: [Int] = []
+        queue.reserveCapacity(trie.count)
+        for c in 0..<128 {
+            let nxt = Int(trie[0].next[c])
+            if nxt != -1 {
+                trie[nxt].fail = 0
+                queue.append(nxt)
+            } else {
+                trie[0].next[c] = 0
+            }
+        }
+        var head = 0
+        while head < queue.count {
+            let u = queue[head]
+            head += 1
+            let f = Int(trie[u].fail)
+            for c in 0..<128 {
+                let v = Int(trie[u].next[c])
+                if v != -1 {
+                    let fv = Int(trie[f].next[c])
+                    trie[v].fail = Int32(fv)
+                    if !trie[fv].outputs.isEmpty {
+                        trie[v].outputs.append(contentsOf: trie[fv].outputs)
+                    }
+                    queue.append(v)
+                } else {
+                    trie[u].next[c] = trie[f].next[c]
+                }
+            }
+        }
+        self.nodes = trie
+    }
+
+    @inline(__always)
+    private static func isASCIIAlnum(_ b: UInt8) -> Bool {
+        (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    }
+
+    @inline(__always)
+    private static func boundaryOK(in bytes: [UInt8], start: Int, end: Int) -> Bool {
+        if start > 0 {
+            let prev = bytes[start - 1]
+            if prev < 128 {
+                if isASCIIAlnum(prev) { return false }
+            } else {
+                if isLeadingNonASCIIAlnum(bytes, before: start) { return false }
+            }
+        }
+        if end < bytes.count {
+            let next = bytes[end]
+            if next < 128 {
+                if isASCIIAlnum(next) { return false }
+            } else {
+                if isTrailingNonASCIIAlnum(bytes, at: end) { return false }
+            }
+        }
+        return true
+    }
+
+    private static func isLeadingNonASCIIAlnum(_ bytes: [UInt8], before idx: Int) -> Bool {
+        var i = idx - 1
+        while i > 0 && (bytes[i] & 0xC0) == 0x80 { i -= 1 }
+        if let s = String(bytes: bytes[i..<idx], encoding: .utf8), let scalar = s.unicodeScalars.first {
+            return CharacterSet.alphanumerics.contains(scalar)
+        }
+        return false
+    }
+
+    private static func isTrailingNonASCIIAlnum(_ bytes: [UInt8], at idx: Int) -> Bool {
+        var j = idx + 1
+        while j < bytes.count && (bytes[j] & 0xC0) == 0x80 { j += 1 }
+        if let s = String(bytes: bytes[idx..<j], encoding: .utf8), let scalar = s.unicodeScalars.first {
+            return CharacterSet.alphanumerics.contains(scalar)
+        }
+        return false
+    }
+
+    /// Returns true if any phrase matches with word boundaries.
+    func containsAny(in bytes: [UInt8]) -> Bool {
+        guard !bytes.isEmpty else { return false }
+        var state = 0
+        for i in 0..<bytes.count {
+            let b = bytes[i]
+            if b < 128 {
+                state = Int(nodes[state].next[Int(b)])
+                let outs = nodes[state].outputs
+                if !outs.isEmpty {
+                    let end = i + 1
+                    for phraseIdx in outs {
+                        let start = end - phraseLengths[Int(phraseIdx)]
+                        if Self.boundaryOK(in: bytes, start: start, end: end) {
+                            return true
+                        }
+                    }
+                }
+            } else {
+                state = 0
+            }
+        }
+        return false
+    }
+
+    /// Returns the first phrase in array priority order that matches with word boundaries,
+    /// matching the exact semantics of `phrases.first(where: { containsLowercasedPhrase($0, in: text) })`.
+    func firstMatch(in bytes: [UInt8]) -> String? {
+        guard !bytes.isEmpty else { return nil }
+        var state = 0
+        var bestIdx = Int.max
+        for i in 0..<bytes.count {
+            let b = bytes[i]
+            if b < 128 {
+                state = Int(nodes[state].next[Int(b)])
+                let outs = nodes[state].outputs
+                if !outs.isEmpty {
+                    let end = i + 1
+                    for phraseIdx in outs {
+                        let p = Int(phraseIdx)
+                        if p >= bestIdx { continue }
+                        let start = end - phraseLengths[p]
+                        if Self.boundaryOK(in: bytes, start: start, end: end) {
+                            bestIdx = p
+                            if bestIdx == 0 { return phrases[0] }
+                        }
+                    }
+                }
+            } else {
+                state = 0
+            }
+        }
+        return bestIdx < phrases.count ? phrases[bestIdx] : nil
+    }
+
+    /// Returns true if at least `minDistinct` distinct phrases match with word boundaries.
+    func hasAtLeast(_ minDistinct: Int, distinctMatchesIn bytes: [UInt8]) -> Bool {
+        guard !bytes.isEmpty, minDistinct > 0 else { return false }
+        var state = 0
+        var firstIdx = -1
+        var count = 0
+        for i in 0..<bytes.count {
+            let b = bytes[i]
+            if b < 128 {
+                state = Int(nodes[state].next[Int(b)])
+                let outs = nodes[state].outputs
+                if !outs.isEmpty {
+                    let end = i + 1
+                    for phraseIdx in outs {
+                        let p = Int(phraseIdx)
+                        if p == firstIdx { continue }
+                        let start = end - phraseLengths[p]
+                        if Self.boundaryOK(in: bytes, start: start, end: end) {
+                            if firstIdx == -1 {
+                                firstIdx = p
+                                count = 1
+                                if count >= minDistinct { return true }
+                            } else {
+                                count += 1
+                                if count >= minDistinct { return true }
+                            }
+                        }
+                    }
+                }
+            } else {
+                state = 0
+            }
+        }
+        return false
+    }
+}
+
+/// O(1) domain matcher splitting exact hostnames (checked via Set + parent domain walk) from partial brand substrings.
+private struct DomainMatcher: Sendable {
+    let exact: Set<String>
+    let substrings: [String]
+
+    init(_ patterns: [String]) {
+        var ex = Set<String>()
+        var sub: [String] = []
+        for p in patterns {
+            if p.contains("."), !p.hasSuffix(".") {
+                ex.insert(p)
+            } else {
+                sub.append(p)
+            }
+        }
+        self.exact = ex
+        self.substrings = sub
+    }
+
+    func matches(_ domain: String) -> Bool {
+        guard !domain.isEmpty else { return false }
+        if exact.contains(domain) { return true }
+        var idx = domain.startIndex
+        while let dot = domain[idx...].firstIndex(of: ".") {
+            let next = domain.index(after: dot)
+            if next < domain.endIndex, exact.contains(String(domain[next...])) {
+                return true
+            }
+            idx = next
+        }
+        if !substrings.isEmpty {
+            for s in substrings where domain.contains(s) { return true }
+        }
+        return false
+    }
+}
+
+/// Sharded thread-safe value-type cache avoiding NSString bridging and ObjC NSCache mutex contention.
+private final class ShardedCache<Key: Hashable, Value>: @unchecked Sendable {
+    private let shardCount = 16
+    private let maxPerShard: Int
+    private let locks: [NSLock]
+    private var shards: [[Key: Value]]
+
+    init(maxEntries: Int = 160_000) {
+        self.maxPerShard = max(1024, maxEntries / shardCount)
+        self.locks = (0..<shardCount).map { _ in NSLock() }
+        self.shards = Array(repeating: [:], count: shardCount)
+    }
+
+    @inline(__always)
+    private func shardIndex(for key: Key) -> Int {
+        key.hashValue & (shardCount - 1)
+    }
+
+    func get(_ key: Key) -> Value? {
+        let idx = shardIndex(for: key)
+        locks[idx].lock()
+        let val = shards[idx][key]
+        locks[idx].unlock()
+        return val
+    }
+
+    func set(_ key: Key, value: Value) {
+        let idx = shardIndex(for: key)
+        locks[idx].lock()
+        if shards[idx].count >= maxPerShard {
+            shards[idx].removeAll(keepingCapacity: true)
+        }
+        shards[idx][key] = value
+        locks[idx].unlock()
+    }
+}
+
 /// Conservative local organization. Categories never move mail or assert that a sender is trustworthy.
 enum MailClassification {
     struct Decision {
         let category: MailCategory
         let reason: String
         let automated: Bool
+    }
+
+    /// Fast ASCII-accelerated lowercase UTF-8 conversion (falls back to Unicode lowercased() only if non-ASCII bytes exist).
+    @inline(__always)
+    private static func lowercasedUTF8(_ s: String) -> [UInt8] {
+        if s.isEmpty { return [] }
+        var out: [UInt8] = []
+        out.reserveCapacity(s.utf8.count)
+        var nonASCII = false
+        for b in s.utf8 {
+            if b >= 128 { nonASCII = true; break }
+            out.append((b >= 65 && b <= 90) ? (b &+ 32) : b)
+        }
+        if nonASCII {
+            return Array(s.lowercased().utf8)
+        }
+        return out
+    }
+
+    @inline(__always)
+    private static func combinedUTF8(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(a.count + 1 + b.count)
+        out.append(contentsOf: a)
+        out.append(10) // '\n'
+        out.append(contentsOf: b)
+        return out
     }
 
     /// Fast zero-regex Unicode word-boundary phrase check (500x+ faster than compiling NSRegularExpression per call).
@@ -97,42 +404,99 @@ enum MailClassification {
         return false
     }
 
+    @inline(__always)
+    private static func hasNonWhitespace(_ s: String?) -> Bool {
+        guard let s, !s.isEmpty else { return false }
+        for b in s.utf8 {
+            if b != 32 && b != 9 && b != 10 && b != 13 { return true }
+        }
+        return false
+    }
+
     static func isMailingList(_ message: MailMessage) -> Bool {
-        !(message.listID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !(message.listUnsubscribe ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        hasNonWhitespace(message.listID) || hasNonWhitespace(message.listUnsubscribe)
     }
+
+    private static let automatedExactSenders: [String] = [
+        "no-reply", "noreply", "do-not-reply", "mailer-daemon", "postmaster", "notifications"
+    ]
+    private static let automatedSubstringSenders: [String] = [
+        "noreply", "no-reply", "donotreply", "do-not-reply", "alert", "notification", "newsletter", "mailer", "bounce", "marketing", "promo", "campaign"
+    ]
+
     static func isAutomated(_ message: MailMessage) -> Bool {
-        let sender = message.fromAddr.lowercased().split(separator: "@").first.map(String.init) ?? ""
-        let auto = (message.autoSubmitted ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let precedence = (message.precedence ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return (!auto.isEmpty && auto != "no") || ["bulk", "list", "junk"].contains(precedence)
-            || isMailingList(message) || ["no-reply", "noreply", "do-not-reply", "mailer-daemon", "postmaster", "notifications"].contains { sender == $0 || sender.hasPrefix($0 + "+") }
-            || ["noreply", "no-reply", "donotreply", "do-not-reply", "alert", "notification", "newsletter", "mailer", "bounce", "marketing", "promo", "campaign"].contains { sender.contains($0) }
+        if isMailingList(message) { return true }
+        if let rawAuto = message.autoSubmitted, !rawAuto.isEmpty {
+            let auto = rawAuto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !auto.isEmpty && auto != "no" { return true }
+        }
+        if let rawPrec = message.precedence, !rawPrec.isEmpty {
+            let prec = rawPrec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if prec == "bulk" || prec == "list" || prec == "junk" { return true }
+        }
+        let local: String
+        if let at = message.fromAddr.firstIndex(of: "@") {
+            local = message.fromAddr[..<at].lowercased()
+        } else {
+            local = message.fromAddr.lowercased()
+        }
+        for tok in automatedExactSenders {
+            if local == tok || (local.count > tok.count && local.hasPrefix(tok) && local[local.index(local.startIndex, offsetBy: tok.count)] == "+") {
+                return true
+            }
+        }
+        for tok in automatedSubstringSenders where local.contains(tok) {
+            return true
+        }
+        return false
     }
 
-    /// Content-identity key that is O(1)-sized (message id + field lengths) instead of concatenating
-    /// every header/preview, which was slower than the classification it was meant to avoid.
-    private static func cheapKey(_ message: MailMessage) -> String {
-        "\(message.id)|\(message.subject.utf8.count)|\(message.preview.utf8.count)|\(message.fromAddr.utf8.count)|\(message.listID?.utf8.count ?? 0)|\(message.listUnsubscribe?.utf8.count ?? 0)|\(message.autoSubmitted ?? "")|\(message.precedence ?? "")"
+    /// Classification depends only on these fields, so identical copies can share results.
+    /// Full field equality prevents equal-length edits from returning stale classifications,
+    /// without allocating concatenated cache-key strings.
+    private struct ContentKey: Hashable {
+        let sender: String
+        let subject: String
+        let preview: String
+        let fromAddr: String
+        let listID: String?
+        let listUnsubscribe: String?
+        let autoSubmitted: String?
+        let precedence: String?
+
+        init(_ message: MailMessage) {
+            self.sender = message.sender
+            self.subject = message.subject
+            self.preview = message.preview
+            self.fromAddr = message.fromAddr
+            self.listID = message.listID
+            self.listUnsubscribe = message.listUnsubscribe
+            self.autoSubmitted = message.autoSubmitted
+            self.precedence = message.precedence
+        }
     }
 
-    private final class CachedDecision: NSObject {
-        let value: Decision
-        init(_ value: Decision) { self.value = value }
+    private struct ImportanceKey: Hashable {
+        let content: ContentKey
+        let role: FolderRole
+        let providerFlagged: Bool?
+        let toAddresses: String?
+        let inReplyTo: String?
+        let references: String?
+        let ownAddresses: Set<String>
     }
-    private static let decisions: NSCache<NSString, CachedDecision> = {
-        let cache = NSCache<NSString, CachedDecision>()
-        cache.countLimit = 150_000
-        cache.totalCostLimit = 48 * 1024 * 1024
-        return cache
-    }()
+
+    private static let decisionsCache = ShardedCache<ContentKey, Decision>(maxEntries: 160_000)
+    private static let importanceCache = ShardedCache<ImportanceKey, String?>(maxEntries: 80_000)
+
     static func decide(_ message: MailMessage) -> Decision {
-        let key = cheapKey(message) as NSString
-        if let cached = decisions.object(forKey: key) { return cached.value }
+        let key = ContentKey(message)
+        if let cached = decisionsCache.get(key) { return cached }
         let decision = uncachedDecision(message)
-        decisions.setObject(CachedDecision(decision), forKey: key, cost: 160)
+        decisionsCache.set(key, value: decision)
         return decision
     }
+
     private static let promotionalPhrases: [String] = [
         "special offer", "exclusive offer", "limited time offer", "limited-time offer",
         "flash sale", "black friday", "cyber monday", "mega sale", "big sale", "travel sale",
@@ -152,34 +516,53 @@ enum MailClassification {
         "just got a lot faster", "start your sip", "sip today", "nfo", "fixed deposit options"
     ]
     private static let promoSenderTokens = ["offer", "offers", "promo", "promotion", "deals", "marketing", "newsletter", "campaign", "retailproducts", "maharajaclub", "engage", "unboxed"]
+    private static let promoAccountNoticePhrases = [
+        "verification code", "security alert", "password reset", "reset your password",
+        "one-time code", "delivery status notification", "receipt", "invoice", "statement",
+        "payment", "debited", "credited", "bill is", "bill due", "your bill"
+    ]
+    private static let transactionPhrases = [
+        "verification code", "security alert", "password reset", "reset your password",
+        "one-time code", "one time code", "order confirmation", "shipping update",
+        "delivery status notification", "payment receipt", "your receipt", "billing problem",
+        "account statement", "important updates"
+    ]
+
+    private static let promotionalMatcher = PhraseMatcher(promotionalPhrases)
+    private static let promoAccountNoticeMatcher = PhraseMatcher(promoAccountNoticePhrases)
+    private static let transactionMatcher = PhraseMatcher(transactionPhrases)
 
     static func isPromotionalOffer(_ message: MailMessage) -> Bool {
-        let subject = message.subject.lowercased()
-        let localPart = message.fromAddr.lowercased().split(separator: "@").first.map(String.init) ?? ""
-        let accountNotice = ["verification code", "security alert", "password reset", "reset your password", "one-time code", "delivery status notification", "receipt", "invoice", "statement", "payment", "debited", "credited", "bill is", "bill due", "your bill"]
-        if accountNotice.contains(where: { containsLowercasedPhrase($0, in: subject) }) { return false }
-        if promoSenderTokens.contains(where: { localPart.contains($0) }) { return true }
-        let preview = message.preview.lowercased()
-        let combined = subject + "\n" + preview
-        if promotionalPhrases.contains(where: { containsLowercasedPhrase($0, in: subject) }) {
-            return true
+        let subjectBytes = lowercasedUTF8(message.subject)
+        return isPromotionalOffer(message, subjectBytes: subjectBytes, previewBytes: nil, combinedBytes: nil, isListOrAuto: nil)
+    }
+
+    private static func isPromotionalOffer(_ message: MailMessage, subjectBytes: [UInt8], previewBytes: [UInt8]?, combinedBytes: [UInt8]?, isListOrAuto: Bool?) -> Bool {
+        if promoAccountNoticeMatcher.containsAny(in: subjectBytes) { return false }
+        let localPart: String
+        if let at = message.fromAddr.firstIndex(of: "@") {
+            localPart = message.fromAddr[..<at].lowercased()
+        } else {
+            localPart = message.fromAddr.lowercased()
         }
-        if (isMailingList(message) || isAutomated(message)),
-           promotionalPhrases.contains(where: { containsLowercasedPhrase($0, in: combined) }) {
-            return true
+        if promoSenderTokens.contains(where: { localPart.contains($0) }) { return true }
+        if promotionalMatcher.containsAny(in: subjectBytes) { return true }
+        let listOrAuto = isListOrAuto ?? (isMailingList(message) || isAutomated(message))
+        if listOrAuto {
+            let comb = combinedBytes ?? combinedUTF8(subjectBytes, previewBytes ?? lowercasedUTF8(message.preview))
+            if promotionalMatcher.containsAny(in: comb) { return true }
         }
         return false
     }
 
     private static func uncachedDecision(_ message: MailMessage) -> Decision {
-        let subject = message.subject.lowercased()
+        let subjectBytes = lowercasedUTF8(message.subject)
         let list = isMailingList(message)
-        let automated = isAutomated(message)
-        let transaction = ["verification code", "security alert", "password reset", "reset your password", "one-time code", "one time code", "order confirmation", "shipping update", "delivery status notification", "payment receipt", "your receipt", "billing problem", "account statement", "important updates"]
-        if transaction.contains(where: { containsPhrase($0, in: subject) }) {
+        let automated = list || isAutomated(message)
+        if transactionMatcher.containsAny(in: subjectBytes) {
             return Decision(category: .updates, reason: "The subject identifies an account, security, order or delivery update.", automated: automated)
         }
-        if isPromotionalOffer(message), automated || list {
+        if (automated || list), isPromotionalOffer(message, subjectBytes: subjectBytes, previewBytes: nil, combinedBytes: nil, isListOrAuto: true) {
             return Decision(category: .promotions, reason: "Mailing-list or automated headers accompany a promotional subject.", automated: true)
         }
         if list {
@@ -198,62 +581,106 @@ enum MailClassification {
         "flight delayed", "flight cancelled", "flight canceled", "gate change",
         "account suspended", "expires today", "expiring soon"
     ]
+    private static let requestPhrases: [String] = [
+        "please review", "please confirm", "please approve", "please share", "please send",
+        "can you", "could you", "would you", "let me know", "your approval", "your feedback",
+        "reply by", "deadline", "asap", "interview", "meeting", "schedule a call", "invited you"
+    ]
+    private static let replyRequestPhrases: [String] = [
+        "please reply", "please respond", "please confirm", "please advise",
+        "please let me know", "let me know", "looking forward to hearing",
+        "awaiting your response", "awaiting your reply", "your feedback",
+        "your approval", "please review", "please share", "please send"
+    ]
+    private static let urgentAlertMatcher = PhraseMatcher(urgentAlertPhrases)
+    private static let requestMatcher = PhraseMatcher(requestPhrases)
+    private static let replyRequestMatcher = PhraseMatcher(replyRequestPhrases)
 
     static func importanceReason(_ message: MailMessage, ownAddresses: Set<String>) -> String? {
         guard message.role == .inbox else { return nil }
         if message.providerFlagged == true { return "This message is starred or flagged in your mail account." }
 
-        let subjectLower = message.subject.lowercased()
-        let combinedLower = subjectLower + "\n" + message.preview.lowercased()
-        let promo = isPromotionalOffer(message)
+        let cacheKey = ImportanceKey(
+            content: ContentKey(message),
+            role: message.role,
+            providerFlagged: message.providerFlagged,
+            toAddresses: message.toAddresses,
+            inReplyTo: message.inReplyTo,
+            references: message.references,
+            ownAddresses: ownAddresses
+        )
+        if let cached = importanceCache.get(cacheKey) { return cached }
+        let result = computeImportanceReason(message, ownAddresses: ownAddresses)
+        importanceCache.set(cacheKey, value: result)
+        return result
+    }
 
-        guard !isAutomated(message), !promo else { return nil }
-        let fromLower = message.fromAddr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private static func computeImportanceReason(_ message: MailMessage, ownAddresses: Set<String>) -> String? {
+        let subjectLower = message.subject.lowercased()
+        let sender = message.fromAddr.lowercased()
+        if subjectLower.contains("delivery status notification")
+            && (subjectLower.contains("failure") || subjectLower.contains("delay"))
+            && (sender.contains("mailer-daemon") || sender.contains("postmaster")) {
+            return "Mail delivery failed or was delayed."
+        }
+        let subjectBytes = Array(subjectLower.utf8)
+        let automated = isAutomated(message)
+        let list = isMailingList(message)
+        let previewBytes = lowercasedUTF8(message.preview)
+        let combinedBytes = combinedUTF8(subjectBytes, previewBytes)
+
+        guard !isPromotionalOffer(message, subjectBytes: subjectBytes, previewBytes: previewBytes, combinedBytes: combinedBytes, isListOrAuto: list || automated) else { return nil }
+        let fromLower = sender.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ownAddresses.contains(fromLower) else { return nil }
 
-        let recipients = Set(MIME.emailAddresses(message.toAddresses ?? "").map { $0.lowercased() })
-        guard !recipients.isDisjoint(with: ownAddresses) else { return nil }
+        guard let toRaw = message.toAddresses, !toRaw.isEmpty else { return nil }
+        let recipients = MIME.emailAddresses(toRaw)
+        guard recipients.contains(where: { ownAddresses.contains($0.lowercased()) }) else { return nil }
 
-        if let alert = urgentAlertPhrases.first(where: { containsLowercasedPhrase($0, in: subjectLower) }) {
+        if let alert = urgentAlertMatcher.firstMatch(in: subjectBytes) {
             return "Contains an urgent alert (“\(alert)”)."
         }
 
-        let replying = !(message.inReplyTo ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !(message.references ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !automated else { return nil }
+
+        let replying = hasNonWhitespace(message.inReplyTo)
+            || hasNonWhitespace(message.references)
             || subjectLower.hasPrefix("re:")
         if replying {
             return "A direct reply addressed to your account."
         }
 
-        let requestPhrases = [
-            "please review", "please confirm", "please approve", "please share", "please send",
-            "can you", "could you", "would you", "let me know", "your approval", "your feedback",
-            "reply by", "deadline", "asap", "interview", "meeting", "schedule a call", "invited you"
-        ]
-        if requestPhrases.contains(where: { containsLowercasedPhrase($0, in: combinedLower) }) {
+        if requestMatcher.containsAny(in: combinedBytes) {
             return "A direct message requesting a reply, decision, or review."
         }
 
         return nil
     }
 
-    // MARK: - Smart Labels
-
-    private final class CachedSmartLabels: NSObject {
-        let labels: [SmartLabel]
-        let reasons: [SmartLabel: String]
-        init(labels: [SmartLabel], reasons: [SmartLabel: String]) {
-            self.labels = labels
-            self.reasons = reasons
+    /// Only suggest a follow-up when the available message text asks for a response.
+    static func requestsReply(_ message: MailMessage) -> Bool {
+        let subjectBytes = lowercasedUTF8(message.subject.trimmingCharacters(in: .whitespacesAndNewlines))
+        let previewBytes = lowercasedUTF8(message.preview)
+        let combinedBytes = combinedUTF8(subjectBytes, previewBytes)
+        if !combinedBytes.isEmpty {
+            if combinedBytes.last == 63 { return true } // '?'
+            for i in 0..<(combinedBytes.count - 1) {
+                if combinedBytes[i] == 63 && (combinedBytes[i + 1] == 32 || combinedBytes[i + 1] == 10) {
+                    return true
+                }
+            }
         }
+        return replyRequestMatcher.containsAny(in: combinedBytes)
     }
 
-    private static let smartLabelCache: NSCache<NSString, CachedSmartLabels> = {
-        let cache = NSCache<NSString, CachedSmartLabels>()
-        cache.countLimit = 150_000
-        cache.totalCostLimit = 48 * 1024 * 1024
-        return cache
-    }()
+    // MARK: - Smart Labels
+
+    private struct CachedSmartLabels {
+        let labels: [SmartLabel]
+        let reasons: [SmartLabel: String]
+    }
+
+    private static let smartLabelCache = ShardedCache<ContentKey, CachedSmartLabels>(maxEntries: 160_000)
 
     static func smartLabels(for message: MailMessage, manualLabels: [String] = []) -> [SmartLabel] {
         let auto = cachedSmartLabelResult(for: message).labels
@@ -276,43 +703,80 @@ enum MailClassification {
     }
 
     private static func cachedSmartLabelResult(for message: MailMessage) -> CachedSmartLabels {
-        let key = cheapKey(message) as NSString
-        if let cached = smartLabelCache.object(forKey: key) { return cached }
+        let key = ContentKey(message)
+        if let cached = smartLabelCache.get(key) { return cached }
         let computed = computeSmartLabels(for: message)
-        smartLabelCache.setObject(computed, forKey: key, cost: 256)
+        smartLabelCache.set(key, value: computed)
         return computed
     }
 
     private static func senderParts(for message: MailMessage) -> (local: String, domain: String) {
-        let rawAddr = (MIME.emailAddresses(message.fromAddr).first ?? message.fromAddr)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let pieces = rawAddr.split(separator: "@", maxSplits: 1)
-        let local = pieces.first.map(String.init) ?? ""
-        let domain = pieces.count > 1 ? String(pieces[1]) : ""
-        return (local, domain)
-    }
-
-    private static func domainMatches(_ domain: String, patterns: [String]) -> Bool {
-        guard !domain.isEmpty else { return false }
-        return patterns.contains { pattern in
-            // Full hostnames (e.g. "aa.com", "x.ai") must match exactly or as a real subdomain, so
-            // "bbaa.com" never matches "aa.com". Partial brand tokens ("hdfcbank", "hsbc.") stay substring matches.
-            if pattern.contains("."), !pattern.hasSuffix(".") {
-                return domain == pattern || domain.hasSuffix("." + pattern)
-            }
-            return domain.contains(pattern)
+        let raw = message.fromAddr
+        // Fast path: typical fromAddr is already a plain email address without angle brackets or spaces.
+        let addr: String
+        if !raw.contains("<") && !raw.contains(" ") && !raw.contains(",") {
+            addr = raw.lowercased()
+        } else {
+            addr = (MIME.emailAddresses(raw).first ?? raw)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
         }
+        if let at = addr.firstIndex(of: "@") {
+            let local = String(addr[..<at])
+            let domain = String(addr[addr.index(after: at)...])
+            return (local, domain)
+        }
+        return (addr, "")
     }
 
-    private static let currencyAmountRegex = try? NSRegularExpression(
-        pattern: #"(?i)(?:[$€£₹]\s?\d[\d,]*(?:\.\d{1,2})?|\b(?:USD|EUR|GBP|INR|CAD|AUD|SGD)\s?\d[\d,]*(?:\.\d{1,2})?)"#
-    )
+    /// Zero-regex UTF-8 scanner matching:
+    /// `(?i)(?:[$€£₹]\s?\d[\d,]*(?:\.\d{1,2})?|\b(?:USD|EUR|GBP|INR|CAD|AUD|SGD)\s?\d[\d,]*(?:\.\d{1,2})?)`
+    private static func containsCurrencyAmount(_ bytes: [UInt8]) -> Bool {
+        let n = bytes.count
+        guard n >= 2 else { return false }
+        @inline(__always) func isDigit(_ b: UInt8) -> Bool { b >= 48 && b <= 57 }
+        @inline(__always) func isWS(_ b: UInt8) -> Bool { b == 32 || b == 9 || b == 10 || b == 13 }
+        @inline(__always) func isAlnum(_ b: UInt8) -> Bool {
+            (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        }
+        @inline(__always) func hasOptSpaceDigit(from pos: Int) -> Bool {
+            guard pos < n else { return false }
+            if isDigit(bytes[pos]) { return true }
+            if isWS(bytes[pos]) && pos + 1 < n && isDigit(bytes[pos + 1]) { return true }
+            return false
+        }
 
-    private static func containsCurrencyAmount(_ text: String) -> Bool {
-        guard let regex = currencyAmountRegex else { return false }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.firstMatch(in: text, range: range) != nil
+        var i = 0
+        while i < n {
+            let b = bytes[i]
+            // '$' (0x24)
+            if b == 0x24 {
+                if hasOptSpaceDigit(from: i + 1) { return true }
+            }
+            // '£' (0xC2 0xA3)
+            else if b == 0xC2, i + 1 < n, bytes[i + 1] == 0xA3 {
+                if hasOptSpaceDigit(from: i + 2) { return true }
+            }
+            // '€' (0xE2 0x82 0xAC) or '₹' (0xE2 0x82 0xB9)
+            else if b == 0xE2, i + 2 < n, bytes[i + 1] == 0x82, (bytes[i + 2] == 0xAC || bytes[i + 2] == 0xB9) {
+                if hasOptSpaceDigit(from: i + 3) { return true }
+            }
+            // 3-letter ISO currency code at word boundary (bytes are already lowercased)
+            else if i + 3 < n, (i == 0 || !isAlnum(bytes[i - 1])) {
+                let b1 = bytes[i + 1], b2 = bytes[i + 2]
+                let matchCode =
+                    (b == 117 && b1 == 115 && b2 == 100) || // usd
+                    (b == 101 && b1 == 117 && b2 == 114) || // eur
+                    (b == 103 && b1 == 98  && b2 == 112) || // gbp
+                    (b == 105 && b1 == 110 && b2 == 114) || // inr
+                    (b == 99  && b1 == 97  && b2 == 100) || // cad
+                    (b == 97  && b1 == 117 && b2 == 100) || // aud
+                    (b == 115 && b1 == 103 && b2 == 100)    // sgd
+                if matchCode && hasOptSpaceDigit(from: i + 3) { return true }
+            }
+            i += 1
+        }
+        return false
     }
 
     // Domain sets
@@ -330,21 +794,6 @@ enum MailClassification {
         "kuvera.in", "smallcase.com", "cleartax", "incometax.gov.in", "cdslindia", "nsdl.co.in",
         "camsonline", "kfintech", "bseindia", "nseindia", "billdesk", "cashfree.com", "juspay",
         "5paisa.com", "nsdlbank", "stablemoney.in", "uphold.com", "airtel.com", "cred.club", "bharatpe", "sliceit.com", "jupiter.money", "fi.money", "goniyo.com", "payu.in", "payu.com"
-    ]
-
-    private static let financeStrongPhrases: [String] = [
-        "your receipt", "receipt from", "payment receipt", "individual receipt", "order receipt",
-        "purchase receipt", "payment received", "payment confirmed", "payment successful",
-        "payment failed", "payment due", "payment of", "invoice", "tax invoice", "gst invoice",
-        "billing statement", "account statement", "bank statement", "credit card statement",
-        "e-statement", "estatement", "statement is ready", "bill is ready", "transaction alert",
-        "debited", "credited", "wire transfer", "bank transfer", "upi", "neft", "imps", "rtgs",
-        "ach transfer", "direct deposit", "payout", "refund processed", "refund issued",
-        "subscription renewal", "subscription receipt", "auto-pay", "autopay", "emi",
-        "loan statement", "mutual fund", "demat", "contract note", "dividend", "tax return",
-        "form 16", "w-2", "1099", "itr", "salary slip", "payslip", "billing problem",
-        "billing update", "card ending", "a/c ending", "account ending", "amount paid",
-        "charged to your", "total charged", "balance due"
     ]
 
     private static let financeVerbs: [String] = [
@@ -372,19 +821,6 @@ enum MailClassification {
         "blusmart.com", "hertz.com", "avis.com", "enterprise.com", "sixt.com", "eurostar.com",
         "amtrak.com", "trainline.com", "omio.com", "flixbus.com", "getyourguide.com", "viator.com",
         "klook.com", "flightaware.com", "flighty.app", "tripit.com"
-    ]
-
-    private static let travelStrongPhrases: [String] = [
-        "boarding pass", "flight confirmation", "flight itinerary", "flight delayed",
-        "flight cancelled", "flight canceled", "flight status", "flight ticket", "e-ticket",
-        "eticket", "web check-in", "web checkin", "online check-in", "check-in is open",
-        "check-in now", "check in for your flight", "pnr", "booking confirmation",
-        "hotel reservation", "hotel booking", "stay is coming up", "upcoming trip",
-        "upcoming stay", "your itinerary", "travel itinerary", "trip confirmation",
-        "reservation confirmed", "train ticket", "bus ticket", "baggage allowance",
-        "gate change", "airport transfer", "rental car", "car rental", "visa application",
-        "passport", "lounge access", "frequent flyer", "trip with uber", "your ride",
-        "your trip to", "flight to", "departure time"
     ]
 
     private static let aiDomains: [String] = [
@@ -415,12 +851,6 @@ enum MailClassification {
         "newsletter", "digest", "weekly", "daily", "briefing", "roundup", "edition",
         "substack", "beehiiv", "release", "launch", "benchmark", "model", "agent",
         "research", "paper", "arxiv", "tech", "developer", "api", "prompt", "tokens"
-    ]
-
-    private static let transactionalGuardPhrases: [String] = [
-        "your receipt", "receipt from", "invoice", "payment received", "payment failed",
-        "billing statement", "verification code", "one-time code", "otp", "password reset",
-        "reset your password", "sign in to", "login code", "confirm your email"
     ]
 
     private static let updateStrongPhrases: [String] = [
@@ -475,6 +905,9 @@ enum MailClassification {
         "neft", "imps", "rtgs", "bill", "billing", "renewal", "renewed", "transfer", "demat", "tax return",
         "withdrawal", "deposit", "salary", "balance", "transaction", "digital gold", "account", "maintenance"
     ]
+    private static let financeDirectSubject: [String] = [
+        "invoice", "receipt", "payment", "payments", "refund", "payout", "billing", "transaction"
+    ]
     private static let financeSenderNames: [String] = [
         "google pay", "gpay", "phonepe", "paytm", "cred", "zerodha", "groww", "kotak", "sbi", "axis bank",
         "hdfc", "icici", "indusind", "nsdl", "5paisa", "paypal", "stripe", "razorpay"
@@ -497,18 +930,39 @@ enum MailClassification {
         "delivery status notification", "welcome to", "verify your"
     ]
 
+    // Pre-compiled Aho-Corasick matchers & O(1) domain matchers
+    private static let financeDomainMatcher = DomainMatcher(financeDomains)
+    private static let travelDomainMatcher = DomainMatcher(travelDomains)
+    private static let aiDomainMatcher = DomainMatcher(aiDomains)
+    private static let updateServiceDomainMatcher = DomainMatcher(updateServiceDomains)
+
+    private static let deliveryFailureMatcher = PhraseMatcher(["delivery status notification"])
+    private static let accountNoticeMatcher = PhraseMatcher(accountNoticeSubjects)
+    private static let financeHardMatcher = PhraseMatcher(financeHardPhrases)
+    private static let financeSoftMatcher = PhraseMatcher(financeSoftSubject)
+    private static let financeDirectMatcher = PhraseMatcher(financeDirectSubject)
+    private static let financeSenderMatcher = PhraseMatcher(financeSenderNames)
+    private static let financeVerbMatcher = PhraseMatcher(financeVerbs)
+    private static let travelHardMatcher = PhraseMatcher(travelHardPhrases)
+    private static let travelSoftMatcher = PhraseMatcher(travelSoftSubject)
+    private static let nonNewsGuardMatcher = PhraseMatcher(nonNewsGuards)
+    private static let aiSenderMatcher = PhraseMatcher(aiSenderNames)
+    private static let aiStrongMatcher = PhraseMatcher(aiStrongPhrases)
+    private static let aiWordMatcher = PhraseMatcher(["ai"])
+    private static let aiContextMatcher = PhraseMatcher(aiContextTerms)
+    private static let updateStrongMatcher = PhraseMatcher(updateStrongPhrases)
+
     private static func computeSmartLabels(for message: MailMessage) -> CachedSmartLabels {
         let (local, domain) = senderParts(for: message)
-        let sender = message.sender.lowercased()
-        let subject = message.subject.lowercased()
-        let preview = message.preview.lowercased()
-        let combined = subject + "\n" + preview
-        let subjectSender = subject + "\n" + sender
-        let listID = (message.listID ?? "").lowercased()
+        let senderBytes = lowercasedUTF8(message.sender)
+        let subjectBytes = lowercasedUTF8(message.subject)
+        let previewBytes = lowercasedUTF8(message.preview)
+        let combinedBytes = combinedUTF8(subjectBytes, previewBytes)
         let listLike = isMailingList(message)
-        let isPromo = isPromotionalOffer(message)
-        let deliveryFailure = containsLowercasedPhrase("delivery status notification", in: subject)
-        let accountNotice = accountNoticeSubjects.contains(where: { containsLowercasedPhrase($0, in: subject) })
+        let automated = listLike || isAutomated(message)
+        let isPromo = isPromotionalOffer(message, subjectBytes: subjectBytes, previewBytes: previewBytes, combinedBytes: combinedBytes, isListOrAuto: automated)
+        let deliveryFailure = deliveryFailureMatcher.containsAny(in: subjectBytes)
+        let accountNotice = accountNoticeMatcher.containsAny(in: subjectBytes)
 
         var labels: [SmartLabel] = []
         var reasons: [SmartLabel: String] = [:]
@@ -516,18 +970,18 @@ enum MailClassification {
         // 1. Finance — receipts, bills, statements, bank/broker/payment alerts. Never marketing or bounce notices.
         if !deliveryFailure && !isPromo {
             var reason: String?
-            if let hit = financeHardPhrases.first(where: { containsLowercasedPhrase($0, in: combined) }) {
+            if let hit = financeHardMatcher.firstMatch(in: combinedBytes) {
                 reason = "Matched finance term “\(hit)”."
-            } else if domainMatches(domain, patterns: financeDomains) || domain.hasSuffix(".bank.in")
-                        || financeSenderNames.contains(where: { containsLowercasedPhrase($0, in: sender) }) {
-                if let hit = financeSoftSubject.first(where: { containsLowercasedPhrase($0, in: subject) }) {
+            } else if financeDomainMatcher.matches(domain) || domain.hasSuffix(".bank.in")
+                        || financeSenderMatcher.containsAny(in: senderBytes) {
+                if let hit = financeSoftMatcher.firstMatch(in: subjectBytes) {
                     reason = "Financial sender with “\(hit)” in the subject."
                 } else if local.contains("alert") || financeLocalParts.contains(local) {
                     reason = "Alert from a financial sender (\(domain))."
                 }
-            } else if !listLike, let hit = financeSoftSubject.first(where: { ["invoice", "receipt", "payment", "payments", "refund", "payout", "billing", "transaction"].contains($0) && containsLowercasedPhrase($0, in: subject) }) {
+            } else if !listLike, let hit = financeDirectMatcher.firstMatch(in: subjectBytes) {
                 reason = "Subject mentions “\(hit)”."
-            } else if !listLike, containsCurrencyAmount(subject), financeVerbs.contains(where: { containsLowercasedPhrase($0, in: subject) }) {
+            } else if !listLike, containsCurrencyAmount(subjectBytes), financeVerbMatcher.containsAny(in: subjectBytes) {
                 reason = "Subject contains an amount with a payment detail."
             }
             if let reason { labels.append(.finance); reasons[.finance] = reason }
@@ -536,10 +990,10 @@ enum MailClassification {
         // 2. Travel — real bookings, tickets, rides and itineraries. Marketing from airlines/IRCTC/Uber stays out.
         if !deliveryFailure && !isPromo && !accountNotice {
             var reason: String?
-            if let hit = travelHardPhrases.first(where: { containsLowercasedPhrase($0, in: combined) }) {
+            if let hit = travelHardMatcher.firstMatch(in: combinedBytes) {
                 reason = "Matched travel term “\(hit)”."
-            } else if domainMatches(domain, patterns: travelDomains),
-                      let hit = travelSoftSubject.first(where: { containsLowercasedPhrase($0, in: subject) }) {
+            } else if travelDomainMatcher.matches(domain),
+                      let hit = travelSoftMatcher.firstMatch(in: subjectBytes) {
                 reason = "Travel provider (\(domain)) with “\(hit)” in the subject."
             }
             if let reason { labels.append(.travel); reasons[.travel] = reason }
@@ -547,35 +1001,37 @@ enum MailClassification {
 
         // 3. AI News — AI newsletters, lab announcements and model/product news. Brand mentions inside
         // account, security or billing notices do not count, and body text alone needs several AI terms.
-        let guarded = nonNewsGuards.contains(where: { containsLowercasedPhrase($0, in: subject) }) || deliveryFailure
+        let guarded = deliveryFailure || nonNewsGuardMatcher.containsAny(in: subjectBytes)
         if !guarded && !isPromo {
             var reason: String?
-            if let name = aiSenderNames.first(where: { containsLowercasedPhrase($0, in: sender) }) {
+            if let name = aiSenderMatcher.firstMatch(in: senderBytes) {
                 reason = "From AI source “\(name)”."
-            } else if domainMatches(domain, patterns: aiDomains) || (!listID.isEmpty && aiDomains.contains(where: { listID.contains($0) })) {
+            } else if aiDomainMatcher.matches(domain) || (message.listID.map { id in
+                let lower = id.lowercased()
+                return !lower.isEmpty && aiDomains.contains(where: { lower.contains($0) })
+            } ?? false) {
                 reason = "Matched AI publication or lab (\(domain))."
-            } else if let hit = aiStrongPhrases.first(where: { containsLowercasedPhrase($0, in: subjectSender) }) {
+            } else if let hit = aiStrongMatcher.firstMatch(in: combinedUTF8(subjectBytes, senderBytes)) {
                 reason = "Matched AI topic “\(hit)” in the subject."
-            } else if containsLowercasedPhrase("ai", in: subject),
-                      aiContextTerms.contains(where: { containsLowercasedPhrase($0, in: subject) }) {
+            } else if aiWordMatcher.containsAny(in: subjectBytes),
+                      aiContextMatcher.containsAny(in: subjectBytes) {
                 reason = "Matched AI topic in the subject."
-            } else if listLike {
-                let hits = Set(aiStrongPhrases.filter { containsLowercasedPhrase($0, in: preview) })
-                if hits.count >= 2 { reason = "Newsletter body covers several AI topics." }
+            } else if listLike, aiStrongMatcher.hasAtLeast(2, distinctMatchesIn: previewBytes) {
+                reason = "Newsletter body covers several AI topics."
             }
             if let reason { labels.append(.aiNews); reasons[.aiNews] = reason }
         }
 
         // 4. Updates — orders, deliveries, security, developer and account notifications.
         if !isPromo || accountNotice {
-            if let hit = updateStrongPhrases.first(where: { containsLowercasedPhrase($0, in: combined) }) {
+            if let hit = updateStrongMatcher.firstMatch(in: combinedBytes) {
                 labels.append(.updates); reasons[.updates] = "Matched update signal “\(hit)”."
             } else if labels.isEmpty {
                 if deliveryFailure {
                     labels.append(.updates); reasons[.updates] = "Mail delivery notice."
                 } else if accountNotice {
                     labels.append(.updates); reasons[.updates] = "Account or security notice."
-                } else if domainMatches(domain, patterns: updateServiceDomains), isAutomated(message) {
+                } else if updateServiceDomainMatcher.matches(domain), automated {
                     labels.append(.updates); reasons[.updates] = "Automated update from \(domain)."
                 }
             }

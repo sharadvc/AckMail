@@ -1,6 +1,93 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
+import Darwin
+
+final class MCPHandshakeOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = Data()
+    private var exceeded = false
+    func append(_ chunk: Data, limit: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard bytes.count + chunk.count <= limit else { exceeded = true; return false }
+        bytes.append(chunk)
+        return true
+    }
+    func snapshot() -> (Data, Bool) {
+        lock.lock(); defer { lock.unlock() }
+        return (bytes, exceeded)
+    }
+}
+
+
+enum MCPHandshakeProbe {
+    static func run(exePath: String, timeout: TimeInterval = 10) -> (Bool, String) {
+                guard FileManager.default.isExecutableFile(atPath: exePath) else {
+                    return (false, "Executable not found at \(exePath)")
+                }
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: exePath)
+                p.arguments = ["--mcp"]
+                let stdinPipe = Pipe()
+                let stdoutPipe = Pipe()
+                p.standardInput = stdinPipe
+                p.standardOutput = stdoutPipe
+                p.standardError = FileHandle.nullDevice
+                do {
+                    try p.run()
+                    let output = MCPHandshakeOutput()
+                    let readDone = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        defer { readDone.signal() }
+                        let handle = stdoutPipe.fileHandleForReading
+                        while let chunk = try? handle.read(upToCount: 65536), !chunk.isEmpty {
+                            if !output.append(chunk, limit: 2 * 1024 * 1024) {
+                                if p.isRunning { p.terminate() }
+                                return
+                            }
+                        }
+                    }
+                    let initReq = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ackmail-test\",\"version\":\"1.0\"}}}\n"
+                    let listReq = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
+                    stdinPipe.fileHandleForWriting.write(Data((initReq + listReq).utf8))
+                    try? stdinPipe.fileHandleForWriting.close()
+                    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+                    while p.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if p.isRunning {
+                        p.terminate()
+                        let grace = ProcessInfo.processInfo.systemUptime + 0.5
+                        while p.isRunning && ProcessInfo.processInfo.systemUptime < grace { Thread.sleep(forTimeInterval: 0.05) }
+                        if p.isRunning { _ = Darwin.kill(p.processIdentifier, SIGKILL) }
+                    }
+                    guard readDone.wait(timeout: .now() + 2) == .success else {
+                        return (false, "Server output did not close")
+                    }
+                    let (collected, exceeded) = output.snapshot()
+                    guard !exceeded else { return (false, "Server response exceeded the size limit") }
+                    let lines = String(decoding: collected, as: UTF8.self).components(separatedBy: .newlines).filter { !$0.isEmpty }
+                    var toolCount = 0
+                    for line in lines {
+                        if let d = line.data(using: .utf8),
+                           let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                           obj["jsonrpc"] as? String == "2.0",
+                           obj["id"] as? Int == 2,
+                           let res = obj["result"] as? [String: Any],
+                           let tools = res["tools"] as? [[String: Any]] {
+                            toolCount = tools.count
+                        }
+                    }
+                    if toolCount > 0 {
+                        return (true, "Handshake OK · \(toolCount) MCP tools ready")
+                    }
+                    return (false, "Server exited without returning tools")
+                } catch {
+                    return (false, error.localizedDescription)
+                }
+    }
+}
 
 // MARK: - Modern Settings Design System
 
@@ -82,7 +169,83 @@ private struct SettingsCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.03), radius: 10, y: 3)
+    }
+}
+
+/// Debounced multi-line editor that avoids firing @AppStorage / AppModel invalidations on every keystroke
+/// and hides the inner NSTextView scroll background so outer ScrollView scrolling stays at 120fps.
+private struct SettingsTextArea: View {
+    @Binding var text: String
+    var height: CGFloat = 72
+    var fontSize: CGFloat = 12.5
+    @State private var draft = ""
+    @State private var commitTask: Task<Void, Never>?
+
+    var body: some View {
+        TextEditor(text: $draft)
+            .font(.system(size: fontSize))
+            .scrollContentBackground(.hidden)
+            .frame(height: height)
+            .padding(6)
+            .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
+            .onAppear { draft = text }
+            .onChange(of: text) { _, updated in
+                if updated != draft { draft = updated }
+            }
+            .onChange(of: draft) { _, updated in
+                commitTask?.cancel()
+                commitTask = Task {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    guard !Task.isCancelled else { return }
+                    if text != updated { text = updated }
+                }
+            }
+            .onDisappear {
+                commitTask?.cancel()
+                if text != draft { text = draft }
+            }
+    }
+}
+
+private struct SettingsRailRow: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let selected: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Button {
+            if reduceMotion { action() }
+            else { withAnimation(.easeOut(duration: 0.14)) { action() } }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(selected ? .white : tint)
+                    .frame(width: 24, height: 24)
+                    .background(selected ? tint : tint.opacity(hovered ? 0.18 : 0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Text(LocalizedStringKey(title))
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected || hovered ? Color.primary : Color.primary.opacity(0.84))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6.5)
+            .background(
+                selected ? Theme.accent.opacity(0.11) : (hovered ? Theme.selected.opacity(0.65) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if reduceMotion { hovered = inside }
+            else { withAnimation(.easeOut(duration: 0.12)) { hovered = inside } }
+        }
     }
 }
 
@@ -114,6 +277,7 @@ private struct SettingsToggleRow: View {
             Spacer(minLength: 12)
             Toggle("", isOn: $isOn)
                 .labelsHidden()
+                .accessibilityLabel(Text(LocalizedStringKey(title)))
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .disabled(disabled)
@@ -128,6 +292,8 @@ struct SettingsView: View {
     @State private var section: Pane = .general
     @State private var contactsAccessStatus: String?
     @State private var backupStatus: String?
+    @State private var launchAtLoginEnabled = false
+    @State private var accountSignaturesCache: [String: String] = [:]
     @AppStorage("appearanceTheme") private var appearanceTheme = "system"
     @AppStorage("ackmail.appLanguage") private var appLanguage = "system"
     @AppStorage("useContactPhotos") private var useContactPhotos = true
@@ -246,27 +412,14 @@ struct SettingsView: View {
     }
 
     private func railRow(_ pane: Pane) -> some View {
-        let selected = section == pane
-        return Button {
-            withAnimation(.easeOut(duration: 0.14)) { section = pane }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: pane.symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(selected ? .white : pane.tint)
-                    .frame(width: 24, height: 24)
-                    .background(selected ? pane.tint : pane.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                Text(LocalizedStringKey(pane.title))
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.84))
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6.5)
-            .background(selected ? Theme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        SettingsRailRow(
+            title: pane.title,
+            symbol: pane.symbol,
+            tint: pane.tint,
+            selected: section == pane
+        ) {
+            section = pane
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - General Pane
@@ -311,12 +464,7 @@ struct SettingsView: View {
                         .font(.system(size: 12.5, weight: .medium))
                     Text("Terms kept verbatim when translating emails (one per line, or source = preferred).")
                         .font(.system(size: 11)).foregroundStyle(Theme.secondary)
-                    TextEditor(text: $translationTerms)
-                        .font(.system(size: 12))
-                        .frame(height: 62)
-                        .padding(6)
-                        .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
+                    SettingsTextArea(text: $translationTerms, height: 62, fontSize: 12)
                 }
             }
 
@@ -352,7 +500,20 @@ struct SettingsView: View {
                 SettingsDivider()
                 SettingsToggleRow(title: "Request read receipts by default", isOn: $requestReadReceipts)
                 SettingsDivider()
-                SettingsToggleRow(title: "Open AckMail at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
+                SettingsToggleRow(title: "Open AckMail at login", isOn: Binding(
+                    get: { launchAtLoginEnabled },
+                    set: { newValue in
+                        launchAtLoginEnabled = newValue
+                        model.launchAtLogin = newValue
+                    }
+                ))
+            }
+            .task {
+                let enabled = await Task.detached(priority: .utility) {
+                    SMAppService.mainApp.status == .enabled
+                }.value
+                launchAtLoginEnabled = enabled
+                accountSignaturesCache = (try? JSONDecoder().decode([String: String].self, from: Data(accountSignaturesJSON.utf8))) ?? [:]
             }
 
             SettingsCard(title: "Sender Logos & Photos", subtitle: "Resolve company icons, Contacts photos, and Gravatar avatars.") {
@@ -390,12 +551,7 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: 220)
                 }
-                TextEditor(text: currentSignatureBinding)
-                    .font(.system(size: 12.5))
-                    .frame(height: 84)
-                    .padding(6)
-                    .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
+                SettingsTextArea(text: currentSignatureBinding, height: 84, fontSize: 12.5)
             }
 
             SettingsCard(title: "Backup & Restore", subtitle: "Back up accounts, settings, AI history, snoozes, reminders, and scheduled sends (no passwords or bodies).") {
@@ -419,16 +575,14 @@ struct SettingsView: View {
         Binding(
             get: {
                 if signatureAccountID == "default" { return mailSignature }
-                let dict = (try? JSONDecoder().decode([String: String].self, from: Data(accountSignaturesJSON.utf8))) ?? [:]
-                return dict[signatureAccountID] ?? ""
+                return accountSignaturesCache[signatureAccountID] ?? ""
             },
             set: { newValue in
                 if signatureAccountID == "default" {
                     mailSignature = newValue
                 } else {
-                    var dict = (try? JSONDecoder().decode([String: String].self, from: Data(accountSignaturesJSON.utf8))) ?? [:]
-                    dict[signatureAccountID] = newValue
-                    if let data = try? JSONEncoder().encode(dict), let str = String(data: data, encoding: .utf8) {
+                    accountSignaturesCache[signatureAccountID] = newValue
+                    if let data = try? JSONEncoder().encode(accountSignaturesCache), let str = String(data: data, encoding: .utf8) {
                         accountSignaturesJSON = str
                     }
                 }
@@ -588,12 +742,12 @@ private struct AssistantSettingsView: View {
 
     var body: some View {
         SettingsPageContainer(title: "AckAI", subtitle: "Configure AI engines, autonomy tiers, background agent, usage caps, and privacy.") {
-            SettingsCard(title: "AI Engine & API Keys", subtitle: "Direct APIs stream fastest; Ollama runs 100% on-device; CLI tools are slower advanced options.") {
+            SettingsCard(title: "AI Engine & API Keys", subtitle: "Direct APIs stream fastest; CLI tools are advanced options.") {
                 HStack {
                     Text("Active engine").font(.system(size: 13, weight: .medium))
                     Spacer()
                     Picker("Engine", selection: $model.aiEngine) {
-                        Text("Automatic (Direct API → Ollama → CLI)").tag(Optional<Assistant.Engine>.none)
+                        Text("Automatic (Direct API → CLI)").tag(Optional<Assistant.Engine>.none)
                         ForEach(Assistant.Engine.allCases) { eng in
                             Text("\(eng.title) · \(eng.speedBadge)").tag(Optional(eng))
                         }
@@ -727,12 +881,7 @@ private struct AssistantSettingsView: View {
                 SettingsDivider()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Standing instructions").font(.system(size: 12.5, weight: .medium))
-                    TextEditor(text: $model.assistantInstructions)
-                        .font(.system(size: 12.5))
-                        .frame(height: 76)
-                        .padding(6)
-                        .background(Theme.sidebar, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline))
+                    SettingsTextArea(text: $model.assistantInstructions, height: 76, fontSize: 12.5)
                 }
                 SettingsDivider()
                 HStack(spacing: 10) {
@@ -808,7 +957,13 @@ private struct APIKeyRow: View {
                 Text(status).font(.system(size: 10.5)).foregroundStyle(Theme.secondary)
             }
         }
-        .onAppear { hasSavedKey = engine.apiKeyID.map { Keychain.get($0) != nil } ?? false }
+        .task {
+            let keyID = engine.apiKeyID
+            let exists = await Task.detached(priority: .utility) {
+                keyID.map(Keychain.exists) ?? false
+            }.value
+            hasSavedKey = exists
+        }
     }
 
     private func save() {
@@ -845,13 +1000,14 @@ struct MCPSettingsView: View {
     }
 
     private let successTint = Color(red: 0.16, green: 0.68, blue: 0.44)
-    private var command: String {
+    private static let cachedCommand: String = {
         let bundlePath = Bundle.main.executableURL?.path ?? ""
         if !bundlePath.isEmpty && FileManager.default.isExecutableFile(atPath: bundlePath) {
             return bundlePath
         }
         return "\(NSHomeDirectory())/Applications/AckMail.app/Contents/MacOS/AckMail"
-    }
+    }()
+    private var command: String { Self.cachedCommand }
 
     private var readyToConnect: Bool { enabled && !allowedAccountIDs.isEmpty }
 
@@ -1117,54 +1273,7 @@ struct MCPSettingsView: View {
         testStatus = nil
         let exePath = command
         Task.detached(priority: .userInitiated) {
-            let result: (Bool, String) = {
-                guard FileManager.default.isExecutableFile(atPath: exePath) else {
-                    return (false, "Executable not found at \(exePath)")
-                }
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: exePath)
-                p.arguments = ["--mcp"]
-                let stdinPipe = Pipe()
-                let stdoutPipe = Pipe()
-                p.standardInput = stdinPipe
-                p.standardOutput = stdoutPipe
-                p.standardError = Pipe()
-                do {
-                    try p.run()
-                    var collected = Data()
-                    let readDone = DispatchSemaphore(value: 0)
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        collected = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                        readDone.signal()
-                    }
-                    let initReq = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ackmail-test\",\"version\":\"1.0\"}}}\n"
-                    let listReq = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n"
-                    stdinPipe.fileHandleForWriting.write(Data((initReq + listReq).utf8))
-                    try? stdinPipe.fileHandleForWriting.close()
-                    let deadline = Date().addingTimeInterval(10)
-                    while p.isRunning && Date() < deadline {
-                        Thread.sleep(forTimeInterval: 0.05)
-                    }
-                    if p.isRunning { p.terminate() }
-                    _ = readDone.wait(timeout: .now() + 2)
-                    let lines = String(decoding: collected, as: UTF8.self).components(separatedBy: .newlines).filter { !$0.isEmpty }
-                    var toolCount = 0
-                    for line in lines {
-                        if let d = line.data(using: .utf8),
-                           let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-                           let res = obj["result"] as? [String: Any],
-                           let tools = res["tools"] as? [[String: Any]] {
-                            toolCount = tools.count
-                        }
-                    }
-                    if toolCount > 0 {
-                        return (true, "Handshake OK · \(toolCount) MCP tools ready")
-                    }
-                    return (false, "Server exited without returning tools")
-                } catch {
-                    return (false, error.localizedDescription)
-                }
-            }()
+            let result = MCPHandshakeProbe.run(exePath: exePath)
             await MainActor.run {
                 testingMCP = false
                 testStatus = result

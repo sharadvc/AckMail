@@ -7,12 +7,13 @@ struct AssistantProviderNotice {
     let message: String
     let reset: String?
     static func isFailureResponse(_ text: String) -> Bool {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return Assistant.isRunTranscript(text) || ["you've hit your limit", "you’ve hit your limit", "usage limit reached", "error:", "rate limit exceeded"].contains(where: value.hasPrefix)
+        let edgeCharacters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "⚠️"))
+        let value = text.trimmingCharacters(in: edgeCharacters).lowercased()
+        return Assistant.isRunTranscript(text) || ["you've hit your limit", "you’ve hit your limit", "usage limit reached", "individual quota reached", "quota reached", "error:", "rate limit exceeded"].contains(where: value.hasPrefix)
     }
     static func parse(_ raw: String) -> AssistantProviderNotice {
         let value = raw.lowercased()
-        let limited = ["usage limit", "rate limit", "rate_limit", "limit reached", "limit has been reached", "quota exceeded", "insufficient_quota", "resource_exhausted", "too many requests", "http 429", "you've hit your limit", "you’ve hit your limit"].contains(where: value.contains)
+        let limited = ["usage limit", "rate limit", "rate_limit", "limit reached", "limit has been reached", "quota exceeded", "quota reached", "insufficient_quota", "resource_exhausted", "too many requests", "http 429", "you've hit your limit", "you’ve hit your limit"].contains(where: value.contains)
         let reset: String? = {
             let pattern = #"(?im)\b(?:resets?(?: (?:at|on|in))?|try again (?:at|in)|retry after)\s+([a-z0-9 :,./+()–\-]{1,90})"#
             guard limited, let regex = try? NSRegularExpression(pattern: pattern), let match = regex.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)), let range = Range(match.range, in: raw) else { return nil }

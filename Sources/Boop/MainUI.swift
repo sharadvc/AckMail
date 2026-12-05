@@ -79,7 +79,7 @@ enum Theme {
     static let actionFill = Color(nsColor: .labelColor)
     static let actionText = Color(nsColor: .windowBackgroundColor)
     static var canvas: Color { current == .system ? adaptive(.white, NSColor(white: 0.11, alpha: 1)) : (isGlass ? adaptive(NSColor(white: 0.91, alpha: 0.30), NSColor(white: 0.10, alpha: 0.34)) : color(current.palette.0)) }
-    static var sidebar: Color { current == .system ? adaptive(NSColor(white: 0.965, alpha: 1), NSColor(white: 0.14, alpha: 1)) : (isGlass ? adaptive(NSColor(white: 0.88, alpha: 0.36), NSColor(white: 0.08, alpha: 0.40)) : color(current.palette.1)) }
+    static var sidebar: Color { current == .system ? adaptive(NSColor(red: 0.945, green: 0.957, blue: 0.976, alpha: 1), NSColor(red: 0.118, green: 0.125, blue: 0.145, alpha: 1)) : (isGlass ? adaptive(NSColor(white: 0.88, alpha: 0.36), NSColor(white: 0.08, alpha: 0.40)) : color(current.palette.1)) }
     static var surface: Color { current == .system ? adaptive(NSColor(white: 0.955, alpha: 1), NSColor(white: 0.18, alpha: 1)) : (isGlass ? adaptive(NSColor(white: 1, alpha: 0.48), NSColor(white: 1, alpha: 0.09)) : color(current.palette.2)) }
     static let selected = adaptive(NSColor.black.withAlphaComponent(0.055), NSColor.white.withAlphaComponent(0.12))
     static let stroke = adaptive(NSColor.black.withAlphaComponent(0.09), NSColor.white.withAlphaComponent(0.15))
@@ -114,11 +114,13 @@ struct SmartTagIcon: View {
 
 struct MainView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("appearanceTheme") private var appearanceTheme = "system"
     @AppStorage("ackmail.appLanguage") private var appLanguage = "system"
     @AppStorage("boop.onboarding.completed") private var onboardingCompleted = false
     @AppStorage("ackmail.referenceDesignV1") private var referenceDesignV1 = false
     @AppStorage("ackmail.sidebarExpanded.filo") private var mailSidebarExpanded = true
+    @AppStorage("ackmail.chatCollapseMailList") private var chatCollapseMailList = false
     @AppStorage("ackmail.listColumnWidth") private var listColumnWidth: Double = 320
     @State private var query = ""
     @State private var tab: ListTab = .primary
@@ -129,8 +131,8 @@ struct MainView: View {
     var body: some View {
         HStack(spacing: 0) {
             SidebarView(model: model, query: $query, expanded: $mailSidebarExpanded)
-                .frame(width: mailSidebarExpanded ? 204 : 62)
-                .animation(.easeInOut(duration: 0.2), value: mailSidebarExpanded)
+                .frame(width: mailSidebarExpanded ? 236 : 62)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: mailSidebarExpanded)
                 .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline.opacity(0.65)).frame(width: 1) }
             Group {
             if model.detail == .home {
@@ -150,35 +152,39 @@ struct MainView: View {
                 ListColumn(model: model, query: $query, tab: $tab, wide: true)
                     .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let hideMailList = model.detail == .chat && chatCollapseMailList
                 HStack(spacing: 0) {
-                    ListColumn(model: model, query: $query, tab: $tab, wide: false)
-                        .frame(width: max(288, min(420, listColumnWidth)))
-                        .frame(maxHeight: .infinity)
-                    Rectangle()
-                        .fill(Theme.hairline.opacity(0.75))
-                        .frame(width: 1)
-                        .overlay {
-                            Color.clear
-                                .frame(width: 9)
-                                .contentShape(Rectangle())
-                                .onHover { inside in
-                                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                                }
-                                .gesture(
-                                    DragGesture(minimumDistance: 1)
-                                        .onChanged { value in
-                                            if dragStartListWidth == nil { dragStartListWidth = listColumnWidth }
-                                            let base = dragStartListWidth ?? listColumnWidth
-                                            listColumnWidth = max(288, min(420, base + value.translation.width))
-                                        }
-                                        .onEnded { _ in dragStartListWidth = nil }
-                                )
-                        }
-                    DetailColumn(model: model, isSearching: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !hideMailList {
+                        ListColumn(model: model, query: $query, tab: $tab, wide: false)
+                            .frame(width: max(288, min(420, listColumnWidth)))
+                            .frame(maxHeight: .infinity)
+                        Rectangle()
+                            .fill(Theme.hairline.opacity(0.75))
+                            .frame(width: 1)
+                            .overlay {
+                                Color.clear
+                                    .frame(width: 9)
+                                    .contentShape(Rectangle())
+                                    .onHover { inside in
+                                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                                    }
+                                    .gesture(
+                                        DragGesture(minimumDistance: 1)
+                                            .onChanged { value in
+                                                if dragStartListWidth == nil { dragStartListWidth = listColumnWidth }
+                                                let base = dragStartListWidth ?? listColumnWidth
+                                                listColumnWidth = max(288, min(420, base + value.translation.width))
+                                            }
+                                            .onEnded { _ in dragStartListWidth = nil }
+                                    )
+                            }
+                    }
+                    DetailColumn(model: model, isSearching: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, mailListCollapsed: $chatCollapseMailList)
                         .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
                         .layoutPriority(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: hideMailList)
             }
             }
             .padding(.vertical, 0).padding(.trailing, 0)
@@ -474,6 +480,9 @@ struct SidebarView: View {
     @State private var composeHover = false
     @State private var showMoreFolders = false
     @State private var expandedAccountID: UUID?
+    @State private var viewsSectionExpanded = true
+    @State private var labelsSectionExpanded = true
+    @State private var accountsSectionExpanded = true
 
     private var scope: UUID? { model.filter }
     private var browsingMailbox: Bool {
@@ -493,85 +502,184 @@ struct SidebarView: View {
 
     private var expandedSidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
+            // Top brand header (clears macOS traffic lights)
+            HStack(spacing: 9) {
+                BrandLogo(size: 24)
+                Text("AckMail")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 4)
                 sidebarToggle
             }
-            .padding(.top, 10)
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-
-            brand
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+            .padding(.horizontal, 14)
+            .padding(.top, 34)
+            .padding(.bottom, 12)
 
             composeButton
 
+            Divider()
+                .opacity(0.45)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2) {
+                    inboxRow
                     ackAIRow
                     homeRow
-                    inboxRow
-                    navRow("To-do", "checklist", selected: model.detail == .followUpReminders, count: toDoCount) {
-                        model.activeSmartLabel = nil
-                        model.detail = .followUpReminders
+                    navRow("Sent", "paperplane", selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .sent, count: 0) {
+                        query = ""
+                        model.show(.sent)
                     }
-                    navRow("Calendar", "calendar", selected: model.detail == .calendar, count: 0) {
-                        model.activeSmartLabel = nil
-                        model.detail = .calendar
-                    }
-
-                    sectionLabel("VIEWS")
-                    navRow("Scheduled", "clock", selected: model.detail == .scheduled, count: model.scheduled.count) {
-                        model.activeSmartLabel = nil
-                        model.detail = .scheduled
-                    }
-                    navRow("Snoozed", "moon.zzz", selected: model.detail == .snoozed, count: model.snoozed.count) {
+                    navRow("Snoozed", "clock", selected: model.detail == .snoozed, count: model.snoozed.count) {
                         model.activeSmartLabel = nil
                         model.detail = .snoozed
                     }
-                    navRow("Subscriptions", "envelope.badge", selected: model.detail == .subscriptions, count: model.subscriptionCount) {
-                        model.activeSmartLabel = nil
-                        model.detail = .subscriptions
+                    navRow("Drafts", "square.and.pencil", selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .drafts, count: model.folderCount(.drafts, in: scope)) {
+                        query = ""
+                        model.show(.drafts)
+                    }
+                    navRow("Archive", "archivebox", selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .archive, count: 0) {
+                        query = ""
+                        model.show(.archive)
                     }
 
-                    sectionLabel("ACCOUNTS")
-                    if !model.accounts.isEmpty {
-                        ForEach(model.accounts) { account in
-                            accountRow(account)
-                            if expandedAccountID == account.id {
-                                accountFolderTree(account)
-                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    collapsibleSection("Views", expanded: $viewsSectionExpanded)
+                    if viewsSectionExpanded {
+                        navRow("To-do", "checklist", selected: model.detail == .followUpReminders, count: toDoCount) {
+                            model.activeSmartLabel = nil
+                            model.detail = .followUpReminders
+                        }
+                        navRow("Scheduled", "calendar.badge.clock", selected: model.detail == .scheduled, count: model.scheduled.count) {
+                            model.activeSmartLabel = nil
+                            model.detail = .scheduled
+                        }
+                        navRow("Subscriptions", "envelope.badge", selected: model.detail == .subscriptions, count: model.subscriptionCount) {
+                            model.activeSmartLabel = nil
+                            model.detail = .subscriptions
+                        }
+                        navRow("Spam", "exclamationmark.circle", selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .junk, count: 0) {
+                            query = ""
+                            model.show(.junk)
+                        }
+                        navRow("Trash", "trash", selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .trash, count: 0) {
+                            query = ""
+                            model.show(.trash)
+                        }
+                    }
+
+                    collapsibleSection("Labels", expanded: $labelsSectionExpanded)
+                    if labelsSectionExpanded {
+                        ForEach(SmartLabel.allCases) { label in
+                            smartLabelRow(
+                                label.title,
+                                color: Theme.color(label.colorHex),
+                                selected: browsingMailbox && model.activeSmartLabel == label,
+                                count: model.smartLabelCount(label, in: scope)
+                            ) {
+                                query = ""
+                                model.showSmartLabel(label)
                             }
                         }
-                    } else {
-                        demoAccountRow("Gmail", .gmail, 2)
-                        demoAccountRow("Outlook", .outlook, 6)
-                        demoAccountRow("iCloud", .icloud, 0)
-                        demoAccountRow("Yahoo", .yahoo, 0)
-                        demoAccountRow("QQ Mail", .custom, 0)
                     }
 
-                    sectionLabel("SMART LABELS")
-                    ForEach(SmartLabel.allCases) { label in
-                        smartLabelRow(
-                            label.title,
-                            color: Theme.color(label.colorHex),
-                            selected: browsingMailbox && model.activeSmartLabel == label,
-                            count: model.smartLabelCount(label, in: scope)
-                        ) {
-                            query = ""
-                            model.showSmartLabel(label)
+                    collapsibleSection("Accounts", expanded: $accountsSectionExpanded)
+                    if accountsSectionExpanded {
+                        if !model.accounts.isEmpty {
+                            ForEach(model.accounts) { account in
+                                accountRow(account)
+                                if expandedAccountID == account.id {
+                                    accountFolderTree(account)
+                                        .transition(.opacity.combined(with: .move(edge: .top)))
+                                }
+                            }
+                        } else {
+                            demoAccountRow("Gmail", .gmail, 2)
+                            demoAccountRow("Outlook", .outlook, 6)
+                            demoAccountRow("iCloud", .icloud, 0)
                         }
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.top, 4)
-                .padding(.bottom, 14)
+                .padding(.bottom, 12)
             }
             .scrollIndicators(.hidden)
 
+            // Pinned bottom segmented switcher (Email | Calendar) + profile/account bar
+            VStack(spacing: 10) {
+                modeSwitcher
+                brand
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private var modeSwitcher: some View {
+        let isCalendar = model.detail == .calendar
+        return HStack(spacing: 3) {
+            modeSegment("Email", active: !isCalendar) {
+                if model.detail == .calendar {
+                    model.activeSmartLabel = nil
+                    model.show(.inbox)
+                }
+            }
+            modeSegment("Calendar", active: isCalendar) {
+                model.activeSmartLabel = nil
+                model.detail = .calendar
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private func modeSegment(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(LocalizedStringKey(title))
+                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.primary : Theme.secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(Theme.canvas)
+                            .shadow(color: Color.black.opacity(0.07), radius: 3, y: 1)
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.16), value: active)
+    }
+
+    private func collapsibleSection(_ title: String, expanded: Binding<Bool>) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+                .opacity(0.45)
+                .padding(.horizontal, 4)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue.toggle() }
+            } label: {
+                HStack {
+                    Text(LocalizedStringKey(title))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.secondary.opacity(0.85))
+                    Spacer()
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.secondary.opacity(0.75))
+                        .rotationEffect(.degrees(expanded.wrappedValue ? 0 : -90))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -687,14 +795,14 @@ struct SidebarView: View {
             model.detail = .home
         }) {
             Image(systemName: selected ? "house.fill" : "house")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(selected ? Theme.accent : Theme.secondary)
-                .frame(width: 18)
+                .font(.system(size: 14.5, weight: .regular))
+                .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.68))
+                .frame(width: 20)
             Text(LocalizedStringKey("Home"))
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
                 .lineLimit(1)
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
         }
         .help("Home dashboard")
     }
@@ -707,16 +815,16 @@ struct SidebarView: View {
             model.show(.inbox)
         }) {
             Image(systemName: selected ? "tray.fill" : "tray")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(selected ? Theme.accent : Theme.secondary)
-                .frame(width: 18)
+                .font(.system(size: 14.5, weight: .regular))
+                .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.68))
+                .frame(width: 20)
             Text(LocalizedStringKey("Inbox"))
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
                 .lineLimit(1)
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
             if unread > 0 {
-                sidebarBadge(unread.formatted(), tinted: true)
+                sidebarBadge(unread.formatted(), selected: selected)
             }
         }
         .help("Inbox")
@@ -724,55 +832,55 @@ struct SidebarView: View {
 
     private func smartLabelRow(_ title: String, color: Color, selected: Bool = false, count: Int, action: @escaping () -> Void) -> some View {
         rowChrome(selected: selected, action: action) {
-            SmartTagIcon(color: color, size: 13.5)
-                .frame(width: 18)
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                .frame(width: 20)
             Text(LocalizedStringKey(title))
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
                 .lineLimit(1)
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
             if count > 0 {
-                sidebarBadge(count.formatted())
+                sidebarBadge(count.formatted(), selected: selected)
             }
         }
         .help(Text(LocalizedStringKey(title)))
     }
 
     private var composeButton: some View {
-        HStack {
-            Button { model.compose() } label: {
-                HStack(spacing: 7) {
-                    ZStack(alignment: .bottomTrailing) {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 13.5, weight: .medium))
-                        Image(systemName: "sparkle")
-                            .font(.system(size: 6.5, weight: .bold))
-                            .offset(x: 2, y: 1)
-                    }
-                    .foregroundStyle(Theme.accent)
-                    Text("Compose")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.accent)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Theme.canvas, in: Capsule())
-                .overlay(Capsule().stroke(composeHover ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1))
-                .shadow(color: Color.black.opacity(composeHover ? 0.08 : 0.045), radius: composeHover ? 6 : 4, y: 1.5)
+        let topBlue = Color(red: 0.22, green: 0.40, blue: 1.00)
+        let bottomBlue = Color(red: 0.14, green: 0.30, blue: 0.92)
+        return Button { model.composeNew() } label: {
+            HStack(spacing: 8) {
+                CarvedPencilIcon(size: 15)
+                Text("Compose")
+                    .font(.system(size: 13.5, weight: .semibold))
             }
-            .buttonStyle(.plain)
-            .onHover { composeHover = $0 }
-            .animation(.easeOut(duration: 0.14), value: composeHover)
-            .keyboardShortcut("n", modifiers: .command)
-            .disabled(model.accounts.isEmpty)
-            .opacity(model.accounts.isEmpty ? 0.5 : 1)
-            .help("Compose a new message (⌘N)")
-            .accessibilityLabel("Compose")
-            Spacer(minLength: 0)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 36)
+            .background(
+                LinearGradient(
+                    colors: [topBlue.opacity(composeHover ? 0.94 : 1), bottomBlue.opacity(composeHover ? 0.94 : 1)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: Capsule()
+            )
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+            .shadow(color: bottomBlue.opacity(composeHover ? 0.36 : 0.24), radius: composeHover ? 10 : 6, y: 3)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 2)
-        .padding(.bottom, 10)
+        .buttonStyle(.plain)
+        .onHover { composeHover = $0 }
+        .animation(.easeOut(duration: 0.14), value: composeHover)
+        .keyboardShortcut("n", modifiers: .command)
+        .disabled(model.accounts.isEmpty)
+        .opacity(model.accounts.isEmpty ? 0.5 : 1)
+        .help("Compose a new message (⌘N)")
+        .accessibilityLabel("Compose")
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
     }
 
     private func demoAccountRow(_ title: String, _ preset: Preset, _ count: Int) -> some View {
@@ -800,12 +908,12 @@ struct SidebarView: View {
             model.detail = .chat
         }) {
             AckMascot(size: 19, mood: mascotMood)
-                .frame(width: 19, height: 19)
+                .frame(width: 20, height: 20)
             Text("AckAI")
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : Color.primary)
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
                 .lineLimit(1)
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
             if model.chat.busy {
                 ProgressView().controlSize(.mini)
             }
@@ -819,13 +927,27 @@ struct SidebarView: View {
             compactIcon("Calendar", "calendar", selected: model.detail == .calendar) { model.detail = .calendar }
             compactIcon("Settings", "gearshape", selected: model.detail == .settings) { model.detail = .settings }
             Spacer(minLength: 0)
-            Circle()
-                .fill(model.errors.isEmpty ? Color.green.opacity(0.75) : Theme.warning)
-                .frame(width: 6, height: 6)
-                .help(syncStatusText)
+            syncStatusIndicator
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 7)
+    }
+
+    @ViewBuilder
+    private var syncStatusIndicator: some View {
+        if model.errors.isEmpty {
+            Circle()
+                .fill(Color.green.opacity(0.75))
+                .frame(width: 7, height: 7)
+                .help(syncStatusText)
+                .accessibilityLabel(syncStatusText)
+        } else {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.warning)
+                .help(syncStatusText)
+                .accessibilityLabel(syncStatusText)
+        }
     }
 
     private func compactIcon(_ title: String, _ symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -847,19 +969,19 @@ struct SidebarView: View {
             sidebarToggle
                 .padding(.top, 11)
 
-            Button { model.compose() } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 14, weight: .medium))
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 6.5, weight: .bold))
-                        .offset(x: 2, y: 1)
-                }
-                .foregroundStyle(Theme.accent)
-                .frame(width: 36, height: 36)
-                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(composeHover ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1))
-                .shadow(color: Color.black.opacity(composeHover ? 0.08 : 0.045), radius: composeHover ? 6 : 4, y: 1.5)
+            Button { model.composeNew() } label: {
+                CarvedPencilIcon(size: 15)
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        LinearGradient(
+                            colors: [Color(red: 0.22, green: 0.40, blue: 1.00), Color(red: 0.14, green: 0.30, blue: 0.92)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        in: Circle()
+                    )
+                    .shadow(color: Color(red: 0.14, green: 0.30, blue: 0.92).opacity(composeHover ? 0.35 : 0.22), radius: composeHover ? 8 : 4, y: 2)
             }
             .buttonStyle(.plain)
             .onHover { composeHover = $0 }
@@ -964,11 +1086,8 @@ struct SidebarView: View {
                 model.activeSmartLabel = nil
                 model.detail = .settings
             }
-            Circle()
-                .fill(model.errors.isEmpty ? Color.green.opacity(0.75) : Theme.warning)
-                .frame(width: 6, height: 6)
+            syncStatusIndicator
                 .padding(.bottom, 10)
-                .help(syncStatusText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 7)
@@ -976,18 +1095,12 @@ struct SidebarView: View {
     }
 
     private var sidebarToggle: some View {
-        Button {
+        ReaderHoverIconButton(
+            title: expanded ? "Collapse sidebar" : "Expand sidebar",
+            symbol: expanded ? "sidebar.left" : "sidebar.right"
+        ) {
             withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-        } label: {
-            Image(systemName: expanded ? "sidebar.left" : "sidebar.right")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(Color.primary.opacity(0.75))
-                .frame(width: 28, height: 28)
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .help(expanded ? "Collapse sidebar" : "Expand sidebar")
-        .accessibilityLabel(expanded ? "Collapse sidebar" : "Expand sidebar")
     }
 
     private func compactGlyph(_ symbol: String) -> some View {
@@ -1086,32 +1199,25 @@ struct SidebarView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 4) {
-                                Text(activeAccount == nil ? "All accounts" : userName)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Color.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                if model.accounts.count > 1 && model.filter == nil {
-                                    Text("\(model.accounts.count)")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(Theme.accent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Theme.accent.opacity(0.12), in: Capsule())
-                                }
-                            }
+                            Text(activeAccount == nil ? "All accounts" : userName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Text(activeAccount?.email ?? "\(model.accounts.count) connected")
-                                .font(.system(size: 10, weight: .regular))
+                                .font(.system(size: 11, weight: .regular))
                                 .foregroundStyle(Theme.secondary)
                                 .lineLimit(1)
-                                .truncationMode(.middle)
+                                .truncationMode(.tail)
                         }
-                        Spacer(minLength: 0)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Theme.secondary.opacity(0.8))
+                            .padding(.trailing, 2)
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 4)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 } else {
@@ -1260,35 +1366,11 @@ struct SidebarView: View {
             }
             .help(scopeTitle)
             .accessibilityLabel(scopeTitle)
-
-            if expanded {
-                Button {
-                    model.activeSmartLabel = nil
-                    model.detail = .settings
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(model.detail == .settings ? Theme.accent : (settingsHovered ? Color.primary : Theme.secondary))
-                        .frame(width: 26, height: 26)
-                        .background(settingsHovered ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .onHover { settingsHovered = $0 }
-                .padding(.trailing, 6)
-                .help("Settings")
-                .accessibilityLabel("Settings")
-            }
         }
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(expanded ? Theme.canvas : Color.clear)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(expanded && brandHovered ? Color.primary.opacity(0.05) : Color.clear)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(expanded ? (brandHovered ? Theme.accent.opacity(0.30) : Theme.hairline) : Color.clear, lineWidth: 1)
-        )
-        .shadow(color: expanded ? Color.black.opacity(brandHovered ? 0.065 : 0.035) : .clear, radius: brandHovered ? 10 : 6, y: 2)
         .onHover { brandHovered = $0 }
         .animation(.easeOut(duration: 0.14), value: brandHovered)
     }
@@ -1406,33 +1488,45 @@ struct SidebarView: View {
             .padding(.bottom, 5)
     }
 
-    private func sidebarBadge(_ text: String, tinted: Bool = false) -> some View {
+    private func sidebarBadge(_ text: String, selected: Bool = false) -> some View {
         Text(text)
-            .font(.system(size: 11.5, weight: .regular))
+            .font(.system(size: 11.5, weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(Theme.secondary.opacity(0.85))
+            .foregroundStyle(Color.primary.opacity(selected ? 0.78 : 0.65))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(
+                Capsule()
+                    .fill(selected ? Color.primary.opacity(0.045) : Color.primary.opacity(0.065))
+            )
+            .overlay {
+                if selected {
+                    Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                }
+            }
     }
 
     private func navRow(_ title: String, _ symbol: String, selected: Bool, count: Int, extraSuffix: String = "", action: @escaping () -> Void) -> some View {
         rowChrome(selected: selected, action: action) {
             Group {
                 if title == "AckAI" {
-                    AckMascot(size: 18, mood: mascotMood)
-                        .frame(width: 18, height: 18)
+                    AckMascot(size: 19, mood: mascotMood)
+                        .frame(width: 20, height: 20)
                 } else {
                     Image(systemName: symbol)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(selected ? Theme.accent : Theme.secondary)
-                        .frame(width: 18)
+                        .font(.system(size: 14.5, weight: .regular))
+                        .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.68))
+                        .frame(width: 20)
                 }
             }
-            Text(LocalizedStringKey(title)).font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : Color.primary)
+            Text(LocalizedStringKey(title))
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
                 .lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
             if count > 0 || !extraSuffix.isEmpty {
                 let badgeText = count > 0 ? "\(count.formatted())\(extraSuffix.isEmpty ? "" : " " + extraSuffix)" : extraSuffix
-                sidebarBadge(badgeText)
+                sidebarBadge(badgeText, selected: selected)
             }
         }.help(Text(LocalizedStringKey(title)))
     }
@@ -1453,33 +1547,38 @@ struct SidebarView: View {
     private func accountRow(_ a: Account) -> some View {
         let selected = scope == a.id
         return rowChrome(selected: selected, action: { selectAccount(a.id) }) {
-            ProviderMark(preset: providerPreset(for: a), size: 19)
-            Text(accountLabel(a)).font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Theme.accent : Color.primary)
-                .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 2)
+            ProviderMark(preset: providerPreset(for: a), size: 18)
+                .frame(width: 20)
+            Text(accountLabel(a))
+                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
+                .lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
             let unread = model.unseen[a.id] ?? 0
             if unread > 0 {
-                sidebarBadge(unread.formatted(), tinted: true)
+                sidebarBadge(unread.formatted(), selected: selected)
             }
         }
         .help(a.email)
     }
 
-    /// Shows the provider name the way the reference does, adding the address only when
-    /// two accounts share a provider and the label would otherwise be ambiguous.
+    /// Shows the provider name, or the clean local-part username when two accounts share a provider
+    /// so sidebar labels stay readable instead of middle-truncating to "kuma...ail.com".
     private func accountLabel(_ a: Account) -> String {
         let title = providerPreset(for: a).title
         let sameProvider = model.accounts.filter { providerPreset(for: $0).title == title }.count
-        return sameProvider > 1 ? a.email : AppLanguage.text(title)
+        if sameProvider > 1 {
+            return a.email.split(separator: "@").first.map(String.init) ?? a.email
+        }
+        return AppLanguage.text(title)
     }
 
     private func rowChrome<C: View>(selected: Bool, action: @escaping () -> Void, @ViewBuilder _ content: () -> C) -> some View {
         Button(action: action) {
             HStack(spacing: 10) { content() }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(Capsule())
         }
         .buttonStyle(SidebarRowStyle(selected: selected))
     }
@@ -1512,6 +1611,61 @@ struct SidebarRowStyle: ButtonStyle {
     let selected: Bool
     func makeBody(configuration: Configuration) -> some View {
         SidebarRowBody(configuration: configuration, selected: selected)
+    }
+}
+
+/// Classic carved wooden pencil icon with whittled collar, faceted barrel groove, and nib tip.
+private struct CarvedPencilIcon: View {
+    let size: CGFloat
+    var body: some View {
+        Canvas { ctx, s in
+            let w = s.width
+            let h = s.height
+            let strokeStyle = StrokeStyle(lineWidth: max(1.25, w * 0.085), lineCap: .round, lineJoin: .round)
+
+            // Outer carved pencil silhouette (angled 45° top-right to bottom-left)
+            var outline = Path()
+            outline.move(to: CGPoint(x: w * 0.14, y: h * 0.86)) // sharp nib tip
+            outline.addLine(to: CGPoint(x: w * 0.23, y: h * 0.56)) // upper whittled shoulder
+            outline.addLine(to: CGPoint(x: w * 0.69, y: h * 0.10)) // top-right upper corner
+            outline.addQuadCurve(
+                to: CGPoint(x: w * 0.90, y: h * 0.31),
+                control: CGPoint(x: w * 0.87, y: h * 0.13)
+            ) // carved rounded pommel/end
+            outline.addLine(to: CGPoint(x: w * 0.44, y: h * 0.77)) // lower whittled shoulder
+            outline.closeSubpath()
+            ctx.stroke(outline, with: .foreground, style: strokeStyle)
+
+            // Whittled zigzag collar where wood meets painted barrel
+            var collar = Path()
+            collar.move(to: CGPoint(x: w * 0.23, y: h * 0.56))
+            collar.addLine(to: CGPoint(x: w * 0.32, y: h * 0.62))
+            collar.addLine(to: CGPoint(x: w * 0.35, y: h * 0.68))
+            collar.addLine(to: CGPoint(x: w * 0.44, y: h * 0.77))
+            ctx.stroke(collar, with: .foreground, style: StrokeStyle(lineWidth: max(1.0, w * 0.07), lineCap: .round, lineJoin: .round))
+
+            // Carved ferrule ring near the top
+            var ring = Path()
+            ring.move(to: CGPoint(x: w * 0.60, y: h * 0.19))
+            ring.addLine(to: CGPoint(x: w * 0.81, y: h * 0.40))
+            ctx.stroke(ring, with: .foreground, style: StrokeStyle(lineWidth: max(1.0, w * 0.07), lineCap: .round))
+
+            // Central carved facet ridge along the shaft
+            var facet = Path()
+            facet.move(to: CGPoint(x: w * 0.34, y: h * 0.66))
+            facet.addLine(to: CGPoint(x: w * 0.70, y: h * 0.30))
+            ctx.stroke(facet, with: .foreground, style: StrokeStyle(lineWidth: max(0.9, w * 0.06), lineCap: .round))
+
+            // Solid graphite tip
+            var tip = Path()
+            tip.move(to: CGPoint(x: w * 0.14, y: h * 0.86))
+            tip.addLine(to: CGPoint(x: w * 0.18, y: h * 0.73))
+            tip.addLine(to: CGPoint(x: w * 0.27, y: h * 0.82))
+            tip.closeSubpath()
+            ctx.fill(tip, with: .foreground)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1631,13 +1785,14 @@ private struct SidebarRowBody: View {
     var body: some View {
         configuration.label
             .background {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(selected ? Theme.accent.opacity(0.11) : ((hovered || configuration.isPressed) ? Color.primary.opacity(0.05) : .clear))
+                Capsule()
+                    .fill(selected ? Theme.canvas : ((hovered || configuration.isPressed) ? Color.primary.opacity(0.05) : .clear))
+                    .shadow(color: selected ? Color.black.opacity(0.055) : .clear, radius: 5, y: 1.5)
             }
             .overlay {
                 if selected {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(Theme.accent.opacity(0.10), lineWidth: 1)
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.05), lineWidth: 0.75)
                 }
             }
             .animation(.easeOut(duration: 0.12), value: hovered)
@@ -1663,8 +1818,8 @@ private struct WorkspaceTopBar: View {
                     .textFieldStyle(.plain).font(.system(size: 13)).focused($searchFocused)
                     .onSubmit { searchFocused = false }
                 if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondary) }
-                        .buttonStyle(.plain).help("Clear search")
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondary).frame(width: 24, height: 24).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search").help("Clear search")
                 }
                 Menu {
                     categoryItem("All categories", .all)
@@ -1783,6 +1938,8 @@ struct ListColumn: View {
     @State private var cachedItems: [MailMessage] = []
     @State private var cachedRows: [FlatListRow] = []
     @State private var cachedLastVisibleID: String?
+    @State private var cachedDataKey = ""
+    @State private var cachedVisibleCount = 0
     private var searchActive: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var searchPending: Bool { searchActive && (model.searching || model.searchStatus.isEmpty) }
 
@@ -1837,11 +1994,41 @@ struct ListColumn: View {
     private func refreshCachedList() {
         let interval = PerfTelemetry.shared.beginInterval("ListRegroup")
         defer { PerfTelemetry.shared.endInterval("ListRegroup", interval) }
+        let dataKey = listDataKey
+        if dataKey == cachedDataKey, visibleRowLimit > cachedVisibleCount, cachedVisibleCount < cachedItems.count {
+            let end = min(visibleRowLimit, cachedItems.count)
+            let additions = Self.buildFlatRows(Array(cachedItems[cachedVisibleCount..<end]), model: model, wide: wide)
+            let existingHeaders = Set(cachedRows.compactMap { row -> String? in
+                if case .header(let title, _) = row { return title }; return nil
+            })
+            let lastHeader = cachedRows.reversed().compactMap { row -> String? in
+                if case .header(let title, _) = row { return title }; return nil
+            }.first
+            let newHeaders = additions.compactMap { row -> String? in
+                if case .header(let title, _) = row { return title }; return nil
+            }
+            if !newHeaders.enumerated().contains(where: { index, title in
+                existingHeaders.contains(title) && !(index == 0 && title == lastHeader)
+            }) {
+                var rows = cachedRows
+                for row in additions {
+                    if case .header(let title, _) = row {
+                        if title != lastHeader { rows.append(.header(title: title, isFirst: false)) }
+                    } else { rows.append(row) }
+                }
+                cachedRows = rows
+                cachedVisibleCount = end
+                cachedLastVisibleID = cachedItems[end - 1].id
+                return
+            }
+        }
         let all = computeItems()
         let visible = Array(all.prefix(visibleRowLimit))
         cachedItems = all
         cachedRows = Self.buildFlatRows(visible, model: model, wide: wide)
         cachedLastVisibleID = visible.last?.id
+        cachedVisibleCount = visible.count
+        cachedDataKey = dataKey
     }
 
     private static func buildFlatRows(_ visible: [MailMessage], model: AppModel, wide: Bool) -> [FlatListRow] {
@@ -1851,7 +2038,7 @@ struct ListColumn: View {
         for (index, group) in groups.enumerated() {
             flat.append(.header(title: group.title, isFirst: index == 0))
             for message in group.messages {
-                let tag = wide ? model.smartLabels(for: message).first : nil
+                let tag = wide ? model.firstSmartLabel(for: message) : nil
                 flat.append(.message(message, tag))
             }
         }
@@ -1877,9 +2064,10 @@ struct ListColumn: View {
         return "\(category)|\(model.folder.rawValue)|\(model.filter?.uuidString ?? "all")|\(query)|\(tab.rawValue)|\(selectedLabel ?? "")"
     }
 
-    private var listRefreshKey: String {
-        "\(listScopeKey)|\(model.listDataRevision)|\(visibleRowLimit)|\(model.messages.count)|\(model.searchResults.count)|\(model.pendingMoveIDs.count)|\(model.snoozed.count)"
+    private var listDataKey: String {
+        "\(listScopeKey)|\(model.listDataRevision)|\(model.messages.count)|\(model.searchResults.count)|\(model.pendingMoveIDs.count)|\(model.snoozed.count)"
     }
+    private var listRefreshKey: String { "\(listDataKey)|\(visibleRowLimit)" }
 
     var body: some View {
         let allItems = cachedItems
@@ -2126,30 +2314,64 @@ struct ListColumn: View {
         let now = Date()
         let startOfToday = calendar.startOfDay(for: now)
         let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday.addingTimeInterval(-86_400)
+        let todayTS = startOfToday.timeIntervalSinceReferenceDate
+        let yesterdayTS = startOfYesterday.timeIntervalSinceReferenceDate
         let currentYear = calendar.component(.year, from: now)
         let todayLabel = AppLanguage.text("Today")
         let yesterdayLabel = AppLanguage.text("Yesterday")
         let olderLabel = AppLanguage.text("Older")
 
         var order: [String] = []
-        var buckets: [String: [MailMessage]] = [:]
+        var bucketIndex: [String: Int] = [:]
+        var groups: [(title: String, messages: [MailMessage])] = []
+        var dayTitleCache: [TimeInterval: String] = [:]
+        // Fast path for date-sorted lists: consecutive messages usually fall in the same day window.
+        var cachedDayStart: TimeInterval = .greatestFiniteMagnitude
+        var cachedDayEnd: TimeInterval = -.greatestFiniteMagnitude
+        var cachedDayTitle = ""
+
         for message in items {
             let key: String
             if let date = message.date {
-                if date >= startOfToday { key = todayLabel }
-                else if date >= startOfYesterday { key = yesterdayLabel }
-                else if calendar.component(.year, from: date) == currentYear {
-                    key = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+                let ts = date.timeIntervalSinceReferenceDate
+                if ts >= todayTS {
+                    key = todayLabel
+                } else if ts >= yesterdayTS {
+                    key = yesterdayLabel
+                } else if ts >= cachedDayStart && ts < cachedDayEnd {
+                    key = cachedDayTitle
                 } else {
-                    key = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
+                    let dayStartDate = calendar.startOfDay(for: date)
+                    let dayStart = dayStartDate.timeIntervalSinceReferenceDate
+                    let dayEnd = (calendar.date(byAdding: .day, value: 1, to: dayStartDate) ?? dayStartDate.addingTimeInterval(86_400)).timeIntervalSinceReferenceDate
+                    let title: String
+                    if let existing = dayTitleCache[dayStart] {
+                        title = existing
+                    } else {
+                        if calendar.component(.year, from: dayStartDate) == currentYear {
+                            title = dayStartDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+                        } else {
+                            title = dayStartDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
+                        }
+                        dayTitleCache[dayStart] = title
+                    }
+                    cachedDayStart = dayStart
+                    cachedDayEnd = dayEnd
+                    cachedDayTitle = title
+                    key = title
                 }
             } else {
                 key = olderLabel
             }
-            if buckets[key] == nil { order.append(key) }
-            buckets[key, default: []].append(message)
+            if let idx = bucketIndex[key] {
+                groups[idx].messages.append(message)
+            } else {
+                bucketIndex[key] = groups.count
+                order.append(key)
+                groups.append((key, [message]))
+            }
         }
-        return order.map { ($0, buckets[$0] ?? []) }
+        return groups
     }
 
     private var wideHeading: String {
@@ -2379,7 +2601,7 @@ struct MailRow: View, Equatable {
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(shortDate(m.date))
-                            .font(.system(size: 11, weight: .regular))
+                            .font(.system(size: 11, weight: .regular).monospacedDigit())
                             .foregroundStyle(Theme.secondary.opacity(0.9))
                             .lineLimit(1)
                             .fixedSize()
@@ -2482,7 +2704,7 @@ private struct WideMailRow: View, Equatable {
                     }
 
                     Text(shortDate(m.date))
-                        .font(.system(size: 11.5, weight: .regular))
+                        .font(.system(size: 11.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(Theme.secondary.opacity(0.9))
                         .lineLimit(1)
                         .frame(minWidth: 58, alignment: .trailing)
@@ -2605,15 +2827,54 @@ private struct MailOrganizationActions: View {
     }
 }
 
+@MainActor
+private final class AvatarPreferences: ObservableObject {
+    static let shared = AvatarPreferences()
+    @Published private(set) var useContactPhotos: Bool
+    @Published private(set) var useGravatarPhotos: Bool
+    @Published private(set) var useBrandLogos: Bool
+    private var observer: NSObjectProtocol?
+
+    private init() {
+        let d = UserDefaults.standard
+        useContactPhotos = d.object(forKey: "useContactPhotos") as? Bool ?? true
+        useGravatarPhotos = d.object(forKey: "useGravatarPhotos") as? Bool ?? true
+        useBrandLogos = d.object(forKey: "useBrandLogos") as? Bool ?? true
+        observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncFromDefaults() }
+        }
+    }
+
+    private func syncFromDefaults() {
+        let d = UserDefaults.standard
+        let nextContact = d.object(forKey: "useContactPhotos") as? Bool ?? true
+        let nextGravatar = d.object(forKey: "useGravatarPhotos") as? Bool ?? true
+        let nextBrand = d.object(forKey: "useBrandLogos") as? Bool ?? true
+        if nextContact != useContactPhotos { useContactPhotos = nextContact }
+        if nextGravatar != useGravatarPhotos { useGravatarPhotos = nextGravatar }
+        if nextBrand != useBrandLogos { useBrandLogos = nextBrand }
+    }
+}
+
+/// Identifies the latest avatar lookup so old asynchronous results cannot
+/// override changed privacy settings or start additional remote lookups.
+struct AvatarLoadRevision {
+    private var value: UInt = 0
+    mutating func begin() -> UInt { value &+= 1; return value }
+    func isCurrent(_ revision: UInt) -> Bool { revision == value }
+}
+
 struct MailAvatar: View {
     let name: String
     var email: String? = nil
     var size: CGFloat = 32
-    @AppStorage("useContactPhotos") private var useContactPhotos = true
-    @AppStorage("useGravatarPhotos") private var useGravatarPhotos = true
-    @AppStorage("useBrandLogos") private var useBrandLogos = true
+    @ObservedObject private var prefs = AvatarPreferences.shared
     @State private var contactImage: NSImage?
     @State private var isLogo = false
+    @State private var loadRevision = AvatarLoadRevision()
+    private var useContactPhotos: Bool { prefs.useContactPhotos }
+    private var useGravatarPhotos: Bool { prefs.useGravatarPhotos }
+    private var useBrandLogos: Bool { prefs.useBrandLogos }
 
     private var initials: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2630,18 +2891,20 @@ struct MailAvatar: View {
         return String(trimmed.prefix(2)).uppercased()
     }
 
+    private static let palettes: [(Color, Color)] = [
+        (Color(red: 0.89, green: 0.87, blue: 0.97), Color(red: 0.34, green: 0.30, blue: 0.58)), // soft lavender (MT in reference)
+        (Color(red: 0.86, green: 0.93, blue: 0.99), Color(red: 0.16, green: 0.42, blue: 0.72)), // sky blue
+        (Color(red: 0.87, green: 0.95, blue: 0.89), Color(red: 0.18, green: 0.49, blue: 0.30)), // mint green
+        (Color(red: 0.99, green: 0.92, blue: 0.85), Color(red: 0.65, green: 0.38, blue: 0.14)), // warm peach
+        (Color(red: 0.98, green: 0.88, blue: 0.92), Color(red: 0.64, green: 0.24, blue: 0.42)), // soft rose
+        (Color(red: 0.87, green: 0.95, blue: 0.95), Color(red: 0.14, green: 0.48, blue: 0.48))  // soft teal
+    ]
+
     private var avatarPalette: (bg: Color, fg: Color) {
         let key = (email?.isEmpty == false ? email! : name).lowercased()
         let hash = key.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        let palettes: [(Color, Color)] = [
-            (Color(red: 0.89, green: 0.87, blue: 0.97), Color(red: 0.34, green: 0.30, blue: 0.58)), // soft lavender (MT in reference)
-            (Color(red: 0.86, green: 0.93, blue: 0.99), Color(red: 0.16, green: 0.42, blue: 0.72)), // sky blue
-            (Color(red: 0.87, green: 0.95, blue: 0.89), Color(red: 0.18, green: 0.49, blue: 0.30)), // mint green
-            (Color(red: 0.99, green: 0.92, blue: 0.85), Color(red: 0.65, green: 0.38, blue: 0.14)), // warm peach
-            (Color(red: 0.98, green: 0.88, blue: 0.92), Color(red: 0.64, green: 0.24, blue: 0.42)), // soft rose
-            (Color(red: 0.87, green: 0.95, blue: 0.95), Color(red: 0.14, green: 0.48, blue: 0.48))  // soft teal
-        ]
-        let pair = palettes[abs(hash) % palettes.count]
+        let idx = Int(UInt(bitPattern: hash) % UInt(Self.palettes.count))
+        let pair = Self.palettes[idx]
         return (pair.0, pair.1)
     }
 
@@ -2680,6 +2943,7 @@ struct MailAvatar: View {
     }
 
     private func loadContactImage() {
+        let revision = loadRevision.begin()
         guard let email, !email.isEmpty else {
             if contactImage != nil { contactImage = nil }
             return
@@ -2701,21 +2965,23 @@ struct MailAvatar: View {
         let current = email
         // Chain: Contacts → brand logo (company senders) → Gravatar.
         func gravatarStep() {
-            guard useGravatarPhotos else { return }
-            ContactPhotoStore.shared.image(for: current, allowGravatar: true) { img in
-                if self.email == current, let img { self.isLogo = false; self.contactImage = img }
+            guard self.loadRevision.isCurrent(revision), self.email == current, self.useGravatarPhotos else { return }
+            ContactPhotoStore.shared.gravatarImage(for: current) { img in
+                guard self.loadRevision.isCurrent(revision), self.email == current, self.useGravatarPhotos else { return }
+                if let img { self.isLogo = false; self.contactImage = img }
             }
         }
         func logoStep() {
-            guard brandCapable, let domain else { gravatarStep(); return }
+            guard self.loadRevision.isCurrent(revision), self.email == current else { return }
+            guard brandCapable, self.useBrandLogos, let domain else { gravatarStep(); return }
             BrandLogoStore.shared.image(forDomain: domain) { img in
-                guard self.email == current else { return }
+                guard self.loadRevision.isCurrent(revision), self.email == current, self.useBrandLogos else { return }
                 if let img { self.isLogo = true; self.contactImage = img } else { gravatarStep() }
             }
         }
         if wantsContact {
             ContactPhotoStore.shared.image(for: current, allowGravatar: false) { img in
-                guard self.email == current else { return }
+                guard self.loadRevision.isCurrent(revision), self.email == current, self.useContactPhotos else { return }
                 if let img { self.isLogo = false; self.contactImage = img } else { logoStep() }
             }
         } else {
@@ -2729,6 +2995,7 @@ struct MailAvatar: View {
 struct DetailColumn: View {
     @ObservedObject var model: AppModel
     var isSearching = false
+    @Binding var mailListCollapsed: Bool
 
     var body: some View {
         Group {
@@ -2759,7 +3026,7 @@ struct DetailColumn: View {
                 ContentUnavailableView("Select a conversation", systemImage: "arrowshape.turn.up.left.badge.clock",
                                        description: Text("Threads without a newer reply appear in the list after \(model.followUpDays) days."))
             case .chat:
-                ChatView(chat: model.chat, model: model)
+                ChatView(chat: model.chat, model: model, mailListCollapsed: $mailListCollapsed)
             case .settings:
                 SettingsView(model: model)
             }
@@ -2777,6 +3044,57 @@ struct DetailColumn: View {
                                        description: Text("Choose an email from the list to read it here."))
             }
         }
+    }
+}
+
+private struct ReaderHoverIconButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(hovered ? Color.primary : Color.primary.opacity(0.68))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(hovered ? Theme.selected : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if reduceMotion { hovered = inside }
+            else { withAnimation(.easeOut(duration: 0.12)) { hovered = inside } }
+        }
+        .help(Text(LocalizedStringKey(title)))
+        .accessibilityLabel(Text(LocalizedStringKey(title)))
+    }
+}
+
+private struct ReaderHoverMenuLabel: View {
+    let symbol: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundStyle(hovered ? Color.primary : Color.primary.opacity(0.68))
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(hovered ? Theme.selected : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onHover { inside in
+                if reduceMotion { hovered = inside }
+                else { withAnimation(.easeOut(duration: 0.12)) { hovered = inside } }
+            }
     }
 }
 
@@ -3009,14 +3327,11 @@ struct ReaderPane: View {
                 Button("Until tomorrow") { model.snooze(m, until: Date().addingTimeInterval(86400)) }
                 Button("Until next week") { model.snooze(m, until: Date().addingTimeInterval(7 * 86400)) }
             } label: {
-                Image(systemName: "clock")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.68))
-                    .frame(width: 28, height: 28)
+                ReaderHoverMenuLabel(symbol: "clock")
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Snooze")
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Snooze").accessibilityLabel("Snooze")
 
-            readerIcon("Move to Trash", "trash") { showTrashConfirmation = true }
+            readerIcon("Move to Trash", "trash") { model.move(m, to: .trash) }
 
             Menu {
                 Button(m.isRead ? "Mark as unread" : "Mark as read", systemImage: "envelope") { model.toggleRead(m) }
@@ -3036,12 +3351,9 @@ struct ReaderPane: View {
                         .disabled(!hasBodyText || aiBusy)
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.68))
-                    .frame(width: 28, height: 28)
+                ReaderHoverMenuLabel(symbol: "ellipsis")
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More message actions")
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More message actions").accessibilityLabel("More message actions")
 
             Spacer(minLength: 4)
 
@@ -3067,15 +3379,7 @@ struct ReaderPane: View {
     }
 
     private func readerIcon(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(0.68))
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(.plain)
-        .help(Text(LocalizedStringKey(title)))
-        .accessibilityLabel(Text(LocalizedStringKey(title)))
+        ReaderHoverIconButton(title: title, symbol: symbol, action: action)
     }
 
     private var messagePane: some View {
@@ -3166,7 +3470,7 @@ struct ReaderPane: View {
                                 Button("In 1 week") { model.setFollowUpReminder(m, after: 7 * 86_400) }
                             }
                         }
-                    } label: { Image(systemName: "ellipsis").frame(width: 22) }
+                    } label: { ReaderHoverMenuLabel(symbol: "ellipsis") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More email actions")
                 }
                 if model.workingMessageIDs.contains(m.id) || aiBusy { ProgressView().controlSize(.small) }
@@ -3895,7 +4199,7 @@ struct ReaderPane: View {
                     .padding(.trailing, 8)
                     .padding(.vertical, 7)
 
-                    Rectangle().fill(Color.white.opacity(0.32)).frame(width: 1, height: 14)
+                    Rectangle().fill(Theme.accentForeground.opacity(0.32)).frame(width: 1, height: 14)
 
                     Menu {
                         Button("In 1 hour") { scheduleReply(at: Date().addingTimeInterval(3600)) }
@@ -3909,10 +4213,10 @@ struct ReaderPane: View {
                             .padding(.vertical, 7)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("Schedule reply").disabled(sendDisabled)
+                    .help("Schedule reply").accessibilityLabel("Schedule reply").disabled(sendDisabled)
                 }
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.accentForeground)
                 .background(Capsule().fill(sendDisabled ? Theme.accent.opacity(0.45) : Theme.accent))
                 .buttonStyle(.plain)
             }
@@ -4315,9 +4619,19 @@ private struct EmailTranslationView: View {
         if targetLanguage == language { isTranslating = false }
     }
 
+    private static let blockTagRegex = try? NSRegularExpression(pattern: #"(?is)<(p|h[1-6]|li|td|th|blockquote)(\b[^>]*)>((?:(?!<(?:p|h[1-6]|li|td|th|blockquote)\b).)*?)</\1\s*>"#)
+    private static let excludedTagRegex = try? NSRegularExpression(pattern: "(?is)<(script|style|head|title)\\b[^>]*>.*?</\\1\\s*>")
+    private static let anchorTagRegex = try? NSRegularExpression(pattern: #"(?is)<a\b[^>]*>(.*?)</a\s*>"#)
+    private static let textNodeRegex = try? NSRegularExpression(pattern: #"(?s)>([^<>]+)<"#)
+    private static let protectRegexes: [NSRegularExpression] = [
+        #"(?i)\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b"#,
+        #"(?i)\b(?:https?://|www\.)[^\s<>]+"#,
+        #"(?<!\w)(?:[$€£₹]\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?%)(?!\w)"#,
+        #"\b[A-Z]{2,}[A-Z0-9_-]{3,}\b"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private func translateHTML(_ source: String, using session: TranslationSession, target: String) async throws -> String {
-        let pattern = #"(?is)<(p|h[1-6]|li|td|th|blockquote)(\b[^>]*)>((?:(?!<(?:p|h[1-6]|li|td|th|blockquote)\b).)*?)</\1\s*>"#
-        let regex = try NSRegularExpression(pattern: pattern)
+        guard let regex = Self.blockTagRegex else { return "" }
         let nsSource = source as NSString
         let sourceRange = NSRange(location: 0, length: nsSource.length)
         let matches = regex.matches(in: source, range: sourceRange)
@@ -4333,32 +4647,32 @@ private struct EmailTranslationView: View {
         }
 
         let coveredBlockRanges = candidates.map(\.0)
-        let excludedRanges = try ["(?is)<(script|style|head|title)\\b[^>]*>.*?</\\1\\s*>"]
-            .map { try NSRegularExpression(pattern: $0) }
-            .flatMap { $0.matches(in: source, range: sourceRange).map(\.range) }
+        let excludedRanges = Self.excludedTagRegex?.matches(in: source, range: sourceRange).map(\.range) ?? []
 
         func isCovered(_ range: NSRange, by ranges: [NSRange]) -> Bool {
             ranges.contains { NSLocationInRange(range.location, $0) || NSIntersectionRange(range, $0).length > 0 }
         }
 
         // Translate standalone anchors without changing their href or surrounding email markup.
-        let anchorRegex = try NSRegularExpression(pattern: #"(?is)<a\b[^>]*>(.*?)</a\s*>"#)
-        for match in anchorRegex.matches(in: source, range: sourceRange) {
-            let innerRange = match.range(at: 1)
-            guard !isCovered(innerRange, by: coveredBlockRanges + excludedRanges) else { continue }
-            let plain = normalizedVisibleText(nsSource.substring(with: innerRange))
-            guard shouldTranslate(plain) else { continue }
-            candidates.append((innerRange, plain))
+        if let anchorRegex = Self.anchorTagRegex {
+            for match in anchorRegex.matches(in: source, range: sourceRange) {
+                let innerRange = match.range(at: 1)
+                guard !isCovered(innerRange, by: coveredBlockRanges + excludedRanges) else { continue }
+                let plain = normalizedVisibleText(nsSource.substring(with: innerRange))
+                guard shouldTranslate(plain) else { continue }
+                candidates.append((innerRange, plain))
+            }
         }
 
         // Catch short visible labels and CTA text outside the common block tags.
-        let textNodeRegex = try NSRegularExpression(pattern: #"(?s)>([^<>]+)<"#)
-        for match in textNodeRegex.matches(in: source, range: sourceRange) {
-            let range = match.range(at: 1)
-            guard !isCovered(range, by: coveredBlockRanges + excludedRanges) else { continue }
-            let plain = normalizedVisibleText(nsSource.substring(with: range))
-            guard shouldTranslate(plain) else { continue }
-            candidates.append((range, plain))
+        if let textNodeRegex = Self.textNodeRegex {
+            for match in textNodeRegex.matches(in: source, range: sourceRange) {
+                let range = match.range(at: 1)
+                guard !isCovered(range, by: coveredBlockRanges + excludedRanges) else { continue }
+                let plain = normalizedVisibleText(nsSource.substring(with: range))
+                guard shouldTranslate(plain) else { continue }
+                candidates.append((range, plain))
+            }
         }
         candidates.sort { $0.0.location < $1.0.location }
         var nonOverlapping: [(NSRange, String)] = []
@@ -4446,14 +4760,7 @@ private struct EmailTranslationView: View {
             replacements[token] = replacement ?? phrase
         }
 
-        let patterns = [
-            #"(?i)\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b"#,
-            #"(?i)\b(?:https?://|www\.)[^\s<>]+"#,
-            #"(?<!\w)(?:[$€£₹]\s?\d[\d,]*(?:\.\d+)?|\d[\d,]*(?:\.\d+)?\s?%)(?!\w)"#,
-            #"\b[A-Z]{2,}[A-Z0-9_-]{3,}\b"#
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for regex in Self.protectRegexes {
             let nsResult = result as NSString
             let matches = regex.matches(in: result, range: NSRange(location: 0, length: nsResult.length)).reversed()
             for match in matches { protect(nsResult.substring(with: match.range)) }

@@ -3,6 +3,9 @@ import SwiftUI
 struct CommandPalette: View {
     @ObservedObject var model: AppModel
     @State private var query = ""
+    @State private var selectedIndex = 0
+    @State private var keyboardScrollToken = 0
+    @State private var hoveredID: String?
     @FocusState private var searchFocused: Bool
 
     private struct Command: Identifiable {
@@ -31,7 +34,7 @@ struct CommandPalette: View {
             Command(title: "Drafts", symbol: "doc") { model.show(.drafts) },
             Command(title: "Sent", symbol: "paperplane") { model.show(.sent) },
             Command(title: "Archive", symbol: "archivebox") { model.show(.archive) },
-            Command(title: "Compose", symbol: "square.and.pencil") { model.compose() },
+            Command(title: "Compose", symbol: "square.and.pencil") { model.composeNew() },
             Command(title: "AckAI", symbol: "sparkles") { model.detail = .chat },
             Command(title: "AckAI: Plan my mail today", symbol: "wand.and.stars") {
                 model.activeSmartLabel = nil
@@ -76,49 +79,159 @@ struct CommandPalette: View {
     }
 
     var body: some View {
+        let items = filteredCommands
         VStack(spacing: 0) {
-            TextField("Search commands", text: $query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .focused($searchFocused)
-                .padding(18)
-            Divider()
-            if filteredCommands.isEmpty {
-                Text("No matching commands").foregroundStyle(.secondary).padding(24)
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                TextField("Type a command or search…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .focused($searchFocused)
+                    .onSubmit { runSelected(items) }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
+                }
+                Text("ESC")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.hairline))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+
+            if items.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 20))
+                        .foregroundStyle(Theme.secondary.opacity(0.6))
+                    Text("No matching commands")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(filteredCommands) { command in
-                            Button {
-                                model.commandPaletteOpen = false
-                                command.action()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: command.symbol)
-                                        .foregroundStyle(Theme.accent)
-                                        .frame(width: 30, height: 30)
-                                        .background(Theme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    Text(command.title).font(.system(size: 13, weight: .medium))
-                                    Spacer()
-                                    Image(systemName: "arrow.up.left").font(.system(size: 10)).foregroundStyle(Theme.secondary)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, command in
+                                let isSelected = index == selectedIndex
+                                let isHovered = hoveredID == command.id
+                                Button {
+                                    model.commandPaletteOpen = false
+                                    command.action()
+                                } label: {
+                                    HStack(spacing: 11) {
+                                        Image(systemName: command.symbol)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(isSelected ? Theme.accentForeground : Theme.accent)
+                                            .frame(width: 28, height: 28)
+                                            .background(
+                                                isSelected ? Theme.accent : Theme.accent.opacity(0.11),
+                                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            )
+                                        Text(command.title)
+                                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                            .foregroundStyle(Color.primary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if isSelected {
+                                            Text("↵")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(Theme.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(isSelected ? Theme.selected : (isHovered ? Theme.selected.opacity(0.55) : Color.clear))
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 }
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                .id(command.id)
+                                .onHover { inside in
+                                    if inside {
+                                        hoveredID = command.id
+                                    } else if hoveredID == command.id {
+                                        hoveredID = nil
+                                    }
+                                }
                             }
-                            .buttonStyle(SidebarRowStyle(selected: false))
                         }
-                    }.padding(8)
+                        .padding(8)
+                    }
+                    .onChange(of: keyboardScrollToken) { _, _ in
+                        if items.indices.contains(selectedIndex) {
+                            proxy.scrollTo(items[selectedIndex].id, anchor: .center)
+                        }
+                    }
                 }
             }
-        }
-        .frame(width: 440, height: 390)
-        .background(Theme.canvas)
-        .onAppear { searchFocused = true }
-        .onSubmit {
-            if let first = filteredCommands.first {
-                model.commandPaletteOpen = false
-                first.action()
+
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+
+            HStack(spacing: 14) {
+                Label("Navigate", systemImage: "arrow.up.arrow.down")
+                Label("Run", systemImage: "return")
+                Spacer()
+                Text("\(items.count) command\(items.count == 1 ? "" : "s")")
+                    .monospacedDigit()
             }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(Theme.secondary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Theme.sidebar.opacity(0.6))
         }
+        .frame(width: 520, height: 420)
+        .background(Theme.canvas)
+        .onAppear {
+            selectedIndex = 0
+            searchFocused = true
+        }
+        .onChange(of: query) { _, _ in selectedIndex = 0 }
+        .onKeyPress(.upArrow) {
+            guard !items.isEmpty else { return .ignored }
+            selectedIndex = (selectedIndex - 1 + items.count) % items.count
+            keyboardScrollToken &+= 1
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            guard !items.isEmpty else { return .ignored }
+            selectedIndex = (selectedIndex + 1) % items.count
+            keyboardScrollToken &+= 1
+            return .handled
+        }
+        .onKeyPress(.escape) {
+            model.commandPaletteOpen = false
+            return .handled
+        }
+    }
+
+    private func runSelected(_ items: [Command]) {
+        guard !items.isEmpty else { return }
+        let idx = min(max(0, selectedIndex), items.count - 1)
+        model.commandPaletteOpen = false
+        items[idx].action()
     }
 }

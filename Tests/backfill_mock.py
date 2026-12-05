@@ -54,6 +54,13 @@ class Handler(socketserver.StreamRequestHandler):
                 write(f')\r\n{tag} OK done\r\n')
             elif upper.startswith('UID FETCH'):
                 for uid in map(int, cmd.split()[2].split(',')):
+                    if getattr(self.server, 'drop_mid_literal', False):
+                        self.server.did_drop_mid_literal = True
+                        write(f'* {uid} FETCH (UID {uid} BODY[TEXT]<0> {{100}}\r\npartial')
+                        self.wfile.flush()
+                        return
+                    if uid == getattr(self.server, 'drop_fetch_uid', None):
+                        continue
                     headers = f'From: sender@example.com\r\nSubject: Message {uid}\r\nMessage-ID: <{uid}@example.com>\r\n\r\n'.encode()
                     if uid == 99:
                         headers = headers.replace(b'\r\n\r\n', b'\r\nAuto-Submitted: auto-generated\r\n\r\n')

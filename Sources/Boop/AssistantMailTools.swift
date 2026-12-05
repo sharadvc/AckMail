@@ -6,10 +6,10 @@ extension AppModel {
         let message = agentMessage(id)
         let context = message.map { "\($0.subject) · \($0.fromAddr)\nAccount: \(account($0.accountID)?.email ?? "removed")" } ?? id
         let fields = (try? JSONSerialization.data(withJSONObject: args, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "Invalid arguments"
-        if ["cancel_scheduled", "reschedule_mail"].contains(name), let item = scheduled.first(where: { $0.id.uuidString == id }) {
+        if ["cancel_scheduled", "reschedule_mail"].contains(name), let item = scheduled.first(where: { item in item.id.uuidString == id && agentAccountScope("").accounts.contains(where: { $0.id == item.accountID }) }) {
             return "\(name == "cancel_scheduled" ? "Cancel scheduled email" : "Change scheduled time")\nFrom: \(account(item.accountID)?.email ?? "removed")\nTo: \(item.to)\nSubject: \(item.subject)\nCurrent time: \(item.sendAt.formatted())\n\n\(fields)"
         }
-        if name == "respond_to_invitation", let event = agentCalendarEvents[id] {
+        if name == "respond_to_invitation", let event = agentCalendarEvents[id], agentAccountScope("").accounts.contains(where: { $0.id == event.message.accountID }) {
             return "Send calendar RSVP: \(args["status"] as? String ?? "")\n\(event.title) · \(event.start.formatted())\nOrganizer: \(event.organizerLine ?? "unknown")\nFrom: \(account(event.message.accountID)?.email ?? "removed")"
         }
         return "Approve \(name.replacingOccurrences(of: "_", with: " "))\n\(context)\n\n\(fields)\n\nThis changes mail or saved app data. Draft actions may replace the current composer draft."

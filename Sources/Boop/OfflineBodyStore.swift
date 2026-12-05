@@ -5,13 +5,23 @@ import Foundation
 /// skips unusually large messages, and prunes the oldest cached messages at a fixed size cap.
 enum OfflineBodyStore {
     private static let writeLock = NSLock()
-    private static let memoryCache = NSCache<NSString, NSData>()
+    private static let memoryCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
     private static var removedAccounts = Set<UUID>()
     private static let perMessageLimit = 12 * 1024 * 1024
     private static let totalLimit = 200 * 1024 * 1024
 
+    private static func memoryKey(_ messageID: String, accountID: UUID) -> NSString {
+        "\(accountID.uuidString)|\(messageID)" as NSString
+    }
+
+    static var testingRootDirectory: URL?
     private static var rootDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        testingRootDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Boop/OfflineBodies", isDirectory: true)
     }
 
@@ -57,18 +67,18 @@ enum OfflineBodyStore {
     static func read(_ messageID: String, accountID: UUID) -> Data? {
         writeLock.lock(); defer { writeLock.unlock() }
         guard !removedAccounts.contains(accountID) else { return nil }
-        let key = messageID as NSString
+        let key = memoryKey(messageID, accountID: accountID)
         if let cached = memoryCache.object(forKey: key) { return cached as Data }
         let file = url(for: messageID, accountID: accountID)
         guard let data = try? Data(contentsOf: file), !data.isEmpty else { return nil }
-        memoryCache.setObject(data as NSData, forKey: key)
+        memoryCache.setObject(data as NSData, forKey: key, cost: data.count)
         return data
     }
 
     static func contains(_ messageID: String, accountID: UUID) -> Bool {
         writeLock.lock(); defer { writeLock.unlock() }
         guard !removedAccounts.contains(accountID) else { return false }
-        if memoryCache.object(forKey: messageID as NSString) != nil { return true }
+        if memoryCache.object(forKey: memoryKey(messageID, accountID: accountID)) != nil { return true }
         return FileManager.default.fileExists(atPath: url(for: messageID, accountID: accountID).path)
     }
 
@@ -77,6 +87,15 @@ enum OfflineBodyStore {
         removedAccounts.insert(accountID)
         memoryCache.removeAllObjects()
         try? FileManager.default.removeItem(at: directory(for: accountID))
+    }
+
+    static func invalidate(messageIDs: Set<String>, accountID: UUID) throws {
+        writeLock.lock(); defer { writeLock.unlock() }
+        for id in messageIDs {
+            memoryCache.removeObject(forKey: memoryKey(id, accountID: accountID))
+            do { try FileManager.default.removeItem(at: url(for: id, accountID: accountID)) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+        }
     }
 
     /// An IMAP UID can be reused after a mailbox reset. Never serve a cached body
@@ -92,7 +111,7 @@ enum OfflineBodyStore {
         guard !data.isEmpty, data.count <= perMessageLimit else { return }
         writeLock.lock(); defer { writeLock.unlock() }
         guard !removedAccounts.contains(accountID) else { return }
-        memoryCache.setObject(data as NSData, forKey: messageID as NSString)
+        memoryCache.setObject(data as NSData, forKey: memoryKey(messageID, accountID: accountID), cost: data.count)
         let file = url(for: messageID, accountID: accountID)
         do {
             try PrivateFileStore.writeAtomically(data, to: file)

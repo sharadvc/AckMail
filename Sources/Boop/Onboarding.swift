@@ -23,8 +23,6 @@ struct OnboardingView: View {
     @State private var contactsStatus: String?
     @State private var testTask: Task<Void, Never>?
     @State private var testToken = UUID()
-    @State private var ollamaModels: [String] = []
-    @State private var loadingOllama = false
     private var step: OnboardingStep { .restored(savedStep) }
 
     var body: some View {
@@ -148,29 +146,12 @@ struct OnboardingView: View {
             }
             if choices.isEmpty {
                 Label("No supported AI tool was found", systemImage: "info.circle").font(.system(size: 13, weight: .medium))
-                Text("You can still use all mail features. Install Claude Code, Codex, Gemini CLI or Ollama, or add an API key in Settings → AI Assistant later.")
+                Text("You can still use all mail features. Install Claude Code, Codex, or Gemini ACP, or add an API key in Settings → AI Assistant later.")
                     .font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Button("Set up AI later") { selectedEngine = nil }.buttonStyle(.plain).foregroundStyle(Theme.accent).disabled(testing)
-            if selectedEngine == .ollama {
-                Button(loadingOllama ? "Checking local models…" : "Find installed Ollama models") {
-                    loadingOllama = true
-                    Task {
-                        ollamaModels = await Assistant.discoverOllamaModels()
-                        loadingOllama = false
-                        if (model.aiModels["ollama"] ?? "").isEmpty, let first = ollamaModels.first { model.aiModels["ollama"] = first }
-                    }
-                }.buttonStyle(.bordered).disabled(loadingOllama || testing)
-                if !ollamaModels.isEmpty {
-                    Picker("Local model", selection: Binding(get: { model.aiModels["ollama"] ?? "" }, set: { model.aiModels["ollama"] = $0 })) {
-                        Text("Choose a model").tag("")
-                        ForEach(ollamaModels, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-                Text("Ollama must be running. Only already installed models are listed; nothing is downloaded.").font(.system(size: 11)).foregroundStyle(Theme.secondary)
-            }
             HStack {
-                Button(testing ? "Testing…" : "Test connection") { testConnection() }.buttonStyle(.bordered).disabled(testing || selectedEngine == nil || (selectedEngine == .ollama && (model.aiModels["ollama"] ?? "").isEmpty))
+                Button(testing ? "Testing…" : "Test connection") { testConnection() }.buttonStyle(.bordered).disabled(testing || selectedEngine == nil)
                 if testing { ProgressView().controlSize(.small); Button("Stop waiting") { cancelTest() }.buttonStyle(.plain) }
                 Button("Scan again") {
                     detecting = true

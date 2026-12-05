@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Runs the user's own AI command-line tools (Claude Code, Codex, Gemini CLI) for drafting and summarising.
 /// The tool only sees the text Boop passes it. It never sends or moves mail.
@@ -9,15 +10,14 @@ enum Assistant {
     }
 
     enum Engine: String, CaseIterable, Identifiable {
-        case claude, codex, gemini, ollama
+        case claude, codex, gemini
         case openAIAPI, anthropicAPI, geminiAPI
         var id: String { rawValue }
         var title: String {
             switch self {
             case .claude: return "Claude Code"
             case .codex: return "Codex"
-            case .gemini: return "Gemini CLI"
-            case .ollama: return "Ollama · Local"
+            case .gemini: return "Gemini ACP"
             case .openAIAPI: return "OpenAI API"
             case .anthropicAPI: return "Anthropic API"
             case .geminiAPI: return "Gemini API"
@@ -28,7 +28,6 @@ enum Assistant {
             case .claude: return "text.bubble.fill"
             case .codex: return "chevron.left.forwardslash.chevron.right"
             case .gemini: return "diamond.fill"
-            case .ollama: return "cpu"
             case .openAIAPI: return "sparkle"
             case .anthropicAPI: return "text.bubble"
             case .geminiAPI: return "diamond"
@@ -38,7 +37,7 @@ enum Assistant {
         var isCLI: Bool { [.claude, .codex, .gemini].contains(self) }
         var speedBadge: String {
             if isAPI { return "Direct API · Fast" }
-            if self == .ollama { return "On-device · Private" }
+            if self == .gemini { return "ACP · Streaming" }
             return "Advanced · CLI (slower)"
         }
         var apiKeyID: String? {
@@ -63,7 +62,7 @@ enum Assistant {
             case .anthropicAPI: return URL(string: "https://api.anthropic.com/v1/messages")
             case .geminiAPI:
                 let allowedModelCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-                let model = (self.model ?? "gemini-3.8-flash").addingPercentEncoding(withAllowedCharacters: allowedModelCharacters) ?? "gemini-3.8-flash"
+                let model = (self.model ?? "gemini-2.5-flash").addingPercentEncoding(withAllowedCharacters: allowedModelCharacters) ?? "gemini-2.5-flash"
                 return URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")
             default: return nil
             }
@@ -93,7 +92,6 @@ enum Assistant {
             case .anthropicAPI: return "claude-3-5-haiku-latest"
             case .openAIAPI: return "gpt-4o-mini"
             case .geminiAPI: return "gemini-2.5-flash"
-            case .ollama: return model
             default: return model
             }
         }
@@ -104,7 +102,7 @@ enum Assistant {
             // That cuts a few seconds of start-up per call. --bare is not used because it drops login.
             case .claude:
                 return (m.isEmpty ? [] : ["--model"] + m)
-                    + ["--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--effort", "low", "-p", prompt]
+                    + ["--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "-p"] + (prompt.isEmpty ? [] : [prompt])
             case .codex:
                 let effort = UserDefaults.standard.string(forKey: "codexEffort") ?? ""
                 let validEfforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
@@ -112,9 +110,6 @@ enum Assistant {
                 let output = outputFile.map { ["--output-last-message", $0] } ?? []
                 return ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", NSTemporaryDirectory()] + config + (m.isEmpty ? [] : ["-m"] + m) + output + [prompt]
             case .gemini: return (m.isEmpty ? [] : ["-m"] + m) + ["-p", prompt]
-            case .ollama:
-                guard let selected = model, !selected.isEmpty else { return ["list"] }
-                return ["run", "--nowordwrap", selected, prompt]
             case .openAIAPI, .anthropicAPI, .geminiAPI: return []
             }
         }
@@ -131,7 +126,17 @@ enum Assistant {
         }
     }
 
-    private final class DataBox { var data = Data() }
+    private final class DataBox {
+        private(set) var data = Data()
+        private(set) var exceeded = false
+        func drain(_ handle: FileHandle, limit: Int) {
+            while let chunk = try? handle.read(upToCount: 16 * 1024), !chunk.isEmpty {
+                let remaining = max(0, limit - data.count)
+                if chunk.count > remaining { exceeded = true }
+                if remaining > 0 { data.append(chunk.prefix(remaining)) }
+            }
+        }
+    }
     private final class FlagBox {
         private let lock = NSLock()
         private var storage = false
@@ -195,111 +200,42 @@ enum Assistant {
         let nodeBins = versions.map { nvm.appendingPathComponent($0).appendingPathComponent("bin").path }
         var seen = Set<String>()
         let dirs = (searchDirs + environmentPaths + nodeBins).filter { seen.insert($0).inserted }
+        if e == .gemini {
+            // Prefer Antigravity ACP (`agy acp`), falling back to `gemini --acp`.
+            return executablePath(named: "agy", directories: dirs)
+                ?? executablePath(named: "gemini", directories: dirs)
+        }
         return executablePath(named: e.rawValue, directories: dirs)
     }
 
     static var installed: [Engine] { Engine.allCases.filter { !$0.isAPI && path(for: $0) != nil } }
     static var selectable: [Engine] { installed + Engine.allCases.filter(\.isAPI) }
-    static var configured: [Engine] { installed + Engine.allCases.filter { $0.apiKeyID.map { Keychain.get($0) != nil } ?? false } }
+    static var configured: [Engine] { installed + Engine.allCases.filter { $0.apiKeyID.map(Keychain.exists) ?? false } }
     static var preferred: Engine? {
-        // Direct streaming API engines first (Anthropic → OpenAI → Gemini), then on-device Ollama, then CLI tools.
+        // Direct streaming API engines first (Anthropic → OpenAI → Gemini), then CLI tools.
         let apiOrder: [Engine] = [.anthropicAPI, .openAIAPI, .geminiAPI]
         if let configuredAPI = apiOrder.first(where: { engine in
-            engine.apiKeyID.flatMap(Keychain.get)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            engine.apiKeyID.map(Keychain.exists) ?? false
         }) {
             return configuredAPI
         }
-        if path(for: .ollama) != nil { return .ollama }
         return installed.first
     }
     static func canRun(_ engine: Engine?) -> Bool {
         guard let engine else { return preferred != nil }
-        if engine.isAPI { return engine.apiKeyID.map { Keychain.get($0) != nil } ?? false }
+        if engine.isAPI { return engine.apiKeyID.map(Keychain.exists) ?? false }
         return path(for: engine) != nil
     }
 
-    /// Prefer the CLI's model discovery when supported. Older releases only
-    /// document example models, so expose those as examples, not entitlements.
+    /// Discover Gemini models live from the ACP server's `session/new` handshake.
     static func discoverGeminiModels() async -> (models: [String], note: String) {
-        guard let executable = path(for: .gemini) else { return ([], "Gemini CLI is not installed.") }
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                func run(_ arguments: [String]) -> String? {
-                    let process = Process(); process.executableURL = URL(fileURLWithPath: executable)
-                    process.arguments = arguments
-                    process.environment = cliEnvironment(executable: executable)
-                    let output = Pipe(); process.standardOutput = output
-                    process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
-                    do { try process.run() } catch { return nil }
-                    let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timeout)
-                    let data = output.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit(); timeout.cancel()
-                    guard process.terminationStatus == 0 else { return nil }
-                    return String(data: data, encoding: .utf8)
-                }
-                func names(_ text: String) -> [String] {
-                    guard let regex = try? NSRegularExpression(pattern: #"\bgemini-[0-9]+(?:\.[0-9]+)?-[a-z0-9]+(?:-[a-z0-9]+)*\b"#, options: [.caseInsensitive]) else { return [] }
-                    let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
-                    return Array(Set(matches)).sorted()
-                }
-                let help = run(["--help"]) ?? ""
-                let arguments: [String]? = help.contains("--list-models") ? ["--list-models"] : (help.contains("gemini models") ? ["models"] : nil)
-                if let arguments, let output = run(arguments) {
-                    let found = names(output)
-                    if !found.isEmpty { continuation.resume(returning: (found, "Discovered by Gemini CLI; access depends on your sign-in.")); return }
-                }
-                let docs = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
-                    .appendingPathComponent("docs/cli/model.md")
-                var examples = Set((try? String(contentsOf: docs, encoding: .utf8)).map(names) ?? [])
-                // Older bundled CLI builds contain their own model constants in
-                // generated chunks. Inspect only the model config section; these
-                // names are not a claim that this account has access to them.
-                let bundle = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
-                if let files = try? FileManager.default.contentsOfDirectory(at: bundle, includingPropertiesForKeys: nil) {
-                    for file in files where file.lastPathComponent.hasPrefix("chunk-") && file.pathExtension == "js" {
-                        guard let text = try? String(contentsOf: file, encoding: .utf8),
-                              let start = text.range(of: "// packages/core/dist/src/config/models.js") else { continue }
-                        let section = String(text[start.lowerBound...].prefix(6000))
-                        for line in section.components(separatedBy: .newlines)
-                            where line.hasPrefix("var ") && line.contains("GEMINI") && !line.contains("EMBEDDING") {
-                            examples.formUnion(names(line))
-                        }
-                        break
-                    }
-                }
-                continuation.resume(returning: (examples.sorted(), "Your Gemini CLI does not expose account model discovery. These IDs come from its bundled catalog; availability depends on your sign-in. You can also enter an ID below."))
-            }
+        guard let executable = path(for: .gemini) else {
+            return ([], "Gemini ACP is not installed. Install Antigravity (`agy`) or Gemini CLI.")
         }
-    }
-
-    /// Ollama exposes the installed local model list without downloading models.
-    static func discoverOllamaModels() async -> [String] {
-        guard let executable = path(for: .ollama) else { return [] }
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = ["list"]
-                process.environment = cliEnvironment(executable: executable)
-                let output = Pipe()
-                process.standardOutput = output
-                process.standardError = FileHandle.nullDevice
-                process.standardInput = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: timeout)
-                    let data = output.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    timeout.cancel()
-                    guard process.terminationStatus == 0 else { continuation.resume(returning: []); return }
-                    let models = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).dropFirst()
-                        .compactMap { $0.split(whereSeparator: \.isWhitespace).first.map(String.init) }
-                    continuation.resume(returning: models)
-                } catch { continuation.resume(returning: []) }
-            }
-        }
+        return await GeminiACPClient.shared.discoverModels(
+            executable: executable,
+            environment: cliEnvironment(executable: executable)
+        )
     }
 
     static func isTransientError(_ message: String) -> Bool {
@@ -321,8 +257,7 @@ enum Assistant {
             throw AIError.failed("Daily background AI call cap reached.")
         }
         let selected = engine ?? preferred
-        let isCloud = selected != .ollama
-        let (safePrompt, redactedCount) = isCloud ? SecretRedactor.redact(prompt) : (prompt, 0)
+        let (safePrompt, redactedCount) = SecretRedactor.redact(prompt)
         let engineName = selected?.rawValue ?? "none"
         let modelName = selected?.model(for: tier) ?? selected?.model ?? "default"
         let effectiveTimeout: TimeInterval = timeout ?? {
@@ -334,15 +269,18 @@ enum Assistant {
         let tokensIn = AIUsageTracker.estimateTokens((systemPrefix ?? "") + safePrompt)
         let ttftRecorded = FlagBox()
 
+        let wrappedOnToken: (@Sendable (String) -> Void)? = onToken.map { cb in
+            { @Sendable chunk in
+                if !ttftRecorded.value { ttftRecorded.value = true }
+                cb(chunk)
+            }
+        }
         var lastError: Error?
         for attempt in 0..<2 {
             do {
-                let result = try await runRaw(safePrompt, engine: engine, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken.map { cb in
-                    { chunk in
-                        if !ttftRecorded.value { ttftRecorded.value = true }
-                        cb(chunk)
-                    }
-                })
+                try Task.checkCancellation()
+                let result = try await runRaw(safePrompt, engine: engine, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
+                try Task.checkCancellation()
                 if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
                 let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
                 PerfTelemetry.shared.endInterval("AICall", signpost)
@@ -363,6 +301,10 @@ enum Assistant {
                 if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
                 return result
             } catch {
+                if Task.isCancelled {
+                    PerfTelemetry.shared.endInterval("AICall", signpost)
+                    throw CancellationError()
+                }
                 lastError = error
                 if attempt == 0 && isTransientError(error.localizedDescription) {
                     try? await Task.sleep(for: .milliseconds(1200))
@@ -399,89 +341,193 @@ enum Assistant {
         }
         let prompt = systemPrefix.map { $0 + "\n\n" + prompt } ?? prompt
         guard let exe = path(for: e) else { throw AIError.failed("\(e.title) is selected but is not installed or could not be found in PATH.") }
-        if e == .ollama, (e.model ?? "").isEmpty {
-            throw AIError.failed("Choose an installed Ollama model in the assistant model picker first.")
-        }
         let childEnvironment = cliEnvironment(executable: exe)
-        return try await withCheckedThrowingContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: exe)
-                let finalMessageURL = e == .codex
-                    ? FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-codex-\(UUID().uuidString).txt")
-                    : nil
-                defer {
-                    if let finalMessageURL { try? FileManager.default.removeItem(at: finalMessageURL) }
-                }
-                // Codex appends stdin as a second prompt whenever a prompt argument is also present.
-                // Give it the prompt through its documented `-` input mode so the empty GUI stdin
-                // cannot leak a diagnostic block into the assistant's answer.
-                p.arguments = e.arguments(e == .codex ? "-" : prompt, outputFile: finalMessageURL?.path)
-                p.environment = childEnvironment
-                let out = Pipe(), err = Pipe()
-                p.standardOutput = out
-                p.standardError = err
-                let input = e == .codex ? Pipe() : nil
-                p.standardInput = input?.fileHandleForReading ?? FileHandle.nullDevice
-                do { try p.run() } catch { cont.resume(throwing: error); return }
-                // Start draining both output pipes before writing stdin. A large
-                // mail context can otherwise fill stderr while Codex is still
-                // reading stdin, deadlocking the request before its timeout starts.
-                let output = DataBox(), stderr = DataBox(), timedOut = FlagBox()
-                let drained = DispatchGroup()
-                drained.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    output.data = out.fileHandleForReading.readDataToEndOfFile()
-                    drained.leave()
-                }
-                drained.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    stderr.data = err.fileHandleForReading.readDataToEndOfFile()
-                    drained.leave()
-                }
-                let limit = DispatchWorkItem {
-                    guard p.isRunning else { return }
-                    timedOut.value = true
-                    p.terminate()
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
-                let wroteInput = DispatchGroup()
-                if let input {
-                    wroteInput.enter()
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        defer { try? input.fileHandleForWriting.close(); wroteInput.leave() }
-                        try? input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8))
-                    }
-                }
-                p.waitUntilExit()
-                drained.wait()
-                wroteInput.wait()
-                limit.cancel()
-                let errData = stderr.data
-                let stdout = String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                let finalMessage = finalMessageURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                // Never fall back to Codex stdout: it may be a pretty-printed
-                // execution transcript containing the user's prompt.
-                let text = e == .codex ? (finalMessage ?? "") : stdout
-                if timedOut.value {
-                    cont.resume(throwing: AIError.failed("AckAI timed out after \(Int(timeout)) seconds. Your message was not completed; try a shorter request or a faster model."))
-                } else if p.terminationStatus == 0, !text.isEmpty, !isRunTranscript(text) {
-                    cont.resume(returning: text)
-                } else {
-                    let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if SummaryBudget.isContextFailure(msg) || SummaryBudget.isContextFailure(text) {
-                        cont.resume(throwing: AIError.failed("The model's context window is too small for this request."))
-                    } else if isRunTranscript(text) {
-                        cont.resume(throwing: AIError.failed("Codex returned run diagnostics instead of a final response. AckMail ignored it; please try again."))
-                    } else {
-                        let fallback = e == .codex && msg.isEmpty ? "Codex did not write a final response. No mail action was performed; please try again." : "\(e.title) returned nothing."
-                        cont.resume(throwing: AIError.failed(msg.isEmpty ? fallback : AssistantProviderNotice.parse(msg + "\n" + stdout).message))
-                    }
+        if e == .gemini {
+            return try await GeminiACPClient.shared.runPrompt(
+                prompt,
+                model: e.model(for: tier),
+                timeout: timeout,
+                executable: exe,
+                environment: childEnvironment,
+                onToken: onToken
+            )
+        }
+        return try await runCLI(prompt, engine: e, executable: exe, environment: childEnvironment, timeout: timeout)
+    }
+
+    private final class CLIRequestState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var continuation: CheckedContinuation<String, Error>?
+        private var process: Process?
+        private var terminationRequested = false
+
+        func install(_ continuation: CheckedContinuation<String, Error>) -> Bool {
+            lock.lock()
+            if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return false }
+            self.continuation = continuation
+            lock.unlock()
+            return true
+        }
+        func launch(_ child: Process) throws {
+            lock.lock(); defer { lock.unlock() }
+            guard !cancelled else { throw CancellationError() }
+            try child.run()
+            process = child
+        }
+        func finish(_ result: Result<String, Error>) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(with: result)
+        }
+        func terminate() {
+            lock.lock()
+            guard !terminationRequested else { lock.unlock(); return }
+            terminationRequested = true
+            let child = process
+            if let child, child.isRunning { child.terminate() }
+            lock.unlock()
+            if let child {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                    if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
                 }
             }
         }
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            terminate()
+            pending?.resume(throwing: CancellationError())
+        }
     }
+
+    private static func runCLI(_ prompt: String, engine e: Engine, executable exe: String,
+                               environment childEnvironment: [String: String], timeout: TimeInterval) async throws -> String {
+        let state = CLIRequestState()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                guard state.install(cont) else { return }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: exe)
+                    let finalMessageURL = e == .codex
+                        ? FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-codex-\(UUID().uuidString).txt")
+                        : nil
+                    defer {
+                        if let finalMessageURL { try? FileManager.default.removeItem(at: finalMessageURL) }
+                    }
+                    // Keep mail content out of process arguments for all CLI providers.
+                    // Codex requires `-`; Claude reads a piped prompt without an argument.
+                    p.arguments = e.arguments(e == .codex ? "-" : "", outputFile: finalMessageURL?.path)
+                    p.environment = childEnvironment
+                    let out = Pipe(), err = Pipe()
+                    p.standardOutput = out
+                    p.standardError = err
+                    let input = Pipe()
+                    guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                        state.finish(.failure(AIError.failed("Could not prepare the AI provider input pipe.")))
+                        return
+                    }
+                    p.standardInput = input.fileHandleForReading
+                    do { try state.launch(p) } catch { state.finish(.failure(error)); return }
+                    // Only the child should retain the read end. Otherwise an
+                    // early-exiting child leaves the parent writer blocked forever.
+                    try? input.fileHandleForReading.close()
+                    // Start draining both output pipes before writing stdin. A large
+                    // mail context can otherwise fill stderr while Codex is still
+                    // reading stdin, deadlocking the request before its timeout starts.
+                    let output = DataBox(), stderr = DataBox(), timedOut = FlagBox(), inputFailed = FlagBox()
+                    let drained = DispatchGroup()
+                    drained.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        output.drain(out.fileHandleForReading, limit: 2 * 1024 * 1024)
+                        drained.leave()
+                    }
+                    drained.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        stderr.drain(err.fileHandleForReading, limit: 256 * 1024)
+                        drained.leave()
+                    }
+                    let limit = DispatchWorkItem {
+                        timedOut.value = true
+                        state.terminate()
+                        state.finish(.failure(AIError.failed("AckAI timed out after \(Int(timeout)) seconds. Your message was not completed; try a shorter request or a faster model.")))
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: limit)
+                    let wroteInput = DispatchGroup()
+                    wroteInput.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        defer { try? input.fileHandleForWriting.close(); wroteInput.leave() }
+                        do { try input.fileHandleForWriting.write(contentsOf: Data(prompt.utf8)) }
+                        catch { inputFailed.value = true }
+                    }
+                    p.waitUntilExit()
+                    drained.wait()
+                    wroteInput.wait()
+                    limit.cancel()
+                    let errData = stderr.data
+                    let stdout = String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fileSize = finalMessageURL.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0
+                    let oversizedFile = fileSize > 2 * 1024 * 1024
+                    let finalMessage = oversizedFile ? nil : finalMessageURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    // Never fall back to Codex stdout: it may be a pretty-printed
+                    // execution transcript containing the user's prompt.
+                    let text = e == .codex ? (finalMessage ?? "") : stdout
+                    if timedOut.value {
+                        state.finish(.failure(AIError.failed("AckAI timed out after \(Int(timeout)) seconds. Your message was not completed; try a shorter request or a faster model.")))
+                    } else if inputFailed.value {
+                        state.finish(.failure(AIError.failed("Could not send the complete prompt to the AI provider.")))
+                    } else if (e != .codex && output.exceeded) || oversizedFile {
+                        state.finish(.failure(AIError.failed("The AI provider returned an oversized response.")))
+                    } else if p.terminationStatus == 0, !text.isEmpty, !isRunTranscript(text) {
+                        state.finish(.success(text))
+                    } else {
+                        let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if SummaryBudget.isContextFailure(msg) || SummaryBudget.isContextFailure(text) {
+                            state.finish(.failure(AIError.failed("The model's context window is too small for this request.")))
+                        } else if isRunTranscript(text) {
+                            state.finish(.failure(AIError.failed("Codex returned run diagnostics instead of a final response. AckMail ignored it; please try again.")))
+                        } else {
+                            let fallback = e == .codex && msg.isEmpty ? "Codex did not write a final response. No mail action was performed; please try again." : "\(e.title) returned nothing."
+                            state.finish(.failure(AIError.failed(msg.isEmpty ? fallback : AssistantProviderNotice.parse(msg + "\n" + stdout).message)))
+                        }
+                    }
+                }
+            }
+        } onCancel: {
+            state.cancel()
+        }
+    }
+
+    static func cliTestRun(_ prompt: String, engine: Engine = .claude, executable: String, environment: [String: String], timeout: TimeInterval = 8) async throws -> String {
+        try await runCLI(prompt, engine: engine, executable: executable, environment: environment, timeout: timeout)
+    }
+
+    /// Provider credentials must never be forwarded to a redirect target.
+    private final class RejectAPIRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let apiSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration, delegate: RejectAPIRedirects(), delegateQueue: nil)
+    }()
 
     private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval,
                                tier: ModelTier = .large, systemPrefix: String? = nil,
@@ -524,7 +570,7 @@ enum Assistant {
         let started = Date()
         do {
             if wantsStream, let onToken {
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                let (bytes, response) = try await apiSession.bytes(for: request)
                 let http = response as? HTTPURLResponse
                 let success = (200..<300).contains(http?.statusCode ?? 0)
                 guard success else {
@@ -559,7 +605,7 @@ enum Assistant {
                 guard !trimmed.isEmpty else { throw AIError.failed("\(engine.title) returned an empty stream.") }
                 return trimmed
             }
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await apiSession.data(for: request)
             let http = response as? HTTPURLResponse
             let success = (200..<300).contains(http?.statusCode ?? 0)
             ConnectionAudit.finish(auditID, succeeded: success, duration: Date().timeIntervalSince(started))
@@ -609,6 +655,15 @@ enum Assistant {
               !isTransientError("Invalid API key") else {
             throw AIError.failed("Phase 2 engine tier / transient retry checks failed")
         }
-        print("Phase 2 engine tiers, streaming & retry helpers OK")
+        let source = URL(string: "https://api.example.test")!
+        let target = URLRequest(url: URL(string: "https://other.example.test")!)
+        let response = HTTPURLResponse(url: source, statusCode: 302, httpVersion: nil, headerFields: nil)!
+        var redirected: URLRequest? = target
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: source)
+        RejectAPIRedirects().urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: target) { redirected = $0 }
+        session.invalidateAndCancel()
+        guard redirected == nil else { throw AIError.failed("AI provider redirects must be rejected") }
+        print("Phase 2 engine tiers, streaming, retry and redirect checks OK")
     }
 }

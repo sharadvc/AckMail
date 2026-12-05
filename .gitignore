@@ -3,6 +3,8 @@
 DerivedData/
 target/
 .DS_Store
+__pycache__/
+*.py[cod]
 
 # Local credentials, signing material, and exported backups
 .env

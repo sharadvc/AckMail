@@ -9,6 +9,7 @@ struct HomeView: View {
     @State private var commitmentsRevision = 0
     @State private var askText = ""
     @State private var contentWidth: CGFloat = 1000
+    @State private var showAllAttention = false
     private var twoColumn: Bool { contentWidth >= 700 }
     @FocusState private var askFocused: Bool
     private var scopedAccounts: [Account] { model.accounts.filter { model.filter == nil || $0.id == model.filter } }
@@ -20,8 +21,8 @@ struct HomeView: View {
             .filter { $0.lastTried == nil && (model.filter == nil || $0.accountID == model.filter) }
             .sorted { $0.sendAt < $1.sendAt }
     }
-    private var priorityUnread: [MailMessage] { Array(model.latestUnread.prefix(4)) }
-    private var followUps: [MailMessage] { Array(model.waitingReplies.prefix(3)) }
+    private var priorityUnread: [MailMessage] { showAllAttention ? model.actionableUnread : model.latestUnread }
+    private var followUps: [MailMessage] { showAllAttention ? model.waitingReplies : Array(model.waitingReplies.prefix(3)) }
     private var mascotMood: MascotMood {
         if model.chat.busy { return .warm }
         let latestReply = model.chat.lines.last(where: { $0.role == .assistant })?.text ?? ""
@@ -96,7 +97,7 @@ struct HomeView: View {
             }
             Spacer(minLength: 16)
             syncStatus
-            Button { model.compose() } label: {
+            Button { model.composeNew() } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -155,16 +156,16 @@ struct HomeView: View {
     private var focusSummary: some View {
         HStack(spacing: 14) {
             HomeMetricTile(
-                value: model.homeSnapshotReady && model.labelSnapshotReady ? actionCount.formatted() : "—",
+                value: model.homeSnapshotReady && model.attentionSnapshotReady ? actionCount.formatted() : "—",
                 label: "Need attention",
-                caption: model.homeSnapshotReady && model.labelSnapshotReady ? (actionCount == 0 ? "No recent priority items" : "Items shown below") : "Checking inbox…",
+                caption: model.homeSnapshotReady && model.attentionSnapshotReady ? (actionCount == 0 ? "No recent priority items" : "Unread: 14 days · follow-ups: 21 days") : "Checking inbox…",
                 symbol: "checklist",
                 tint: Theme.accent
             ) { model.show(.inbox) }
 
             HomeMetricTile(
                 value: model.homeSnapshotReady ? model.receivedTodayCount.formatted() : "—",
-                label: "Received today",
+                label: "In inbox today",
                 caption: scopedAccounts.count == 1 ? (scopedAccounts.first?.email ?? "Inbox") : "Across \(scopedAccounts.count) accounts",
                 symbol: "tray.and.arrow.down.fill",
                 tint: successTint
@@ -180,7 +181,7 @@ struct HomeView: View {
         }
     }
 
-    private var actionCount: Int { priorityUnread.count + followUps.count }
+    private var actionCount: Int { model.actionableUnread.count + model.waitingReplies.count }
 
     // MARK: - Smart Labels Strip
 
@@ -271,7 +272,7 @@ struct HomeView: View {
 
     private var priorityCard: some View {
         homeCard("Needs your attention", subtitle: prioritySubtitle) {
-            if !model.homeSnapshotReady || !model.labelSnapshotReady {
+            if !model.homeSnapshotReady || !model.attentionSnapshotReady {
                 ProgressView("Checking your inbox…").controlSize(.small).padding(12)
             } else if priorityUnread.isEmpty && followUps.isEmpty {
                 calmInbox
@@ -288,13 +289,17 @@ struct HomeView: View {
                         sectionLabel("Waiting for reply")
                         priorityList(followUps, badge: "Follow up", badgeTint: Theme.warning)
                     }
+                    if showAllAttention || actionCount > priorityUnread.count + followUps.count {
+                        Button(showAllAttention ? "Show fewer" : "Show all \(actionCount) items") { showAllAttention.toggle() }
+                            .buttonStyle(.plain).foregroundStyle(Theme.accent)
+                    }
                 }
             }
         }
     }
 
     private var prioritySubtitle: String {
-        guard model.homeSnapshotReady && model.labelSnapshotReady else { return AppLanguage.text("Checking your inbox…") }
+        guard model.homeSnapshotReady && model.attentionSnapshotReady else { return AppLanguage.text("Checking your inbox…") }
         let total = actionCount
         return total == 0 ? AppLanguage.text("No recent priority items found") : AppLanguage.format("%lld items to review", total)
     }
@@ -565,7 +570,7 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("AckAI")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Theme.ink)
+                        .foregroundStyle(Color.primary)
                     HStack(spacing: 5) {
                         Circle()
                             .fill(aiAvailable ? Color(red: 0.20, green: 0.76, blue: 0.42) : Theme.secondary.opacity(0.45))
@@ -582,7 +587,7 @@ struct HomeView: View {
                 Text("What should we handle today?")
                     .font(.system(size: 16.5, weight: .semibold))
                     .tracking(-0.2)
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Color.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Ask about your mail, or start with a suggestion.")
                     .font(.system(size: 12))
@@ -596,15 +601,15 @@ struct HomeView: View {
                 TextField("Ask AckAI…", text: $askText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Color.primary)
                     .focused($askFocused)
                     .onSubmit(sendAsk)
                 Button(action: sendAsk) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(canAsk ? Theme.canvas : Theme.secondary)
+                        .foregroundStyle(canAsk ? Theme.actionText : Theme.secondary)
                         .frame(width: 24, height: 24)
-                        .background(canAsk ? Theme.ink : Theme.hairline, in: Circle())
+                        .background(canAsk ? Theme.actionFill : Theme.hairline, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canAsk)
@@ -652,7 +657,6 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.04), radius: 10, y: 3)
     }
 
     private var canAsk: Bool {
@@ -667,24 +671,7 @@ struct HomeView: View {
     }
 
     private func aiQuickPromptChip(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Theme.secondary)
-                Text(LocalizedStringKey(title))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(.plain)
+        HomeQuickPromptChip(title: title, symbol: symbol, action: action)
     }
 
     private func startDailyPlan() {
@@ -751,7 +738,6 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.038), radius: 14, y: 4)
     }
 }
 
@@ -802,7 +788,6 @@ private struct HomeMetricTile: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(hovered ? tint.opacity(0.35) : Theme.hairline, lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(hovered ? 0.06 : 0.035), radius: hovered ? 14 : 10, y: hovered ? 5 : 3)
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -863,7 +848,6 @@ private struct HomeSmartLabelTile: View {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(hovered ? color.opacity(0.45) : Theme.hairline, lineWidth: 1)
             )
-            .shadow(color: (hovered ? color : Color.black).opacity(hovered ? 0.10 : 0.032), radius: hovered ? 12 : 8, y: 3)
             .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -898,15 +882,49 @@ private struct HomeRowButtonStyle: ButtonStyle {
     }
 }
 
+private struct HomeQuickPromptChip: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(hovered ? Theme.accent : Theme.secondary)
+                Text(LocalizedStringKey(title))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(hovered ? Theme.selected : Theme.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(hovered ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if reduceMotion { hovered = inside }
+            else { withAnimation(.easeOut(duration: 0.12)) { hovered = inside } }
+        }
+    }
+}
+
 private struct HomeButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let prominent: Bool
     let isEnabled: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     var body: some View {
         configuration.label
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? Theme.accentForeground : Color.primary)
             .padding(.horizontal, 15)
             .padding(.vertical, 8.5)
             .background {
@@ -928,13 +946,13 @@ private struct HomeButtonBody: View {
             }
             .overlay {
                 Capsule()
-                    .strokeBorder(prominent ? Color.white.opacity(0.18) : (hovered ? Theme.accent.opacity(0.35) : Theme.hairline), lineWidth: 1)
+                    .strokeBorder(prominent ? Theme.accentForeground.opacity(0.18) : (hovered ? Theme.accent.opacity(0.35) : Theme.hairline), lineWidth: 1)
             }
             .shadow(color: prominent ? Theme.accent.opacity(hovered ? 0.34 : 0.22) : Color.black.opacity(0.04),
                     radius: prominent ? (hovered ? 12 : 8) : 4, y: prominent ? 4 : 2)
             .contentShape(Capsule())
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovered = $0 }
-            .animation(.easeOut(duration: 0.14), value: hovered)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
     }
 }

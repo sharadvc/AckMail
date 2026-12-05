@@ -11,11 +11,17 @@ final class Conn {
     private let inp: InputStream
     private let out: OutputStream
     private let insecure: Bool
+    private let stateLock = NSLock()
+    private var timeoutWorkItem: DispatchWorkItem?
     private var buf = [UInt8]()
     private var bufOffset = 0
     private var readTmp = [UInt8](repeating: 0, count: 65536)
-    private(set) var timedOut = false
-    private var closed = false
+    private var _timedOut = false
+    private var _closed = false
+    var timedOut: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _timedOut
+    }
 
     init(host: String, port: Int, implicitTLS: Bool, insecure: Bool, deadline: TimeInterval = 45) throws {
         let purpose = (port == 143 || port == 993) ? "IMAP mail" : ((port == 465 || port == 587 || port == 25) ? "SMTP mail" : "Mail server")
@@ -47,11 +53,22 @@ final class Conn {
             throw MailError("Couldn't connect to \(host):\(port) (\(why)).")
         }
         connected = true
-        DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { [weak self] in
-            guard let s = self, !s.closed else { return }
-            s.timedOut = true
-            s.close()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let alreadyClosed = self._closed
+            if !alreadyClosed { self._timedOut = true }
+            self.stateLock.unlock()
+            if !alreadyClosed { self.close() }
         }
+        stateLock.lock()
+        timeoutWorkItem = work
+        stateLock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + deadline, execute: work)
+    }
+
+    deinit {
+        close()
     }
 
     func enableTLS() {
@@ -67,8 +84,16 @@ final class Conn {
     }
 
     func close() {
-        closed = true
-        inp.close(); out.close()
+        stateLock.lock()
+        let alreadyClosed = _closed
+        _closed = true
+        let work = timeoutWorkItem
+        timeoutWorkItem = nil
+        stateLock.unlock()
+        work?.cancel()
+        if !alreadyClosed {
+            inp.close(); out.close()
+        }
     }
 
     private func fail(_ fallback: String) -> MailError {

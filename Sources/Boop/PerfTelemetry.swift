@@ -217,12 +217,13 @@ final class AIUsageTracker {
 }
 
 /// Lightweight os_signpost + rolling debug log for launch, sync, search, and AI latencies.
-final class PerfTelemetry {
+final class PerfTelemetry: @unchecked Sendable {
     static let shared = PerfTelemetry()
     static let subsystem = "com.sharad.boop.perf"
     private let logger = Logger(subsystem: subsystem, category: "perf")
     private let signposter = OSSignposter(subsystem: subsystem, category: "perf")
     private let lock = NSLock()
+    private let isoFormatter = ISO8601DateFormatter()
     private let logQueue = DispatchQueue(label: "com.sharad.boop.perf-log", qos: .utility)
     private let processStart = CFAbsoluteTimeGetCurrent()
     private var firstInboxRecorded = false
@@ -303,7 +304,9 @@ final class PerfTelemetry {
 
     func log(category: String, message: String) {
         logger.debug("[\(category, privacy: .public)] \(message, privacy: .public)")
-        let ts = ISO8601DateFormatter().string(from: Date())
+        lock.lock()
+        let ts = isoFormatter.string(from: Date())
+        lock.unlock()
         let line = "\(ts) [\(category)] \(message)\n"
         logQueue.async { [logURL] in
             if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),

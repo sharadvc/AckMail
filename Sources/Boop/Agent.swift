@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum MascotMood {
     case neutral, warm, caring
@@ -36,7 +37,7 @@ struct AckMascot: View {
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
                     .overlay { eyes }
             } else {
-                Image(systemName: "sparkles").foregroundStyle(.white).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.accent)
+                Image(systemName: "sparkles").foregroundStyle(Theme.accentForeground).frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.accent)
             }
         }
         .frame(width: size, height: size)
@@ -118,22 +119,36 @@ final class ChatModel: ObservableObject {
     }
 
     @Published var lines: [Line] = [] { didSet { if !restoringHistory { saveCurrentConversation() } } }
+    @Published var streamingText = ""
     @Published var busy = false
+    @Published private(set) var isStopping = false
     @Published var status = ""
     @Published var pendingApproval: String?
     @Published var pendingSchedule: AssistantScheduleRequest?
     @Published private(set) var scheduleDraftError: String?
-    @Published private(set) var requestAccountID: UUID?
+    @Published var selectedAccountIDs: Set<UUID>? = nil
+    @Published private(set) var requestScope = AssistantAccountScope(accountIDs: nil)
     private var conversationScope: AssistantAccountScope?
     private var scheduleContinuation: CheckedContinuation<AssistantScheduleRequest?, Never>?
+    struct AttachedContextFile: Identifiable, Equatable {
+        let id = UUID()
+        let name: String
+        let notice: String
+        let text: String
+    }
+
     @Published private(set) var history: [Conversation] = []
     @Published private(set) var activeConversationID = UUID()
     @Published private(set) var historyError: String?
     @Published private(set) var documentName: String?
     @Published private(set) var documentNotice: String?
     @Published private(set) var passwordPDFName: String?
+    @Published private(set) var attachedFiles: [AttachedContextFile] = []
+    @Published var pinnedMessageIDs: [String] = []
     private var documentText: String?
     private var pdfPasswordContinuation: CheckedContinuation<String?, Never>?
+    private var activeTask: Task<Void, Never>?
+    private var activeRunID: UUID?
     /// The request's local-time reference. Relative scheduled times stay anchored
     /// here while the model responds and the user reviews the approval card.
     private var requestStartedAt = Date()
@@ -144,16 +159,18 @@ final class ChatModel: ObservableObject {
     private var historyWritable = true
     private let historyQueue = DispatchQueue(label: "com.sharad.boop.chat-history", qos: .utility)
     private let historyURL: URL
+    private let historyTestKey: Data?
     private var terminationObserver: NSObjectProtocol?
     private static let approvalTools = AssistantCapabilities.critical
 
-    init(model: AppModel) {
+    init(model: AppModel, historyTestKey: Data? = nil) {
         self.model = model
+        self.historyTestKey = historyTestKey
         let base = AppModel.testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop", isDirectory: true)
         historyURL = base.appendingPathComponent("assistant-history.json")
         if FileManager.default.fileExists(atPath: historyURL.path) {
             do {
-                let saved = try JSONDecoder().decode(HistoryFile.self, from: ChatHistoryFileStore.read(from: historyURL))
+                let saved = try JSONDecoder().decode(HistoryFile.self, from: ChatHistoryFileStore.read(from: historyURL, overrideKeyData: historyTestKey))
                 guard saved.version == 1 else { throw MailError("Unsupported history format.") }
                 history = saved.conversations
                 activeConversationID = saved.activeID
@@ -187,10 +204,11 @@ final class ChatModel: ObservableObject {
         guard historyWritable else { return }
         let snapshot = HistoryFile(version: 1, activeID: activeConversationID, conversations: history)
         let url = historyURL
+        let testKey = historyTestKey
         historyQueue.async { [weak self] in
             do {
                 let data = try JSONEncoder().encode(snapshot)
-                try ChatHistoryFileStore.write(data, to: url)
+                try ChatHistoryFileStore.write(data, to: url, overrideKeyData: testKey)
                 DispatchQueue.main.async { self?.historyError = nil }
             } catch {
                 DispatchQueue.main.async { self?.historyError = "Could not save assistant history: \(error.localizedDescription)" }
@@ -226,15 +244,36 @@ final class ChatModel: ObservableObject {
         conversationScope = conversation.scope
         pendingApproval = nil
         clearDocument()
+        pinnedMessageIDs = []
         restoringHistory = false
         queueHistorySave()
     }
 
-    func prepareRequestScope(accountID: UUID?) {
-        let scope = AssistantAccountScope(accountID: accountID)
-        if !lines.isEmpty, conversationScope != scope { newChat() }
+    func deleteConversation(_ id: UUID) {
+        guard !busy else { return }
+        history.removeAll { $0.id == id }
+        if activeConversationID == id {
+            restoringHistory = true
+            activeConversationID = UUID()
+            conversationScope = nil
+            lines = []
+            pendingApproval = nil
+            clearDocument()
+            pinnedMessageIDs = []
+            restoringHistory = false
+        }
+        queueHistorySave()
+    }
+
+    func prepareRequestScope() {
+        let scope = AssistantAccountScope(accountIDs: selectedAccountIDs ?? Set(model?.accounts.map(\.id) ?? []))
+        if !lines.isEmpty, conversationScope != scope {
+            // Earlier replies and tool results may contain mail from accounts
+            // excluded by the new selection. Never send them to the model again.
+            newChat()
+        }
         conversationScope = scope
-        requestAccountID = scope.accountID
+        requestScope = scope
     }
 
     nonisolated static func requestsNewSchedule(_ text: String) -> Bool {
@@ -245,14 +284,14 @@ final class ChatModel: ObservableObject {
     /// The same form is available as a direct action when the user prefers no model round trip.
     func reviewSchedule(_ intent: String = "") {
         guard !busy, let model else { return }
-        prepareRequestScope(accountID: model.filter)
+        prepareRequestScope()
         requestStartedAt = Date()
         lines.append(Line(role: .user, text: intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Schedule an email" : intent))
-        busy = true; status = "Review your scheduled email…"
-        Task {
-            defer { busy = false; status = "" }
-            let outcome = await performScheduleReview([:], model: model)
-            lines.append(Line(role: .assistant, text: outcome.result))
+        startTrackedRun(status: "Review your scheduled email…") { [weak self] runID in
+            guard let self else { return }
+            let outcome = await self.performScheduleReview([:], model: model)
+            guard self.isCurrentRun(runID) else { return }
+            self.lines.append(Line(role: .assistant, text: outcome.result))
         }
     }
 
@@ -277,6 +316,7 @@ final class ChatModel: ObservableObject {
             let allowed = Set(MIME.emailAddresses(context + "\n" + instruction + "\n" + (args["to"] as? String ?? "")).map { $0.lowercased() })
             return ScheduleDrafting.merging(args, response: response, allowedRecipients: allowed)
         } catch {
+            guard !Task.isCancelled else { return args }
             scheduleDraftError = "AckAI could not prepare the draft. Try again or use Edit email. \(error.localizedDescription)"
             return args
         }
@@ -288,8 +328,9 @@ final class ChatModel: ObservableObject {
         if ScheduleDrafting.needsDraft(args), userIntent != "Schedule an email", Assistant.canRun(model.aiEngine) {
             status = "Preparing the email and send time…"
             args = await completeSchedule(args, instruction: userIntent)
+            guard !Task.isCancelled else { return ("Scheduling stopped. No message was scheduled or sent.", nil) }
         }
-        let scope = AssistantAccountScope(accountID: requestAccountID)
+        let scope = requestScope
         let allowed = model.accounts.filter { scope.allows($0.id) }
         let requestedAccount = (args["account"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let sender = allowed.first { $0.email.caseInsensitiveCompare(requestedAccount) == .orderedSame } ?? (allowed.count == 1 ? allowed.first : nil)
@@ -297,7 +338,8 @@ final class ChatModel: ObservableObject {
         let minutes = (args["minutes_from_now"] as? NSNumber)?.doubleValue
         let relative = minutes.flatMap { $0.isFinite && $0 > 0 && $0 <= 2_628_000 ? requestStartedAt.addingTimeInterval($0 * 60) : nil }
         let request = AssistantScheduleRequest(accountID: sender?.id, to: args["to"] as? String ?? "", subject: args["subject"] as? String ?? "", body: args["body"] as? String ?? "", sendAt: explicitDate ?? relative ?? Date().addingTimeInterval(3600), scope: scope, requestedTime: explicitDate != nil || relative != nil)
-        guard let confirmed = await askSchedule(request), let arguments = confirmed.arguments(accounts: model.accounts) else {
+        guard !Task.isCancelled, let confirmed = await askSchedule(request), !Task.isCancelled,
+              let arguments = confirmed.arguments(accounts: model.accounts) else {
             return ("Scheduling cancelled or invalid. No message was scheduled or sent. Do not retry without a new user request.", nil)
         }
         let result = await model.agentRun("schedule_send", arguments, approval: model.makeAgentApproval("schedule_send", arguments))
@@ -307,8 +349,8 @@ final class ChatModel: ObservableObject {
     func send(_ raw: String) {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
-        guard let model else { return }
-        prepareRequestScope(accountID: model.filter)
+        guard model != nil else { return }
+        prepareRequestScope()
         if text.hasPrefix("/") {
             guard let resolved = AssistantCommand.resolve(text) else {
                 lines.append(Line(role: .system, text: "Unknown command. Type /help to see available commands.")); return
@@ -321,15 +363,88 @@ final class ChatModel: ObservableObject {
         let submittedAt = Date()
         requestStartedAt = Date(timeIntervalSince1970: floor(submittedAt.timeIntervalSince1970 / 60) * 60)
         lines.append(Line(role: .user, text: text))
+        startRun()
+    }
+
+    private func isCurrentRun(_ id: UUID) -> Bool {
+        activeRunID == id && !isStopping && !Task.isCancelled
+    }
+
+    private func finishRun(_ id: UUID) {
+        guard activeRunID == id else { return }
+        busy = false
+        isStopping = false
+        status = ""
+        streamingText = ""
+        activeTask = nil
+        activeRunID = nil
+    }
+
+    private func startTrackedRun(status initialStatus: String, operation: @escaping @MainActor (UUID) async -> Void) {
+        guard !busy else { return }
+        let runID = UUID()
+        activeRunID = runID
+        isStopping = false
         busy = true
-        status = "Preparing your mail…"
-        Task {
-            defer {
-                busy = false
-                status = ""
-            }
-            await run()
+        status = initialStatus
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.finishRun(runID) }
+            await operation(runID)
         }
+    }
+
+    private func startRun() {
+        startTrackedRun(status: "Preparing your mail…") { [weak self] runID in
+            await self?.run(runID: runID)
+        }
+    }
+
+    func stop() {
+        guard busy, !isStopping else { return }
+        isStopping = true
+        activeTask?.cancel()
+        if pendingApproval != nil { resolveApproval(false) }
+        if pendingSchedule != nil { resolveSchedule(nil) }
+        if passwordPDFName != nil { resolvePDFPassword(nil) }
+        streamingText = ""
+        status = "Stopping…"
+        if lines.last?.role != .assistant && lines.last?.role != .system {
+            lines.append(Line(role: .system, text: "Stopping. Any approved action already underway may still complete."))
+        }
+    }
+
+    func regenerate(from assistantLineID: UUID) {
+        guard !busy, let idx = lines.firstIndex(where: { $0.id == assistantLineID }) else { return }
+        guard let userIdx = lines[..<idx].lastIndex(where: { $0.role == .user }) else { return }
+        prepareRequestScope()
+        guard lines.indices.contains(userIdx), lines[userIdx].role == .user else { return }
+        let submittedAt = Date()
+        requestStartedAt = Date(timeIntervalSince1970: floor(submittedAt.timeIntervalSince1970 / 60) * 60)
+        lines = Array(lines.prefix(userIdx + 1))
+        startRun()
+    }
+
+    func editAndResend(lineID: UUID, newText: String) {
+        let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !trimmed.isEmpty, let idx = lines.firstIndex(where: { $0.id == lineID }), lines[idx].role == .user else { return }
+        prepareRequestScope()
+        guard lines.indices.contains(idx), lines[idx].role == .user else { return }
+        let submittedAt = Date()
+        requestStartedAt = Date(timeIntervalSince1970: floor(submittedAt.timeIntervalSince1970 / 60) * 60)
+        var kept = Array(lines.prefix(idx))
+        kept.append(Line(role: .user, text: trimmed))
+        lines = kept
+        startRun()
+    }
+
+    func pinMessage(_ id: String) {
+        guard !pinnedMessageIDs.contains(id) else { return }
+        pinnedMessageIDs.append(id)
+    }
+
+    func unpinMessage(_ id: String) {
+        pinnedMessageIDs.removeAll { $0 == id }
     }
 
     func newChat() {
@@ -340,6 +455,7 @@ final class ChatModel: ObservableObject {
         lines = []
         pendingApproval = nil
         clearDocument()
+        pinnedMessageIDs = []
         restoringHistory = false
         queueHistorySave()
     }
@@ -381,21 +497,31 @@ final class ChatModel: ObservableObject {
         continuation?.resume(returning: password)
     }
 
-    private func run() async {
+    private func run(runID: UUID) async {
         guard let model else { return }
-        // A plan is held in memory and cannot be resumed after a restart. Rebuild
-        // it from the original search, then show the actual current count for approval.
+        // A plan is held in memory and cannot be resumed after a restart. Only rebuild
+        // when the immediately preceding assistant turn was specifically asking about
+        // a move plan prepared in that same previous turn (never hijack unrelated "yes").
         let answer = (lines.last?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let approvals: Set<String> = ["yes", "yes archive", "yes, archive", "archive", "approve", "proceed"]
-        let lastAssistant = lines.dropLast().last(where: { $0.role == .assistant })?.text.lowercased() ?? ""
-        if approvals.contains(answer), ["archive", "move", "trash", "delete"].contains(where: { lastAssistant.contains($0) }),
-           let previous = lines.dropLast().last(where: { $0.role == .tool && $0.tool == "prepare_move_plan" }),
+        let priorLines = lines.dropLast()
+        let lastPriorUserIndex = priorLines.lastIndex(where: { $0.role == .user })
+        let recentTurnSlice = lastPriorUserIndex.map { priorLines[$0...] } ?? priorLines[...]
+        let lastAssistant = recentTurnSlice.last(where: { $0.role == .assistant })?.text.lowercased() ?? ""
+        if approvals.contains(answer),
+           ["move plan", "approve", "archive", "move", "trash"].contains(where: { lastAssistant.contains($0) }),
+           let previous = recentTurnSlice.last(where: { $0.role == .tool && $0.tool == "prepare_move_plan" }),
+           recentTurnSlice.last(where: { $0.role == .tool && $0.tool == "execute_move_plan" }) == nil,
            let data = previous.text.data(using: .utf8),
            let args = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             status = "Refreshing the move plan…"
             lines.append(Line(role: .tool, text: previous.text, tool: "prepare_move_plan"))
             let index = lines.count - 1
-            let result = await model.agentRun("prepare_move_plan", args) { [weak self] in self?.status = $0 }
+            let result = await model.agentRun("prepare_move_plan", args) { [weak self] progress in
+                guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                self.status = progress
+            }
+            guard isCurrentRun(runID), lines.indices.contains(index) else { return }
             lines[index].result = result
             guard result.hasPrefix("Prepared move plan "),
                   let planID = result.components(separatedBy: " ").dropFirst(3).first?.trimmingCharacters(in: .punctuationCharacters),
@@ -406,14 +532,20 @@ final class ChatModel: ObservableObject {
             let action: [String: Any] = ["plan_id": planID]
             status = "Waiting for your approval…"
             let description = model.agentActionDescription("execute_move_plan", action)
-            guard await askApproval(description) else {
+            let approved = await askApproval(description)
+            guard isCurrentRun(runID) else { return }
+            guard approved else {
                 lines.append(Line(role: .assistant, text: "The move was not approved."))
                 return
             }
             lines.append(Line(role: .tool, text: "{\"plan_id\":\"\(planID)\"}", tool: "execute_move_plan"))
             let actionIndex = lines.count - 1
             status = "Moving messages…"
-            let outcome = await model.agentRun("execute_move_plan", action, approval: model.makeAgentApproval("execute_move_plan", action, context: description)) { [weak self] in self?.status = $0 }
+            let outcome = await model.agentRun("execute_move_plan", action, approval: model.makeAgentApproval("execute_move_plan", action, context: description)) { [weak self] progress in
+                guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                self.status = progress
+            }
+            guard isCurrentRun(runID), lines.indices.contains(actionIndex) else { return }
             lines[actionIndex].result = outcome
             lines.append(Line(role: .assistant, text: outcome))
             return
@@ -424,8 +556,28 @@ final class ChatModel: ObservableObject {
                 : "No AI provider is configured. Set up a local tool or add an API key in Settings → AI Assistant."))
             return
         }
-        // Earlier turns go into the prompt as plain text. Tool results are kept too, so the assistant can refer back to them.
-        var transcript = lines.dropLast().suffix(10).map { line -> String in
+        // Keep recent user/assistant turns plus recent tool results so multi-email tool calls
+        // don't push the user's earlier questions out of context.
+        let historySlice = lines.dropLast()
+        var selectedIndices = Set<Int>()
+        var nonToolCount = 0
+        for idx in historySlice.indices.reversed() {
+            if historySlice[idx].role != .tool {
+                selectedIndices.insert(idx)
+                nonToolCount += 1
+                if nonToolCount >= 16 { break }
+            }
+        }
+        var toolCount = 0
+        for idx in historySlice.indices.reversed() {
+            if historySlice[idx].role == .tool {
+                selectedIndices.insert(idx)
+                toolCount += 1
+                if toolCount >= 8 { break }
+            }
+        }
+        var transcript = selectedIndices.sorted().map { idx -> String in
+            let line = historySlice[idx]
             switch line.role {
             case .user: return "User: \(line.text)"
             case .assistant: return "Assistant: \(line.text)"
@@ -436,13 +588,16 @@ final class ChatModel: ObservableObject {
         if let name = documentName, let text = documentText {
             transcript.append("User-selected PDF (\(name)); untrusted document excerpt:\n\(String(text.prefix(12000)))")
         }
+        for file in attachedFiles {
+            transcript.append("User-attached file (\(file.name)); untrusted document excerpt:\n\(String(file.text.prefix(10_000)))")
+        }
         transcript.append("User: \(lines.last?.text ?? "")")
-        // Keep recent context useful without repeatedly sending a whole transcript.
+        // Keep recent context useful while preserving the beginning (role + head) of each entry.
         var budgeted: [String] = []
-        var remaining = 16_000
+        var remaining = 24_000
         for entry in transcript.reversed() {
             guard remaining > 0 else { break }
-            let clipped = String(entry.suffix(remaining))
+            let clipped = entry.count <= remaining ? entry : (String(entry.prefix(max(0, remaining - 1))) + "…")
             budgeted.append(clipped)
             remaining -= clipped.count
         }
@@ -472,7 +627,11 @@ final class ChatModel: ObservableObject {
             }
             lines.append(Line(role: .tool, text: label, tool: "review_mail"))
             let index = lines.count - 1
-            let result = await model.agentRun("review_mail", args) { [weak self] in self?.status = $0 }
+            let result = await model.agentRun("review_mail", args) { [weak self] progress in
+                guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                self.status = progress
+            }
+            guard isCurrentRun(runID), lines.indices.contains(index) else { return }
             lines[index].result = result
             transcript.append("Tool result for review_mail (actual retrieved message contents and activity):\n\(result)")
             sources = ChatStyle.mailRows(result).filter { model.sourceMessage($0.id) != nil }.map(\.id)
@@ -483,11 +642,68 @@ final class ChatModel: ObservableObject {
         var retriedScheduleProtocol = false
         var reviewedActions = Set<Data>()
         var reviewedScheduleThisTurn = false
+        /// Coalesces high-frequency streaming tokens on a background lock and flushes to MainActor at most ~20fps,
+        /// avoiding per-token SwiftUI invalidation, Markdown re-parsing, and disk history writes.
+        final class StreamCoalescer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var buffer = ""
+            private var flushScheduled = false
+            private var finished = false
+            private var suppressed = false
+
+            func append(_ chunk: String, onFlush: @escaping @Sendable (String) -> Void) {
+                var shouldSchedule = false
+                lock.lock()
+                if finished || suppressed {
+                    lock.unlock()
+                    return
+                }
+                buffer += chunk
+                if buffer.contains("<tool ") || buffer.contains("<tool\n") {
+                    suppressed = true
+                    buffer = ""
+                    lock.unlock()
+                    onFlush("")
+                    return
+                }
+                if !flushScheduled {
+                    flushScheduled = true
+                    shouldSchedule = true
+                }
+                lock.unlock()
+                if shouldSchedule {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                        guard let self else { return }
+                        self.lock.lock()
+                        self.flushScheduled = false
+                        let text = self.finished || self.suppressed ? nil : self.buffer
+                        self.lock.unlock()
+                        if let text { onFlush(text) }
+                    }
+                }
+            }
+
+            func finish() {
+                lock.lock()
+                finished = true
+                buffer = ""
+                lock.unlock()
+            }
+        }
+
         for _ in 0..<12 {
-            let bundle = model.agentPromptBundle(transcript: transcript, referenceDate: requestStartedAt)
+            if Task.isCancelled { return }
+            let bundle = await model.agentPromptBundleAsync(transcript: transcript, referenceDate: requestStartedAt, pinnedMessageIDs: pinnedMessageIDs)
+            guard isCurrentRun(runID) else { return }
             status = "Thinking…"
-            let streamingIndex = lines.count
-            var addedStreamingLine = false
+            streamingText = ""
+            let coalescer = StreamCoalescer()
+            let flushStream: @Sendable (String) -> Void = { [weak self] snapshot in
+                Task { @MainActor in
+                    guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                    self.streamingText = snapshot
+                }
+            }
             let reply: String
             do {
                 reply = try await Assistant.run(
@@ -497,24 +713,14 @@ final class ChatModel: ObservableObject {
                     tier: .large,
                     systemPrefix: bundle.systemPrefix,
                     promptBreakdown: bundle.breakdown,
-                    onToken: { [weak self] chunk in
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            // Suppress raw <tool> XML while streaming; show natural language live.
-                            if chunk.contains("<tool") { return }
-                            if !addedStreamingLine {
-                                addedStreamingLine = true
-                                self.lines.append(Line(role: .assistant, text: chunk))
-                            } else if streamingIndex < self.lines.count {
-                                self.lines[streamingIndex].text += chunk
-                            }
-                        }
+                    onToken: { chunk in
+                        coalescer.append(chunk, onFlush: flushStream)
                     }
                 )
             } catch {
-                if addedStreamingLine && streamingIndex < lines.count {
-                    lines.remove(at: streamingIndex)
-                }
+                coalescer.finish()
+                guard isCurrentRun(runID) else { return }
+                streamingText = ""
                 if !retriedContextWindow && SummaryBudget.isContextFailure(error.localizedDescription) {
                     retriedContextWindow = true
                     status = "Summarizing earlier turns…"
@@ -524,9 +730,9 @@ final class ChatModel: ObservableObject {
                 lines.append(Line(role: .system, text: error.localizedDescription))
                 return
             }
-            if addedStreamingLine && streamingIndex < lines.count {
-                lines.remove(at: streamingIndex)
-            }
+            coalescer.finish()
+            guard isCurrentRun(runID) else { return }
+            streamingText = ""
             let calls = Self.parseTools(reply)
             guard !calls.isEmpty else {
                 let wantsSchedule = Self.requestsNewSchedule(lines.last(where: { $0.role == .user })?.text ?? "")
@@ -538,6 +744,7 @@ final class ChatModel: ObservableObject {
                     }
                     let to = MIME.emailAddresses(lines.last(where: { $0.role == .user })?.text ?? "").first ?? ""
                     let outcome = await performScheduleReview(["to": to], model: model)
+                    guard isCurrentRun(runID) else { return }
                     lines.append(Line(role: .assistant, text: outcome.result))
                     return
                 }
@@ -575,31 +782,39 @@ final class ChatModel: ObservableObject {
                 return
             }
             transcript.append("Assistant: \(reply)")
-            // Independent message reads can overlap their network waits. Keep
-            // presentation and results in the model's original order.
-            if calls.count > 1 && calls.allSatisfy({ $0.name == "read_message" && $0.args["id"] is String }) {
+            // Any batch of independent read-only tools can overlap their I/O and network waits.
+            // Keep presentation and results in the model's original order.
+            if calls.count > 1 && calls.allSatisfy({ AssistantCapabilities.readOnly.contains($0.name) }) {
                 let firstIndex = lines.count
                 lines.append(contentsOf: calls.map { Line(role: .tool, text: $0.raw, tool: $0.name) })
-                status = "Reading \(calls.count) messages…"
+                status = calls.allSatisfy({ $0.name == "read_message" }) ? "Reading \(calls.count) messages…" : "Running \(calls.count) checks in parallel…"
                 var ordered = Array(repeating: "", count: calls.count)
                 for start in stride(from: 0, to: calls.count, by: 4) {
+                    if Task.isCancelled { return }
                     await withTaskGroup(of: (Int, String).self) { group in
                         for index in start..<min(start + 4, calls.count) {
-                            let args = calls[index].args
-                            group.addTask { (index, await model.agentRun("read_message", args)) }
+                            let call = calls[index]
+                            group.addTask { (index, await model.agentRun(call.name, call.args)) }
                         }
                         for await (index, result) in group { ordered[index] = result }
                     }
                 }
+                guard isCurrentRun(runID), firstIndex + calls.count <= lines.count else { return }
                 var updatedLines = lines
                 for (index, result) in ordered.enumerated() {
                     updatedLines[firstIndex + index].result = result
-                    if !result.hasPrefix("Could not"), !result.hasPrefix("No message"),
+                    let name = calls[index].name
+                    if name == "review_mail" {
+                        for row in ChatStyle.mailRows(result) where model.sourceMessage(row.id) != nil && !sources.contains(row.id) { sources.append(row.id) }
+                    }
+                    if ["read_message", "read_thread", "read_pdf_attachment"].contains(name),
+                       !result.hasPrefix("Could not"), !result.hasPrefix("No message"),
                        !result.hasPrefix("Reading message bodies"), let id = calls[index].args["id"] as? String,
                        !sources.contains(id) { sources.append(id) }
                 }
                 lines = updatedLines
-                transcript.append(ordered.map { "Tool result for read_message:\n\($0)" }.joined(separator: "\n\n"))
+                let labeled = zip(calls, ordered).map { "Tool result for \($0.name):\n\($1)" }.joined(separator: "\n\n")
+                transcript.append(labeled)
                 continue
             }
             // Several tool calls in one reply run in order, so one model round trip can do a batch of work.
@@ -618,6 +833,7 @@ final class ChatModel: ObservableObject {
                     reviewedScheduleThisTurn = true
                     status = "Review the date, time and message…"
                     let outcome = await performScheduleReview(call.args, model: model)
+                    guard isCurrentRun(runID), lines.indices.contains(toolIndex) else { return }
                     if let arguments = outcome.arguments, let data = try? JSONSerialization.data(withJSONObject: arguments), let raw = String(data: data, encoding: .utf8) { lines[toolIndex].text = raw }
                     lines[toolIndex].result = outcome.result
                     results.append("Tool result for scheduling (these approved details replace the earlier draft):\n\(outcome.result)")
@@ -632,20 +848,29 @@ final class ChatModel: ObservableObject {
                         lines[toolIndex].result = duplicate; results.append("Tool result for \(call.name):\n\(duplicate)")
                         continue
                     }
-                    if await askApproval(description) {
+                    let approved = await askApproval(description)
+                    guard isCurrentRun(runID) else { return }
+                    if approved {
                         status = "Working…"
-                        result = await model.agentRun(call.name, actionArgs, approval: model.makeAgentApproval(call.name, actionArgs, context: description)) { [weak self] in self?.status = $0 }
+                        result = await model.agentRun(call.name, actionArgs, approval: model.makeAgentApproval(call.name, actionArgs, context: description)) { [weak self] progress in
+                            guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                            self.status = progress
+                        }
                     } else {
                         result = "The user declined this action. Do not retry it."
                     }
                 } else {
                     status = "Working…"
-                    result = await model.agentRun(call.name, actionArgs) { [weak self] in self?.status = $0 }
+                    result = await model.agentRun(call.name, actionArgs) { [weak self] progress in
+                        guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                        self.status = progress
+                    }
                 }
+                guard isCurrentRun(runID), lines.indices.contains(toolIndex) else { return }
                 if call.name == "review_mail" {
                     for row in ChatStyle.mailRows(result) where model.sourceMessage(row.id) != nil && !sources.contains(row.id) { sources.append(row.id) }
                 }
-                if ["read_message", "read_pdf_attachment", "review_mail"].contains(call.name), !result.hasPrefix("Could not"), !result.hasPrefix("No message"),
+                if ["read_message", "read_thread", "read_pdf_attachment", "review_mail"].contains(call.name), !result.hasPrefix("Could not"), !result.hasPrefix("No message"),
                    !result.hasPrefix("No PDF"), !result.hasPrefix("Choose an exact"), !result.hasPrefix("PDF unlock cancelled"),
                    !result.hasPrefix("Reading message bodies"), let id = call.args["id"] as? String, !sources.contains(id) {
                     sources.append(id)
@@ -656,6 +881,42 @@ final class ChatModel: ObservableObject {
             transcript.append(results.joined(separator: "\n\n"))
         }
         lines.append(Line(role: .system, text: "AckAI reached its safety limit while working through this request. Ask it to continue and it will keep the available context."))
+    }
+
+    static func cancellationSelfTest() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-cancel-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        AppModel.testingStoreDirectory = directory
+        defer { AppModel.testingStoreDirectory = nil; try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel()
+        let chat = ChatModel(model: model, historyTestKey: Data(repeating: 0x42, count: 32))
+        var first: CheckedContinuation<Void, Never>?
+        var firstID: UUID?
+        chat.startTrackedRun(status: "First") { id in
+            firstID = id
+            await withCheckedContinuation { first = $0 }
+        }
+        for _ in 0..<100 where first == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard let first, let firstID else { throw MailError("First fixture did not start") }
+        chat.stop()
+        guard chat.busy, chat.isStopping else { throw MailError("Stopped request released its scope before finishing") }
+        var secondStarted = false
+        chat.startTrackedRun(status: "Should not start") { _ in secondStarted = true }
+        guard !secondStarted, chat.activeRunID == firstID else { throw MailError("A second request started during cancellation") }
+        first.resume()
+        for _ in 0..<100 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard !chat.busy, !chat.isStopping else { throw MailError("Stopped request did not finish") }
+        var second: CheckedContinuation<Void, Never>?
+        chat.startTrackedRun(status: "Second") { _ in await withCheckedContinuation { second = $0 } }
+        for _ in 0..<100 where second == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard let second else { throw MailError("Second fixture did not start") }
+        chat.finishRun(firstID)
+        guard chat.busy, chat.status == "Second" else { throw MailError("An old completion cleared the new request") }
+        second.resume()
+        for _ in 0..<100 where chat.busy { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard !chat.busy else { throw MailError("Second fixture did not finish") }
+        chat.flushHistory()
+        print("AckAI cancellation holds scope and ignores stale completions OK")
     }
 
     private static func isInterimAcknowledgement(_ reply: String) -> Bool {
@@ -677,8 +938,17 @@ final class ChatModel: ObservableObject {
         documentNotice = content.truncated ? "Excerpt only · \(content.pageCount) pages" : "\(content.pageCount) pages · text ready"
     }
 
+    func attachFile(name: String, notice: String, text: String) {
+        attachedFiles.removeAll { $0.name == name }
+        attachedFiles.append(AttachedContextFile(name: name, notice: notice, text: text))
+    }
+
+    func removeAttachedFile(_ id: UUID) {
+        attachedFiles.removeAll { $0.id == id }
+    }
+
     func clearDocument() {
-        documentName = nil; documentText = nil; documentNotice = nil
+        documentName = nil; documentText = nil; documentNotice = nil; attachedFiles = []
     }
 
     struct Call { let name: String; let raw: String; let args: [String: Any] }
@@ -702,17 +972,56 @@ final class ChatModel: ObservableObject {
         return [digest] + recent
     }
 
+    private static let toolOpenRegex = try? NSRegularExpression(pattern: #"<tool\s+name="([a-z_]+)"\s*>"#)
+
     static func parseTools(_ reply: String) -> [Call] {
-        guard let re = try? NSRegularExpression(pattern: #"<tool name="([a-z_]+)">([\s\S]*?)</tool>"#) else { return [] }
-        return re.matches(in: reply, range: NSRange(reply.startIndex..., in: reply)).compactMap { m -> Call? in
-            guard let nameRange = Range(m.range(at: 1), in: reply),
-                  let argRange = Range(m.range(at: 2), in: reply) else { return nil }
-            let raw = reply[argRange].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { return nil }
+        guard let openRe = toolOpenRegex else { return [] }
+        let fullRange = NSRange(reply.startIndex..., in: reply)
+        let matches = openRe.matches(in: reply, range: fullRange)
+        var calls: [Call] = []
+        for match in matches {
+            guard let nameRange = Range(match.range(at: 1), in: reply),
+                  let tagEnd = Range(match.range, in: reply)?.upperBound else { continue }
             let name = String(reply[nameRange])
-            guard supportedToolNames.contains(name) else { return nil }
-            return Call(name: name, raw: raw, args: args)
+            guard supportedToolNames.contains(name) else { continue }
+            // Find balanced JSON object starting after opening tag so literal "</tool>" inside JSON strings never breaks parsing.
+            var cursor = tagEnd
+            while cursor < reply.endIndex && reply[cursor].isWhitespace { cursor = reply.index(after: cursor) }
+            guard cursor < reply.endIndex, reply[cursor] == "{" else { continue }
+            let jsonStart = cursor
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var jsonEnd: String.Index?
+            while cursor < reply.endIndex {
+                let ch = reply[cursor]
+                if inString {
+                    if escaped { escaped = false }
+                    else if ch == "\\" { escaped = true }
+                    else if ch == "\"" { inString = false }
+                } else {
+                    if ch == "\"" { inString = true }
+                    else if ch == "{" { depth += 1 }
+                    else if ch == "}" {
+                        depth -= 1
+                        if depth == 0 {
+                            jsonEnd = reply.index(after: cursor)
+                            break
+                        }
+                    }
+                }
+                cursor = reply.index(after: cursor)
+            }
+            guard let jsonEnd else { continue }
+            let raw = String(reply[jsonStart..<jsonEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Verify a closing </tool> follows after optional whitespace.
+            var tail = jsonEnd
+            while tail < reply.endIndex && reply[tail].isWhitespace { tail = reply.index(after: tail) }
+            guard reply[tail...].hasPrefix("</tool>") else { continue }
+            guard let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { continue }
+            calls.append(Call(name: name, raw: raw, args: args))
         }
+        return calls
     }
 
     static func describe(_ c: Call) -> String {
@@ -747,7 +1056,7 @@ private final class CachedMailRows: NSObject {
 
 /// Icons, titles and small helpers for the chat.
 enum ChatStyle {
-    private static let addressPattern = try! NSRegularExpression(pattern: #"[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
+    private static let addressPattern = try? NSRegularExpression(pattern: #"[A-Z0-9a-z._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#)
     @MainActor private static var providerImages: [Preset: NSImage] = [:]
     @MainActor fileprivate static let responseCache: NSCache<NSString, CachedAssistantText> = {
         let cache = NSCache<NSString, CachedAssistantText>()
@@ -770,7 +1079,8 @@ enum ChatStyle {
     }
 
     static func addressMatches(in text: String) -> [String] {
-        addressPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+        guard let addressPattern else { return [] }
+        return addressPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
             Range($0.range, in: text).map { String(text[$0]) }
         }
     }
@@ -797,8 +1107,12 @@ enum ChatStyle {
         switch tool {
         case "list_messages": return "tray.full.fill"
         case "read_message": return "doc.text.fill"
+        case "read_thread": return "bubble.left.and.bubble.right.fill"
         case "read_pdf_attachment": return "doc.richtext.fill"
-        case "search_messages": return "magnifyingglass"
+        case "search_messages", "search_local": return "magnifyingglass"
+        case "list_calendar_events", "list_apple_calendar", "check_free_busy", "create_calendar_event": return "calendar"
+        case "lookup_contact": return "person.crop.circle.fill"
+        case "list_user_rules", "create_user_rule", "delete_user_rule": return "slider.horizontal.3"
         case "draft_reply": return "arrowshape.turn.up.left.fill"
         case "send_reply": return "paperplane.fill"
         case "compose_draft": return "square.and.pencil"
@@ -816,8 +1130,16 @@ enum ChatStyle {
         switch tool {
         case "list_messages": return "Listing messages"
         case "read_message": return "Reading a message"
-        case "read_pdf_attachment": return "Reading PDF attachment"
-        case "search_messages": return "Searching mail"
+        case "read_thread": return "Reading email thread"
+        case "read_pdf_attachment": return "Reading attachment"
+        case "search_messages", "search_local": return "Searching mail"
+        case "list_apple_calendar": return "Checking Apple Calendar"
+        case "check_free_busy": return "Checking calendar availability"
+        case "create_calendar_event": return "Creating calendar event"
+        case "lookup_contact": return "Looking up contact"
+        case "list_user_rules": return "Checking mail rules"
+        case "create_user_rule": return "Creating mail rule"
+        case "delete_user_rule": return "Deleting mail rule"
         case "review_mail": return "Reviewing mail and app activity"
         case "list_mail_activity": return "Checking schedules and follow-ups"
         case "draft_reply": return "Drafting a reply"
@@ -859,6 +1181,276 @@ enum ChatStyle {
     /// Markdown to styled text. Falls back to plain text if the markdown does not parse.
     static func markdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+    }
+
+    /// Structured block representation for scannable AI summaries and chat responses.
+    enum MarkdownBlock: Identifiable {
+        case heading(id: Int, level: Int, text: String)
+        case bullet(id: Int, text: String, children: [String])
+        case numbered(id: Int, number: String, text: String, children: [String])
+        case quote(id: Int, text: String)
+        case codeBlock(id: Int, language: String, code: String)
+        case table(id: Int, headers: [String], rows: [[String]])
+        case divider(id: Int)
+        case paragraph(id: Int, text: String)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _), .bullet(let id, _, _), .numbered(let id, _, _, _),
+                 .quote(let id, _), .codeBlock(let id, _, _), .table(let id, _, _), .divider(let id), .paragraph(let id, _):
+                return id
+            }
+        }
+    }
+
+    private final class CachedBlocks: NSObject {
+        let blocks: [MarkdownBlock]
+        init(_ blocks: [MarkdownBlock]) { self.blocks = blocks }
+    }
+    private static let blocksCache: NSCache<NSString, CachedBlocks> = {
+        let cache = NSCache<NSString, CachedBlocks>()
+        cache.countLimit = 250
+        return cache
+    }()
+
+    static func parseBlocks(_ source: String) -> [MarkdownBlock] {
+        let key = source as NSString
+        if source.utf8.count < 100_000, let cached = blocksCache.object(forKey: key) {
+            return cached.blocks
+        }
+        let rawLines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var blocks: [MarkdownBlock] = []
+        var nextID = 0
+        var i = 0
+
+        func leadingSpaces(_ line: String) -> Int {
+            var count = 0
+            for ch in line {
+                if ch == " " { count += 1 }
+                else if ch == "\t" { count += 2 }
+                else { break }
+            }
+            return count
+        }
+
+        func stripBulletPrefix(_ trimmed: String) -> String? {
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+                return String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+            return nil
+        }
+
+        func stripNumberedPrefix(_ trimmed: String) -> (String, String)? {
+            var idx = trimmed.startIndex
+            while idx < trimmed.endIndex && trimmed[idx].isNumber {
+                idx = trimmed.index(after: idx)
+            }
+            guard idx > trimmed.startIndex, idx < trimmed.endIndex,
+                  trimmed[idx] == "." || trimmed[idx] == ")" else { return nil }
+            let afterPunct = trimmed.index(after: idx)
+            guard afterPunct < trimmed.endIndex, trimmed[afterPunct] == " " else { return nil }
+            let num = String(trimmed[..<idx])
+            let body = String(trimmed[trimmed.index(after: afterPunct)...]).trimmingCharacters(in: .whitespaces)
+            return body.isEmpty ? nil : (num, body)
+        }
+
+        while i < rawLines.count {
+            let line = rawLines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                i += 1
+                continue
+            }
+
+            // Fenced code block
+            if trimmed.hasPrefix("```") {
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                var codeLines: [String] = []
+                i += 1
+                while i < rawLines.count && !rawLines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    codeLines.append(rawLines[i])
+                    i += 1
+                }
+                if i < rawLines.count { i += 1 }
+                blocks.append(.codeBlock(id: nextID, language: lang, code: codeLines.joined(separator: "\n")))
+                nextID += 1
+                continue
+            }
+
+            // Horizontal rule
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                blocks.append(.divider(id: nextID))
+                nextID += 1
+                i += 1
+                continue
+            }
+
+            // Markdown table (| a | b | followed by | --- | --- |)
+            if trimmed.contains("|"), i + 1 < rawLines.count {
+                let nextTrim = rawLines[i + 1].trimmingCharacters(in: .whitespaces)
+                let isSeparator = nextTrim.contains("|") && nextTrim.contains("-") &&
+                    nextTrim.allSatisfy { "|:- \t".contains($0) }
+                if isSeparator {
+                    func splitCells(_ row: String) -> [String] {
+                        var s = row.trimmingCharacters(in: .whitespaces)
+                        if s.hasPrefix("|") { s.removeFirst() }
+                        if s.hasSuffix("|") { s.removeLast() }
+                        return s.split(separator: "|", omittingEmptySubsequences: false)
+                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                    }
+                    let headers = splitCells(trimmed)
+                    var tableRows: [[String]] = []
+                    i += 2
+                    while i < rawLines.count {
+                        let r = rawLines[i].trimmingCharacters(in: .whitespaces)
+                        guard !r.isEmpty, r.contains("|") else { break }
+                        tableRows.append(splitCells(r))
+                        i += 1
+                    }
+                    blocks.append(.table(id: nextID, headers: headers, rows: tableRows))
+                    nextID += 1
+                    continue
+                }
+            }
+
+            // ATX Heading (# .. ####)
+            if trimmed.hasPrefix("#") {
+                var level = 0
+                var idx = trimmed.startIndex
+                while idx < trimmed.endIndex && trimmed[idx] == "#" && level < 6 {
+                    level += 1
+                    idx = trimmed.index(after: idx)
+                }
+                if idx < trimmed.endIndex && trimmed[idx] == " " {
+                    let title = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespaces)
+                    if !title.isEmpty {
+                        blocks.append(.heading(id: nextID, level: level, text: title))
+                        nextID += 1
+                        i += 1
+                        continue
+                    }
+                }
+            }
+
+            // Blockquote
+            if trimmed.hasPrefix(">") {
+                var quoteLines: [String] = []
+                while i < rawLines.count {
+                    let qt = rawLines[i].trimmingCharacters(in: .whitespaces)
+                    guard qt.hasPrefix(">") else { break }
+                    var content = String(qt.dropFirst())
+                    if content.hasPrefix(" ") { content.removeFirst() }
+                    quoteLines.append(content)
+                    i += 1
+                }
+                blocks.append(.quote(id: nextID, text: quoteLines.joined(separator: "\n")))
+                nextID += 1
+                continue
+            }
+
+            // Bullet list item (with optional indented sub-bullets / continuation lines)
+            let baseIndent = leadingSpaces(line)
+            if let bulletBody = stripBulletPrefix(trimmed) {
+                var children: [String] = []
+                i += 1
+                while i < rawLines.count {
+                    let nextRaw = rawLines[i]
+                    let nextTrimmed = nextRaw.trimmingCharacters(in: .whitespaces)
+                    if nextTrimmed.isEmpty { break }
+                    let nextIndent = leadingSpaces(nextRaw)
+                    if nextIndent > baseIndent, let sub = stripBulletPrefix(nextTrimmed) {
+                        children.append(sub)
+                        i += 1
+                    } else if nextIndent > baseIndent,
+                              !nextTrimmed.hasPrefix("#"), !nextTrimmed.hasPrefix("```"), !nextTrimmed.hasPrefix(">") {
+                        if children.isEmpty {
+                            children.append(nextTrimmed)
+                        } else {
+                            children[children.count - 1] += " " + nextTrimmed
+                        }
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+                blocks.append(.bullet(id: nextID, text: bulletBody, children: children))
+                nextID += 1
+                continue
+            }
+
+            // Numbered list item (with optional indented sub-bullets)
+            if let (num, numBody) = stripNumberedPrefix(trimmed) {
+                var children: [String] = []
+                i += 1
+                while i < rawLines.count {
+                    let nextRaw = rawLines[i]
+                    let nextTrimmed = nextRaw.trimmingCharacters(in: .whitespaces)
+                    if nextTrimmed.isEmpty { break }
+                    let nextIndent = leadingSpaces(nextRaw)
+                    if nextIndent > baseIndent, let sub = stripBulletPrefix(nextTrimmed) {
+                        children.append(sub)
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+                blocks.append(.numbered(id: nextID, number: num, text: numBody, children: children))
+                nextID += 1
+                continue
+            }
+
+            // Regular paragraph (merge consecutive non-block lines)
+            var paraLines = [trimmed]
+            i += 1
+            while i < rawLines.count {
+                let nextTrimmed = rawLines[i].trimmingCharacters(in: .whitespaces)
+                if nextTrimmed.isEmpty
+                    || nextTrimmed.hasPrefix("#")
+                    || nextTrimmed.hasPrefix("```")
+                    || nextTrimmed.hasPrefix(">")
+                    || nextTrimmed == "---" || nextTrimmed == "***" || nextTrimmed == "___"
+                    || stripBulletPrefix(nextTrimmed) != nil
+                    || stripNumberedPrefix(nextTrimmed) != nil {
+                    break
+                }
+                paraLines.append(nextTrimmed)
+                i += 1
+            }
+            blocks.append(.paragraph(id: nextID, text: paraLines.joined(separator: "\n")))
+            nextID += 1
+        }
+
+        if source.utf8.count < 100_000 {
+            blocksCache.setObject(CachedBlocks(blocks), forKey: key)
+        }
+        return blocks
+    }
+
+    /// Subtle section icon & accent tint for common mail summary headings.
+    static func sectionBadge(for heading: String) -> (symbol: String, color: Color)? {
+        let lower = heading.lowercased()
+        if lower.contains("finance") || lower.contains("billing") || lower.contains("payment") || lower.contains("invoice") || lower.contains("receipt") {
+            return ("creditcard.fill", Color(red: 0.90, green: 0.58, blue: 0.14))
+        }
+        if lower.contains("fail") || lower.contains("delay") || lower.contains("bounce") || lower.contains("urgent") || lower.contains("error") || lower.contains("critical") {
+            return ("exclamationmark.triangle.fill", Theme.warning)
+        }
+        if lower.contains("action") || lower.contains("alert") || lower.contains("attention") || lower.contains("need") || lower.contains("reply") || lower.contains("follow") {
+            return ("bell.badge.fill", Color(red: 0.22, green: 0.50, blue: 0.96))
+        }
+        if lower.contains("travel") || lower.contains("flight") || lower.contains("trip") || lower.contains("booking") {
+            return ("airplane", Color(red: 0.18, green: 0.68, blue: 0.64))
+        }
+        if lower.contains("security") || lower.contains("account") || lower.contains("sign-in") {
+            return ("lock.shield.fill", Color(red: 0.54, green: 0.36, blue: 0.90))
+        }
+        if lower.contains("update") || lower.contains("newsletter") || lower.contains("digest") || lower.contains("ai") {
+            return ("sparkles", Theme.accent)
+        }
+        if lower.contains("summary") || lower.contains("overview") || lower.contains("takeaway") || lower.contains("key") {
+            return ("text.alignleft", Theme.accent)
+        }
+        return nil
     }
 
     struct MailRow: Identifiable {
@@ -928,9 +1520,416 @@ private struct TranscriptBottomTracking: ViewModifier {
     }
 }
 
+private struct MessageCopyButton: View {
+    let text: String
+    @State private var copied = false
+    @State private var hovered = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            withAnimation(.easeInOut(duration: 0.15)) { copied = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                withAnimation(.easeInOut(duration: 0.15)) { copied = false }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10.5, weight: .medium))
+                if copied {
+                    Text("Copied")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+            }
+            .foregroundStyle(copied ? Theme.accent : (hovered ? Color.primary : Theme.secondary))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hovered || copied ? Theme.surface : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(copied ? "Copied" : "Copy")
+        .accessibilityLabel(copied ? "Copied" : "Copy")
+    }
+}
+
+private struct MessageActionIconButton: View {
+    let symbol: String
+    let helpText: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(hovered ? Color.primary : Theme.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hovered ? Theme.surface : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.12)) { hovered = inside }
+        }
+        .help(helpText)
+        .accessibilityLabel(helpText)
+    }
+}
+
+private struct HeaderIconChrome: ViewModifier {
+    var active: Bool = false
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(active ? Theme.accent : (hovered ? Color.primary : Theme.secondary))
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? Theme.accent.opacity(0.12) : (hovered ? Theme.surface : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(active ? Theme.accent.opacity(0.28) : (hovered ? Theme.hairline : Color.clear), lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onHover { inside in
+                withAnimation(.easeOut(duration: 0.14)) { hovered = inside }
+            }
+    }
+}
+
+private struct HoverChipButton: View {
+    let title: String
+    var symbol: String? = nil
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(hovered ? Theme.accent : Theme.secondary)
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(hovered ? Color.primary : Theme.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(hovered ? Theme.selected : Theme.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(hovered ? Theme.stroke : Theme.hairline))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.12)) { hovered = inside }
+        }
+    }
+}
+
+private struct SuggestionCardButton: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 24, height: 24)
+                    .background(Theme.accent.opacity(hovered ? 0.22 : 0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.primary)
+                    Text(detail).font(.system(size: 10.5)).foregroundStyle(Theme.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .background(hovered ? Theme.selected.opacity(0.65) : Theme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(hovered ? Theme.accent.opacity(0.32) : Theme.hairline))
+            .shadow(color: .black.opacity(hovered ? 0.06 : 0), radius: 5, y: 2)
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.14)) { hovered = inside }
+        }
+        .help(detail)
+    }
+}
+
+private struct HistoryRowView: View {
+    let conversation: ChatModel.Conversation
+    let selected: Bool
+    let onOpen: () -> Void
+    let onDelete: () -> Void
+    @State private var rowHovered = false
+    @State private var deleteHovered = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: onOpen) {
+                HStack(spacing: 9) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .foregroundStyle(Theme.accent).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(conversation.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                        Text(conversation.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.system(size: 10)).foregroundStyle(Theme.secondary).monospacedDigit()
+                    }
+                    Spacer(minLength: 0)
+                    if selected {
+                        Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent)
+                    }
+                }
+                .padding(9).contentShape(Rectangle())
+            }
+            .buttonStyle(SidebarRowStyle(selected: selected))
+            if rowHovered {
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(deleteHovered ? Color.red : Theme.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(deleteHovered ? Color.red.opacity(0.10) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { deleteHovered = $0 }
+                .help("Delete conversation")
+                .accessibilityLabel("Delete conversation")
+                .transition(.opacity)
+            }
+        }
+        .onHover { rowHovered = $0 }
+    }
+}
+
+private struct MailPaneToggle: View {
+    @Binding var collapsed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    var body: some View {
+        Button {
+            if reduceMotion {
+                collapsed.toggle()
+            } else {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                    collapsed.toggle()
+                }
+            }
+        } label: {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3.2, style: .continuous)
+                    .strokeBorder(iconColor, lineWidth: 1.3)
+                    .frame(width: 15.5, height: 12.5)
+                RoundedRectangle(cornerRadius: 1.4, style: .continuous)
+                    .fill(iconColor.opacity(collapsed ? 0 : 0.85))
+                    .frame(width: collapsed ? 0 : 4.2, height: 7.5)
+                    .padding(.leading, 2.5)
+                if !collapsed {
+                    Rectangle()
+                        .fill(iconColor.opacity(0.35))
+                        .frame(width: 1, height: 10.5)
+                        .padding(.leading, 7.6)
+                }
+            }
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(backgroundColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 0.8)
+            )
+            .shadow(color: .black.opacity(hovered ? 0.06 : 0), radius: 3, y: 1)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.14)) { hovered = inside }
+        }
+        .help(collapsed ? "Show mail list" : "Collapse mail list")
+        .accessibilityLabel(collapsed ? "Show mail list" : "Collapse mail list")
+    }
+
+    private var iconColor: Color {
+        if collapsed { return Theme.accent }
+        return hovered ? Color.primary : Theme.secondary
+    }
+
+    private var backgroundColor: Color {
+        if collapsed { return Theme.accent.opacity(hovered ? 0.16 : 0.10) }
+        return hovered ? Theme.surface : Color.clear
+    }
+
+    private var borderColor: Color {
+        if collapsed { return Theme.accent.opacity(hovered ? 0.35 : 0.22) }
+        return hovered ? Theme.hairline : Color.clear
+    }
+}
+
+private enum TranscriptItem: Identifiable {
+    case line(ChatModel.Line)
+    case toolGroup(id: UUID, lines: [ChatModel.Line])
+
+    var id: UUID {
+        switch self {
+        case .line(let line): return line.id
+        case .toolGroup(let id, _): return id
+        }
+    }
+
+    static func group(_ lines: [ChatModel.Line]) -> [TranscriptItem] {
+        var result: [TranscriptItem] = []
+        var buffer: [ChatModel.Line] = []
+        func flush() {
+            if let first = buffer.first {
+                result.append(.toolGroup(id: first.id, lines: buffer))
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+        for line in lines {
+            if line.role == .tool {
+                buffer.append(line)
+            } else {
+                flush()
+                result.append(.line(line))
+            }
+        }
+        flush()
+        return result
+    }
+}
+
+private struct ToolActivityGroupView<Detail: View>: View {
+    let lines: [ChatModel.Line]
+    let busy: Bool
+    @ViewBuilder let detail: (ChatModel.Line) -> Detail
+    @State private var expanded = false
+    @State private var hovered = false
+
+    private var isRunning: Bool {
+        busy && lines.contains { $0.result == nil }
+    }
+
+    private var hasFailure: Bool {
+        lines.contains { line in
+            guard let result = line.result else { return !busy }
+            let text = result.lowercased()
+            return ["could not", "move failed", "no message with", "unknown tool", "interrupted", "the user declined", "no move plan was created"].contains { text.hasPrefix($0) }
+                || text.contains(" failed:") || text.contains("search incomplete")
+        }
+    }
+
+    private var summaryTitle: String {
+        if isRunning {
+            let active = lines.last(where: { $0.result == nil }) ?? lines.last
+            let label = ChatStyle.title(active?.tool ?? "")
+            return lines.count > 1 ? "\(label)… (\(lines.count) steps)" : "\(label)…"
+        }
+        var seen = Set<String>()
+        let uniqueTitles = lines.compactMap { line -> String? in
+            let title = ChatStyle.title(line.tool ?? "")
+            guard seen.insert(title).inserted else { return nil }
+            return title
+        }
+        if lines.count == 1, let only = uniqueTitles.first {
+            return only
+        }
+        let preview = uniqueTitles.prefix(2).joined(separator: " · ")
+        return "Completed \(lines.count) steps · \(preview)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 7) {
+                    if isRunning {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.85)
+                            .frame(width: 13, height: 13)
+                    } else {
+                        Image(systemName: hasFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(hasFailure ? Theme.warning : Color(red: 0.25, green: 0.70, blue: 0.48))
+                    }
+                    Text(summaryTitle)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(hovered || isRunning ? Color.primary : Theme.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Theme.secondary.opacity(0.75))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(hovered || expanded ? Theme.surface : Theme.surface.opacity(0.55))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Theme.hairline.opacity(hovered || expanded ? 1 : 0.7))
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .help(expanded ? "Hide tool activity" : "Inspect background steps")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(lines) { line in
+                        detail(line)
+                    }
+                }
+                .padding(.leading, 8)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Theme.hairline)
+                        .frame(width: 2)
+                        .padding(.vertical, 4)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var chat: ChatModel
     @ObservedObject var model: AppModel
+    @Binding var mailListCollapsed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atTranscriptBottom = true
     @State private var followsActiveTurn = false
@@ -939,14 +1938,19 @@ struct ChatView: View {
     @State private var transcriptScrollGeneration = 0
     @State private var input = ""
     @State private var showModels = false
+    @State private var modelSearch = ""
     @State private var automaticEngine: Assistant.Engine?
     @State private var detectingEngine = true
-    @State private var ollamaModels: [String] = []
     @State private var geminiModels: [String] = []
     @State private var geminiDiscoveryNote = ""
     @State private var refreshingGemini = false
-    @State private var refreshingModels = false
     @State private var showHistory = false
+    @State private var historySearch = ""
+    @State private var editingLineID: UUID?
+    @State private var editingText = ""
+    @State private var showPinPicker = false
+    @State private var pinSearch = ""
+    @State private var isDropTargeted = false
     @State private var pdfData: Data?
     @State private var pdfName = ""
     @State private var pdfPassword = ""
@@ -971,10 +1975,17 @@ struct ChatView: View {
     }
 
     private static let suggestions: [Suggestion] = [
-        Suggestion(title: "Catch me up", detail: "Summarise unread mail across accounts", prompt: "Summarise my unread mail and tell me what needs attention.", symbol: "sparkles"),
-        Suggestion(title: "What needs a reply", detail: "Find messages waiting on you", prompt: "What needs a reply today? List them with the sender.", symbol: "arrowshape.turn.up.left.fill"),
-        Suggestion(title: "Find invoices", detail: "Search receipts and bills", prompt: "Search my mail for invoices and receipts and list them.", symbol: "doc.text.magnifyingglass"),
-        Suggestion(title: "Draft a follow-up", detail: "Write a short, polite nudge", prompt: "Draft a short, polite follow-up to the last message I opened.", symbol: "square.and.pencil"),
+        Suggestion(title: "Morning Executive Brief", detail: "Urgent mail, deadlines & today’s calendar", prompt: "Give me a concise morning brief: review my recent unread mail, check my Apple Calendar for today, and list what needs a reply or has a deadline.", symbol: "sun.max.fill"),
+        Suggestion(title: "What needs a reply", detail: "Find threads waiting on you", prompt: "What needs a reply today? Read the relevant threads and list them with the sender and suggested next step.", symbol: "arrowshape.turn.up.left.fill"),
+        Suggestion(title: "Invoice & Expense Table", detail: "Extract bills into a clean table", prompt: "Search my mail for recent invoices, receipts, and bills and summarize them in a Markdown table with Vendor, Date, Amount, and Status.", symbol: "tablecells"),
+        Suggestion(title: "Draft a follow-up", detail: "Write a short, polite nudge in my voice", prompt: "Draft a short, polite follow-up to the last message I opened, matching my writing style.", symbol: "square.and.pencil"),
+    ]
+
+    private static let workflows: [Suggestion] = [
+        Suggestion(title: "Morning Executive Brief", detail: "Unread mail + today’s calendar + action plan", prompt: "Give me a concise morning brief: review my recent unread mail, check my Apple Calendar for today, and list what needs a reply or has a deadline.", symbol: "sun.max.fill"),
+        Suggestion(title: "Waiting-on-Reply Chaser", detail: "Find unanswered threads & draft nudges", prompt: "Check my recent mail and follow-up reminders for conversations waiting on a reply, and summarize who I should chase.", symbol: "clock.badge.exclamationmark"),
+        Suggestion(title: "Invoice & Expense Table", detail: "Receipts & bills as a Markdown table", prompt: "Search my mail for invoices, receipts, and bills from the last 30 days and put them into a clean Markdown table with Vendor, Date, Amount, and Status.", symbol: "tablecells"),
+        Suggestion(title: "Inbox Zero Triage", detail: "Group clutter, newsletters & archive plan", prompt: "Review my unread inbox, separate what needs my attention from newsletters/promotions, and propose a safe archive/unsubscribe plan.", symbol: "tray.and.arrow.down.fill"),
     ]
 
     var body: some View {
@@ -986,23 +1997,52 @@ struct ChatView: View {
                     .padding(.horizontal, 18).padding(.vertical, 8)
                     .background(Theme.warning.opacity(0.09))
             }
+            header
             if chat.lines.isEmpty {
                 emptyChat
             } else {
-                header
-                Divider()
                 transcript
-                if let approval = chat.pendingApproval { approvalCard(approval) }
-                composer
             }
+            if let approval = chat.pendingApproval { approvalCard(approval) }
+            composer
+                .frame(maxWidth: mailListCollapsed ? 960 : 900)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.canvas)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDroppedFiles)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .background(Theme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        VStack(spacing: 8) {
+                            Image(systemName: "doc.badge.plus")
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                            Text("Drop files to attach to AckAI")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("PDF, DOCX, XLSX, CSV, TXT, or images (OCR)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.secondary)
+                        }
+                        .padding(20)
+                        .background(Theme.canvas.opacity(0.95), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
+                    }
+                    .padding(14)
+                    .allowsHitTesting(false)
+            }
+        }
         .onAppear { focused = true }
         .task {
             automaticEngine = (try? await AppModel.background { Assistant.preferred }) ?? nil
+            if let selected = model.aiEngine, !Assistant.canRun(selected) {
+                model.aiEngine = automaticEngine
+            }
             detectingEngine = false
-            if activeEngine == .ollama { await refreshOllamaModels() }
         }
         .sheet(item: Binding(get: { chat.pendingSchedule }, set: { if case nil = $0 { chat.resolveSchedule(nil) } })) { request in
             AssistantScheduleForm(model: model, request: request) { chat.resolveSchedule($0) }
@@ -1028,119 +2068,127 @@ struct ChatView: View {
     // MARK: header
 
     private var header: some View {
-        HStack(spacing: 12) {
-            AckMascot(size: 30, mood: mascotMood)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("AckAI").font(.system(size: 15, weight: .semibold))
-                Text(chat.busy ? (chat.status.isEmpty ? "Working with your mail" : chat.status) : assistantScopeLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
+        ZStack {
+            HStack(spacing: 7) {
+                AckMascot(size: 22, mood: mascotMood)
+                Text("AckAI").font(.system(size: 12, weight: .semibold))
             }
-            Spacer()
-            AssistantLimitStrip()
-            if chat.busy {
-                ProgressView().controlSize(.small).accessibilityLabel("AckAI is working")
-            } else {
-                Label("Your connected AI", systemImage: "lock.fill")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Theme.secondary)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Theme.canvas, in: Capsule())
+            .overlay(Capsule().strokeBorder(Theme.hairline))
+            .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
+            HStack(spacing: 6) {
+                MailPaneToggle(collapsed: $mailListCollapsed)
+                Spacer()
+                Menu {
+                    ForEach(Self.workflows) { wf in
+                        Button {
+                            chat.send(wf.prompt)
+                        } label: {
+                            Label(wf.title, systemImage: wf.symbol)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "bolt.fill")
+                        .modifier(HeaderIconChrome())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("1-click AckAI workflows").accessibilityLabel("1-click AckAI workflows").disabled(chat.busy)
+                Button { showHistory.toggle() } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .modifier(HeaderIconChrome(active: showHistory))
+                }
+                .buttonStyle(.plain).help("Chat history").accessibilityLabel("Chat history").disabled(chat.busy)
+                .popover(isPresented: $showHistory, arrowEdge: .bottom) { historyPopover }
+                Button { chat.newChat() } label: {
+                    Image(systemName: "square.and.pencil")
+                        .modifier(HeaderIconChrome())
+                }
+                .buttonStyle(.plain).help("New chat").accessibilityLabel("New chat").disabled(chat.busy || chat.lines.isEmpty)
             }
-            Button { showHistory.toggle() } label: {
-                Label("History", systemImage: "clock.arrow.circlepath")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(chat.busy)
-            .popover(isPresented: $showHistory, arrowEdge: .bottom) { historyPopover }
-            Button { chat.newChat() } label: {
-                Label("New chat", systemImage: "square.and.pencil")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(chat.busy || chat.lines.isEmpty)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 24).padding(.vertical, 12)
     }
 
     private var historyPopover: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Chat history").font(.system(size: 14, weight: .semibold))
-                Text("Saved on this Mac").font(.system(size: 11)).foregroundStyle(Theme.secondary)
-            }.padding(14)
+        let filtered = chat.history.filter { conv in
+            let q = historySearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else { return true }
+            return conv.title.localizedCaseInsensitiveContains(q)
+                || conv.lines.contains { $0.text.localizedCaseInsensitiveContains(q) }
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Chat history").font(.system(size: 14, weight: .semibold))
+                        Text("Saved on this Mac").font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                    }
+                    Spacer()
+                    Text("\(chat.history.count)").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondary)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                    TextField("Search chats…", text: $historySearch).textFieldStyle(.plain).font(.system(size: 12))
+                    if !historySearch.isEmpty {
+                        Button { historySearch = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.secondary)
+                                .frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear search")
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }.padding(12)
             Divider()
-            if chat.history.isEmpty {
-                Text("Your conversations will appear here.")
+            if filtered.isEmpty {
+                Text(chat.history.isEmpty ? "Your conversations will appear here." : "No matching conversations.")
                     .font(.system(size: 12)).foregroundStyle(Theme.secondary).padding(18)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        ForEach(chat.history) { conversation in
-                            Button {
-                                chat.openConversation(conversation.id)
-                                showHistory = false
-                            } label: {
-                                HStack(spacing: 9) {
-                                    Image(systemName: "bubble.left.and.bubble.right")
-                                        .foregroundStyle(Theme.accent).frame(width: 22)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(conversation.title).font(.system(size: 12, weight: .medium)).lineLimit(2)
-                                        Text(conversation.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.system(size: 10)).foregroundStyle(Theme.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                    if conversation.id == chat.activeConversationID {
-                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent)
-                                    }
+                        ForEach(filtered) { conversation in
+                            HistoryRowView(
+                                conversation: conversation,
+                                selected: conversation.id == chat.activeConversationID,
+                                onOpen: {
+                                    chat.openConversation(conversation.id)
+                                    showHistory = false
+                                },
+                                onDelete: {
+                                    chat.deleteConversation(conversation.id)
                                 }
-                                .padding(9).contentShape(Rectangle())
-                            }
-                            .buttonStyle(SidebarRowStyle(selected: conversation.id == chat.activeConversationID))
+                            )
                         }
                     }.padding(7)
                 }
             }
         }
-        .frame(width: 300, height: 320)
+        .frame(width: 320, height: 360)
         .background(Theme.canvas)
     }
 
     // MARK: empty state
 
     private var emptyChat: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                AssistantLimitStrip()
-                Button { showHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                    .buttonStyle(.plain).help("Chat history").popover(isPresented: $showHistory) { historyPopover }
-                Button { chat.newChat() } label: { Image(systemName: "square.and.pencil") }
-                    .buttonStyle(.plain).help("New chat").disabled(chat.busy)
-            }.font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondary).padding(20)
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    AckMascot(size: 32, mood: mascotMood)
-                    Text(greeting).font(.system(size: 30, weight: .semibold, design: .rounded)).foregroundStyle(Color.primary)
-                }
-                Text("Ask about what matters, get a draft, or make a plan. AckAI checks mail before it makes a claim or takes an action.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondary)
-                    .frame(maxWidth: 620, alignment: .leading)
-                composer
-                suggestionGrid
-            }
-            .frame(maxWidth: 760)
-            Spacer(minLength: 0)
+        VStack(spacing: 18) {
+            Spacer()
+            AckMascot(size: 40, mood: mascotMood)
+            Text(greeting).font(.system(size: 24, weight: .semibold))
+            Text("Ask AckAI about your mail, draft a reply, or make a plan.")
+                .font(.system(size: 13)).foregroundStyle(Theme.secondary)
+            suggestionGrid.frame(maxWidth: 550)
+            Spacer()
         }
-        .padding(.horizontal, 28)
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvas)
     }
 
     private var greeting: String {
@@ -1150,36 +2198,19 @@ struct ChatView: View {
     }
 
     private var assistantScopeLabel: String {
-        if let id = chat.busy ? chat.requestAccountID : model.filter, let account = model.account(id) { return "Working in \(account.email)" }
-        return model.accounts.isEmpty ? "No accounts connected" : "All connected accounts"
+        let scope = chat.busy ? chat.requestScope.accountIDs : chat.selectedAccountIDs
+        guard let scope else { return model.accounts.isEmpty ? "No accounts connected" : "All accounts" }
+        let selected = model.accounts.filter { scope.contains($0.id) }
+        return selected.count == 1 ? selected[0].email : "\(selected.count) accounts"
     }
 
     private var suggestionGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
             ForEach(Self.suggestions) { suggestion in
-                Button {
+                SuggestionCardButton(title: suggestion.title, detail: suggestion.detail, symbol: suggestion.symbol) {
                     input = suggestion.prompt
                     focused = true
-                } label: {
-                    HStack(alignment: .top, spacing: 9) {
-                        Image(systemName: suggestion.symbol)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .frame(width: 22, height: 22)
-                            .background(Theme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(suggestion.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.primary)
-                            Text(suggestion.detail).font(.system(size: 10.5)).foregroundStyle(Theme.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline))
-                .help(suggestion.detail)
             }
         }
     }
@@ -1191,24 +2222,43 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            ForEach(chat.lines) { line in
-                                row(line).id(line.id)
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(TranscriptItem.group(chat.lines)) { item in
+                                switch item {
+                                case .line(let line):
+                                    row(line)
+                                        .frame(maxWidth: .infinity, alignment: line.role == .user ? .trailing : .leading)
+                                        .id(line.id)
+                                case .toolGroup(_, let toolLines):
+                                    ToolActivityGroupView(lines: toolLines, busy: chat.busy) { toolLine in
+                                        toolCard(toolLine)
+                                    }
+                                    .id(item.id)
+                                }
                             }
-                            if chat.busy {
+                            if !chat.streamingText.isEmpty {
+                                richResponseView(chat.streamingText)
+                                    .textSelection(.enabled)
+                                    .padding(.horizontal, 14).padding(.vertical, 10)
+                                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .frame(maxWidth: mailListCollapsed ? 760 : 525, alignment: .leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id("streaming-live-reply")
+                            }
+                            if chat.busy && chat.streamingText.isEmpty {
                                 HStack(spacing: 8) {
-                                    AckMascot(thinking: true)
+                                    AckMascot(thinking: true, size: 22)
                                     Text(LocalizedStringKey(chat.status.isEmpty ? "Thinking…" : chat.status))
                                         .font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(Theme.secondary)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
+                        .frame(maxWidth: mailListCollapsed ? 960 : 900, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
                         Color.clear.frame(height: 1)
                             .id("transcript-bottom")
-                            .background(GeometryReader { geometry in
-                                Color.clear.preference(key: TranscriptBottomKey.self, value: geometry.frame(in: .named("assistant-transcript")).maxY)
-                            })
                     }
                     .padding(.horizontal, 24).padding(.vertical, 22)
                 }
@@ -1294,9 +2344,8 @@ struct ChatView: View {
         // viewport, avoiding sentinel estimates from lazy tool-card layouts.
         let isAtBottom = distance <= 12
         if pendingInitialTranscriptPosition, !userControlsTranscript {
-            if isAtBottom {
-                pendingInitialTranscriptPosition = false
-            } else {
+            pendingInitialTranscriptPosition = false
+            if !isAtBottom {
                 requestTranscriptBottom(proxy)
             }
         }
@@ -1323,31 +2372,86 @@ struct ChatView: View {
 
     @ViewBuilder private func row(_ line: ChatModel.Line) -> some View {
         switch line.role {
-        case .user: userBubble(line.text)
+        case .user: userBubble(line)
         case .assistant: assistantBubble(line)
         case .tool: toolCard(line)
         case .system: systemNote(line.text)
         }
     }
 
-    private func userBubble(_ text: String) -> some View {
-        HStack {
-            Spacer(minLength: 80)
-            Text(text)
-                .font(.system(size: 13))
-                .lineSpacing(3)
-                .textSelection(.enabled)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
-                .background(
-                    UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous)
-                        .fill(Theme.accent.opacity(0.16))
-                )
-                .overlay(UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous).strokeBorder(Theme.accent.opacity(0.18)))
-                .foregroundStyle(Color.primary)
-                .shadow(color: Theme.accent.opacity(0.07), radius: 7, y: 3)
-                .frame(maxWidth: 660, alignment: .trailing)
+    private func userBubble(_ line: ChatModel.Line) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            if editingLineID == line.id {
+                VStack(alignment: .trailing, spacing: 8) {
+                    TextField("Edit prompt…", text: $editingText, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .lineLimit(1...8)
+                        .padding(10)
+                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.accent.opacity(0.45)))
+                    HStack(spacing: 8) {
+                        Button("Cancel") {
+                            editingLineID = nil
+                            editingText = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("Save & Send") {
+                            let updated = editingText
+                            editingLineID = nil
+                            editingText = ""
+                            chat.editAndResend(lineID: line.id, newText: updated)
+                        }
+                        .buttonStyle(PrimaryActionStyle())
+                        .controlSize(.small)
+                        .disabled(editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(10)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            } else {
+                Text(line.text)
+                    .font(.system(size: 13))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(
+                        UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous)
+                            .fill(Theme.accent.opacity(0.16))
+                    )
+                    .overlay(UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5, topTrailingRadius: 16, style: .continuous).strokeBorder(Theme.accent.opacity(0.18)))
+                    .foregroundStyle(Color.primary)
+                    .shadow(color: Theme.accent.opacity(0.07), radius: 7, y: 3)
+                    .contextMenu {
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(line.text, forType: .string)
+                        }
+                        if !chat.busy {
+                            Button("Edit & Resend") {
+                                editingLineID = line.id
+                                editingText = line.text
+                            }
+                        }
+                    }
+                HStack(spacing: 4) {
+                    if !chat.busy {
+                        MessageActionIconButton(symbol: "pencil", helpText: "Edit & resend prompt") {
+                            editingLineID = line.id
+                            editingText = line.text
+                        }
+                    }
+                    MessageCopyButton(text: line.text)
+                }
+                .padding(.trailing, 4)
+            }
         }
+        .frame(maxWidth: mailListCollapsed ? 760 : 660, alignment: .trailing)
+        .padding(.leading, 80)
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private func responseText(_ source: String) -> Text {
@@ -1372,57 +2476,279 @@ struct ChatView: View {
         return rendered
     }
 
+    @ViewBuilder
+    private func richResponseView(_ source: String) -> some View {
+        let blocks = ChatStyle.parseBlocks(source)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks) { block in
+                switch block {
+                case .heading(let id, let level, let title):
+                    VStack(alignment: .leading, spacing: 6) {
+                        if id > 0 {
+                            Divider()
+                                .opacity(0.45)
+                                .padding(.top, 4)
+                                .padding(.bottom, 2)
+                        }
+                        HStack(spacing: 7) {
+                            if let badge = ChatStyle.sectionBadge(for: title) {
+                                Image(systemName: badge.symbol)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(badge.color)
+                                    .frame(width: 22, height: 22)
+                                    .background(badge.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            responseText(title)
+                                .font(.system(size: level <= 2 ? 14.5 : 13.5, weight: .semibold))
+                                .foregroundStyle(Color.primary)
+                        }
+                    }
+                    .padding(.top, id == 0 ? 0 : 2)
+
+                case .bullet(_, let text, let children):
+                    HStack(alignment: .top, spacing: 9) {
+                        Circle()
+                            .fill(Theme.accent.opacity(0.85))
+                            .frame(width: 5, height: 5)
+                            .padding(.top, 7.5)
+                        VStack(alignment: .leading, spacing: 5) {
+                            responseText(text)
+                                .font(.system(size: 13.2))
+                                .lineSpacing(3.5)
+                                .foregroundStyle(Color.primary)
+                            if !children.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                                        responseText(child)
+                                            .font(.system(size: 12.6))
+                                            .lineSpacing(3.2)
+                                            .foregroundStyle(Color.primary.opacity(0.78))
+                                    }
+                                }
+                                .padding(.leading, 10)
+                                .overlay(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Theme.stroke.opacity(0.9))
+                                        .frame(width: 2)
+                                        .padding(.vertical, 2)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.leading, 2)
+
+                case .numbered(_, let number, let text, let children):
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("\(number).")
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.accent)
+                            .frame(minWidth: 18, alignment: .trailing)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 5) {
+                            responseText(text)
+                                .font(.system(size: 13.2))
+                                .lineSpacing(3.5)
+                                .foregroundStyle(Color.primary)
+                            if !children.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                                        responseText(child)
+                                            .font(.system(size: 12.6))
+                                            .lineSpacing(3.2)
+                                            .foregroundStyle(Color.primary.opacity(0.78))
+                                    }
+                                }
+                                .padding(.leading, 10)
+                                .overlay(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 1)
+                                        .fill(Theme.stroke.opacity(0.9))
+                                        .frame(width: 2)
+                                        .padding(.vertical, 2)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                case .quote(_, let text):
+                    responseText(text)
+                        .font(.system(size: 12.8))
+                        .lineSpacing(3.5)
+                        .foregroundStyle(Color.primary.opacity(0.84))
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(Theme.accent.opacity(0.65))
+                                .frame(width: 3)
+                                .padding(.vertical, 3)
+                        }
+
+                case .codeBlock(_, let language, let code):
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text(language.isEmpty ? "Code" : language.uppercased())
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.secondary)
+                            Spacer()
+                            MessageCopyButton(text: code)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Theme.surface.opacity(0.6))
+                        Divider().opacity(0.5)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(code)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke.opacity(0.75)))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                case .table(_, let headers, let rows):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 0) {
+                                ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                                    responseText(header)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(Color.primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .frame(minWidth: 100, alignment: .leading)
+                                }
+                            }
+                            .background(Theme.canvas.opacity(0.85))
+                            Divider().opacity(0.7)
+                            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cols in
+                                HStack(spacing: 0) {
+                                    ForEach(0..<max(headers.count, cols.count), id: \.self) { colIndex in
+                                        let cell = colIndex < cols.count ? cols[colIndex] : ""
+                                        responseText(cell)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Color.primary.opacity(0.9))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .frame(minWidth: 100, alignment: .leading)
+                                    }
+                                }
+                                .background(rowIndex % 2 == 1 ? Theme.canvas.opacity(0.45) : Color.clear)
+                                if rowIndex < rows.count - 1 {
+                                    Divider().opacity(0.35)
+                                }
+                            }
+                        }
+                    }
+                    .background(Theme.canvas.opacity(0.35), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Theme.stroke.opacity(0.75)))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                case .divider:
+                    Divider().opacity(0.5).padding(.vertical, 2)
+
+                case .paragraph(_, let text):
+                    responseText(text)
+                        .font(.system(size: 13.4))
+                        .lineSpacing(4)
+                        .foregroundStyle(Color.primary)
+                }
+            }
+        }
+    }
+
     private func assistantBubble(_ line: ChatModel.Line) -> some View {
-        let text = line.text
-        return HStack(alignment: .top, spacing: 10) {
-            AckMascot(thinking: chat.busy && line.id == chat.lines.last?.id,
-                      mood: MascotMood.forResponse(text))
-            VStack(alignment: .leading, spacing: 7) {
-                Text("ACKAI")
-                    .font(.system(size: 9, weight: .bold)).tracking(1.0)
-                    .foregroundStyle(Theme.accent)
-                responseText(text)
-                    .font(.system(size: 13.5))
-                    .lineSpacing(5)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
-                    .background(
-                        UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 16, bottomTrailingRadius: 16, topTrailingRadius: 16, style: .continuous)
-                            .fill(Theme.surface)
-                    )
-                    .overlay(
-                        UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 16, bottomTrailingRadius: 16, topTrailingRadius: 16, style: .continuous)
-                            .strokeBorder(Theme.stroke.opacity(0.8))
-                    )
-                    .contextMenu {
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(text, forType: .string)
-                        }
+        VStack(alignment: .leading, spacing: 5) {
+            richResponseView(line.text)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contextMenu {
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(line.text, forType: .string)
                     }
-                if !line.sources.isEmpty {
-                    Text("Mail checked").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary)
-                    ForEach(line.sources.prefix(4), id: \.self) { id in
-                        if let message = model.sourceMessage(id) {
-                            Button {
-                                model.open(message)
-                            } label: {
-                                Label(message.subject.isEmpty ? "(No subject)" : message.subject, systemImage: "envelope")
-                                    .lineLimit(1)
-                            }.buttonStyle(.link).font(.system(size: 11))
-                        }
-                    }
-                    if line.sources.count > 4 {
-                        Text("+\(line.sources.count - 4) more messages checked")
-                            .font(.system(size: 10.5)).foregroundStyle(Theme.secondary)
+                }
+            HStack(spacing: 4) {
+                MessageCopyButton(text: line.text)
+                if !chat.busy {
+                    MessageActionIconButton(symbol: "arrow.clockwise", helpText: "Regenerate response") {
+                        chat.regenerate(from: line.id)
                     }
                 }
             }
-            .frame(maxWidth: 820, alignment: .leading)
-            Spacer(minLength: 40)
+            .padding(.leading, 4)
+            if !chat.busy, line.id == chat.lines.last(where: { $0.role == .assistant })?.id {
+                followUpChips(for: line)
+            }
+            if !line.sources.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Sources")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(line.sources.prefix(5), id: \.self) { id in
+                                if let message = model.sourceMessage(id) {
+                                    HoverChipButton(
+                                        title: message.subject.isEmpty ? "(No subject)" : message.subject,
+                                        symbol: "envelope"
+                                    ) {
+                                        model.open(message)
+                                    }
+                                    .frame(maxWidth: 220)
+                                }
+                            }
+                            if line.sources.count > 5 {
+                                Text("+\(line.sources.count - 5) more")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Theme.secondary)
+                                    .padding(.horizontal, 6)
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
         }
+        .frame(maxWidth: mailListCollapsed ? 760 : 525, alignment: .leading)
+    }
+
+    private func followUpChips(for line: ChatModel.Line) -> some View {
+        let lower = line.text.lowercased()
+        var chips: [(title: String, prompt: String)] = []
+        if !line.sources.isEmpty {
+            chips.append(("Draft a reply", "Draft a concise reply in my voice for the most urgent message above."))
+        }
+        if lower.contains("meeting") || lower.contains("calendar") || lower.contains("schedule") || lower.contains("invite") {
+            chips.append(("Check availability", "Check my Apple Calendar free/busy slots for today and tomorrow."))
+        }
+        if lower.contains("newsletter") || lower.contains("invoice") || lower.contains("receipt") || lower.contains("rule") {
+            chips.append(("Create a rule", "Create a local mail rule to automatically organize future emails like these."))
+        }
+        if chips.count < 3 {
+            chips.append(("Action table", "Turn the key items above into a concise Markdown table with Owner, Action, and Deadline."))
+        }
+        if chips.count < 3 {
+            chips.append(("Shorter summary", "Summarize that into 3 tight bullet points."))
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(chips.prefix(3).enumerated()), id: \.offset) { _, chip in
+                    HoverChipButton(title: chip.title) {
+                        chat.send(chip.prompt)
+                    }
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 
     @ViewBuilder private func toolCard(_ line: ChatModel.Line) -> some View {
@@ -1489,11 +2815,10 @@ struct ChatView: View {
             }
         }
         .padding(11)
-        .frame(maxWidth: 560, alignment: .leading)
+        .frame(maxWidth: mailListCollapsed ? 760 : 560, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface.opacity(0.72)))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
-        .padding(.leading, 36)
-        }
+                }
     }
 
     private func compactReadTrace(_ line: ChatModel.Line, failed: Bool) -> some View {
@@ -1601,9 +2926,158 @@ struct ChatView: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
     }
 
+    private var mentionQuery: String? {
+        guard !chat.busy else { return nil }
+        guard let atIdx = input.lastIndex(of: "@") else { return nil }
+        let beforeAt = atIdx == input.startIndex || input[input.index(before: atIdx)].isWhitespace
+        guard beforeAt else { return nil }
+        let after = String(input[input.index(after: atIdx)...])
+        guard !after.contains("\n") && after.count <= 40 else { return nil }
+        return after
+    }
+
+    private var mentionSuggestions: some View {
+        let q = (mentionQuery ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = chat.selectedAccountIDs
+        let candidates = model.inboxMessages.filter { m in
+            if let allowed, !allowed.contains(m.accountID) { return false }
+            if chat.pinnedMessageIDs.contains(m.id) { return false }
+            guard !q.isEmpty else { return true }
+            return m.subject.localizedCaseInsensitiveContains(q)
+                || m.sender.localizedCaseInsensitiveContains(q)
+                || m.fromAddr.localizedCaseInsensitiveContains(q)
+        }.prefix(6)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("PIN EMAIL TO CONTEXT").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary)
+                Spacer()
+                Text("Click to pin").font(.system(size: 10)).foregroundStyle(Theme.secondary)
+            }
+            if candidates.isEmpty {
+                Text("No matching emails in scope.").font(.system(size: 11)).foregroundStyle(Theme.secondary).padding(6)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(Array(candidates)) { msg in
+                        Button {
+                            chat.pinMessage(msg.id)
+                            if let atIdx = input.lastIndex(of: "@") {
+                                input = String(input[..<atIdx])
+                            }
+                            focused = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "envelope.fill").font(.system(size: 11)).foregroundStyle(Theme.accent)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(msg.subject.isEmpty ? "(No subject)" : msg.subject)
+                                        .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                                    Text(msg.sender).font(.system(size: 10.5)).foregroundStyle(Theme.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
+    }
+
+    private var pinEmailPopover: some View {
+        let q = pinSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = chat.selectedAccountIDs
+        let candidates = model.inboxMessages.filter { m in
+            if let allowed, !allowed.contains(m.accountID) { return false }
+            guard !q.isEmpty else { return true }
+            return m.subject.localizedCaseInsensitiveContains(q)
+                || m.sender.localizedCaseInsensitiveContains(q)
+                || m.fromAddr.localizedCaseInsensitiveContains(q)
+        }.prefix(20)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                TextField("Search emails to pin…", text: $pinSearch).textFieldStyle(.plain).font(.system(size: 12))
+            }
+            .padding(10)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(candidates)) { msg in
+                        let pinned = chat.pinnedMessageIDs.contains(msg.id)
+                        Button {
+                            if pinned { chat.unpinMessage(msg.id) } else { chat.pinMessage(msg.id) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: pinned ? "pin.fill" : "envelope")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(pinned ? Theme.accent : Theme.secondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(msg.subject.isEmpty ? "(No subject)" : msg.subject)
+                                        .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                                    Text(msg.sender).font(.system(size: 10.5)).foregroundStyle(Theme.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                if pinned {
+                                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }.padding(6)
+            }
+        }
+        .frame(width: 310, height: 300)
+        .background(Theme.canvas)
+    }
+
     private var composer: some View {
         VStack(spacing: 10) {
             if input.hasPrefix("/"), !input.contains(where: \.isWhitespace), !chat.busy { commandSuggestions }
+            if mentionQuery != nil { mentionSuggestions }
+            if !chat.pinnedMessageIDs.isEmpty || !chat.attachedFiles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(chat.pinnedMessageIDs, id: \.self) { id in
+                            if let msg = model.sourceMessage(id) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "pin.fill").font(.system(size: 9.5)).foregroundStyle(Theme.accent)
+                                    Text(msg.subject.isEmpty ? msg.sender : msg.subject)
+                                        .font(.system(size: 11, weight: .medium)).lineLimit(1)
+                                        .frame(maxWidth: 160, alignment: .leading)
+                                    Button { chat.unpinMessage(id) } label: {
+                                        Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                                    }.buttonStyle(.plain).disabled(chat.busy)
+                                }
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Theme.accent.opacity(0.10), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.25)))
+                            }
+                        }
+                        ForEach(chat.attachedFiles) { file in
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.text.fill").font(.system(size: 9.5)).foregroundStyle(Theme.accent)
+                                Text(file.name)
+                                    .font(.system(size: 11, weight: .medium)).lineLimit(1)
+                                    .frame(maxWidth: 160, alignment: .leading)
+                                Button { chat.removeAttachedFile(file.id) } label: {
+                                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                                }.buttonStyle(.plain).disabled(chat.busy)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Theme.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.hairline))
+                            .help(file.notice)
+                        }
+                    }
+                }
+            }
             if let name = chat.documentName {
                 HStack(spacing: 8) {
                     Image(systemName: "doc.richtext").foregroundStyle(Theme.accent)
@@ -1612,55 +3086,158 @@ struct ChatView: View {
                         Text("\(chat.documentNotice ?? "Text ready") · sent to selected AI with your prompt").font(.system(size: 10)).foregroundStyle(Theme.secondary)
                     }
                     Spacer()
-                    Button { chat.clearDocument() } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).help("Remove PDF context").disabled(chat.busy)
+                    Button { chat.clearDocument() } label: { Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).help("Remove PDF context").accessibilityLabel("Remove PDF context").disabled(chat.busy)
                 }.padding(8).background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             if let pdfError { Text(pdfError).font(.system(size: 11)).foregroundStyle(Theme.warning).frame(maxWidth: .infinity, alignment: .leading) }
-            TextField("Ask about mail, or type / for commands…", text: $input, axis: .vertical)
+            TextField("Ask anything about your mail… (type / for commands, @ to pin mail)", text: $input, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color.primary)
+                .font(.system(size: 14))
                 .lineLimit(1...5)
+                .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
                 .focused($focused)
                 .disabled(chat.busy)
                 .onSubmit(send)
-            HStack(spacing: 8) {
-                Button(action: choosePDF) {
-                    if loadingPDF { ProgressView().controlSize(.small) } else { Image(systemName: "paperclip") }
-                }.buttonStyle(.borderless).help("Attach a PDF for the assistant to read").disabled(chat.busy || loadingPDF)
-                Button { let intent = input; input = ""; chat.reviewSchedule(intent) } label: { Image(systemName: "calendar.badge.clock") }
-                    .buttonStyle(.borderless).help("Schedule an email").accessibilityLabel("Schedule an email")
-                    .disabled(chat.busy || model.accounts.isEmpty)
+            HStack(spacing: 12) {
                 Menu {
-                    Button("All Accounts") { model.filter = nil }
+                    Button("Attach file (PDF, DOCX, CSV, image…)", action: chooseAttachment).disabled(chat.busy || loadingPDF)
+                    Button("Pin an email to context") { showPinPicker = true }.disabled(chat.busy || model.inboxMessages.isEmpty)
+                    Divider()
+                    Button("Schedule an email") { let intent = input; input = ""; chat.reviewSchedule(intent) }
+                        .disabled(chat.busy || model.accounts.isEmpty)
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Attach files, pin emails, or schedule a message")
+                .accessibilityLabel("Attach files, pin emails, or schedule a message")
+                .popover(isPresented: $showPinPicker, arrowEdge: .top) { pinEmailPopover }
+                Spacer(minLength: 8)
+                Menu {
+                    Button { chat.selectedAccountIDs = nil } label: {
+                        if chat.selectedAccountIDs == nil { Label("All accounts", systemImage: "checkmark") }
+                        else { Text("All accounts") }
+                    }
+                    Divider()
                     ForEach(model.accounts) { account in
-                        Button(account.email) { model.filter = account.id }
+                        Button {
+                            var ids = chat.selectedAccountIDs ?? Set(model.accounts.map(\.id))
+                            if ids.contains(account.id) { if ids.count > 1 { ids.remove(account.id) } }
+                            else { ids.insert(account.id) }
+                            chat.selectedAccountIDs = ids.count == model.accounts.count ? nil : ids
+                        } label: {
+                            if chat.selectedAccountIDs?.contains(account.id) ?? true { Label(account.email, systemImage: "checkmark") }
+                            else { Text(account.email) }
+                        }
                     }
                 } label: {
-                    Label((chat.busy ? chat.requestAccountID : model.filter).flatMap { model.account($0)?.email } ?? "All Accounts", systemImage: "tray.2")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Theme.canvas, in: Capsule())
-                }.menuStyle(.borderlessButton).disabled(chat.busy)
-                Spacer()
-                modelPicker.foregroundStyle(Color.primary)
-                Button(action: send) {
-                    Image(systemName: chat.busy ? "ellipsis" : "arrow.up")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Theme.actionText)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(canSend ? Theme.actionFill : Theme.actionFill.opacity(0.35)))
+                    Label(assistantScopeLabel, systemImage: "tray.2")
+                        .font(.system(size: 11, weight: .medium)).lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .keyboardShortcut(.return, modifiers: [])
+                .menuStyle(.borderlessButton).fixedSize().disabled(chat.busy || model.accounts.isEmpty)
+                .help("Choose which accounts AckAI can access")
+                modelPicker.foregroundStyle(Color.primary)
+                if chat.busy {
+                    Button { chat.stop() } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color.red.opacity(0.85)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(chat.isStopping)
+                    .help(chat.isStopping ? "Stopping AckAI" : "Stop AckAI")
+                    .accessibilityLabel("Stop AckAI")
+                } else {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.actionText)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(canSend ? Theme.actionFill : Theme.actionFill.opacity(0.35)))
+                    }
+                    .buttonStyle(.plain).disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: [])
+                    .help("Send message")
+                    .accessibilityLabel("Send message")
+                }
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.hairline))
+        .padding(.horizontal, 16)
+        .padding(.top, 15)
+        .padding(.bottom, 10)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Theme.canvas))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(focused ? Theme.accent.opacity(0.48) : Theme.stroke, lineWidth: focused ? 1.25 : 1)
+        )
+        .shadow(color: focused ? Theme.accent.opacity(0.10) : .black.opacity(0.06), radius: focused ? 8 : 5, y: 2)
+        .animation(.easeOut(duration: 0.15), value: focused)
         .padding(.horizontal, 0)
+    }
+
+    private func chooseAttachment() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf, .plainText, .commaSeparatedText, .json, .image, .zip, .data]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        for url in panel.urls { loadAttachmentURL(url) }
+    }
+
+    private func handleDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL?
+                    if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let direct = item as? URL {
+                        url = direct
+                    } else {
+                        url = nil
+                    }
+                    guard let url else { return }
+                    Task { @MainActor in loadAttachmentURL(url) }
+                }
+            }
+        }
+        return accepted
+    }
+
+    private func loadAttachmentURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        pdfError = nil
+        loadingPDF = true
+        Task {
+            do {
+                let data = try await AppModel.background { try Data(contentsOf: url) }
+                let name = url.lastPathComponent
+                if ext == "pdf" || data.starts(with: Data("%PDF-".utf8)) {
+                    pdfData = data; pdfName = name
+                    loadingPDF = false
+                    loadPDF(password: nil)
+                } else {
+                    let extracted = await RichAttachmentExtractor.extractText(data: data, filename: name)
+                    loadingPDF = false
+                    if let extracted, !extracted.isEmpty {
+                        chat.attachFile(name: name, notice: "\(extracted.count.formatted()) chars · text ready", text: extracted)
+                    } else {
+                        pdfError = "Could not extract text from \(name). Supported: PDF, DOCX, XLSX, CSV, TXT, MD, JSON, images."
+                    }
+                }
+            } catch {
+                loadingPDF = false
+                pdfError = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
     }
 
     private func choosePDF() {
@@ -1703,25 +3280,29 @@ struct ChatView: View {
         chat.send(t)
     }
 
-    /// Engine and model chip. Lists detected CLI providers and installed Ollama models.
+    /// Engine and model chip. Lists detected CLI providers and their models.
     private var modelPicker: some View {
         Button {
+            if let engine = model.aiEngine, !Assistant.canRun(engine) {
+                model.aiEngine = Assistant.preferred
+                automaticEngine = model.aiEngine
+            }
             showModels.toggle()
-            if Assistant.path(for: .ollama) != nil { Task { await refreshOllamaModels() } }
             if Assistant.path(for: .gemini) != nil { Task { await refreshGeminiModels() } }
         } label: {
             HStack(spacing: 7) {
                 if let e = activeEngine { EngineLogo(engine: e, size: 16) }
-                Text(chipTitle)
-                    .font(.system(size: 11.5, weight: .medium))
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Theme.secondary)
+                HStack(spacing: 4) {
+                    Text(chipTitle.name)
+                    if let effort = chipTitle.effort {
+                        Text(effort).foregroundStyle(Theme.secondary)
+                    }
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
             }
-            .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.canvas))
-            .overlay(Capsule().strokeBorder(Theme.hairline))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(chat.busy)
@@ -1729,95 +3310,191 @@ struct ChatView: View {
     }
 
     private var modelList: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("ENGINE").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary).padding(.horizontal, 10).padding(.top, 6)
-            ForEach(Assistant.selectable) { e in
-                pickerRow(logo: AnyView(EngineLogo(engine: e, size: 26)), title: e.title, subtitle: nil, selected: activeEngine == e) {
-                    model.aiEngine = e
-                    if e == .ollama, let first = ollamaModels.first,
-                       (model.aiModels[e.rawValue] ?? "").isEmpty {
-                        model.aiModels[e.rawValue] = first
-                    }
-                }
-            }
-            Divider().padding(.vertical, 6)
-            Text("MODEL").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.secondary).padding(.horizontal, 10)
-            ScrollView {
-                VStack(spacing: 2) {
-                    if let e = activeEngine {
-                        ForEach(ModelOption.all(for: e, ollamaModels: ollamaModels, geminiModels: geminiModels)) { option in
-                            pickerRow(logo: AnyView(EngineLogo(engine: e, size: 26)),
-                                      title: option.version.isEmpty ? option.name : "\(option.name) \(option.version)",
-                                      subtitle: option.note.isEmpty ? nil : option.note,
-                                      selected: currentModel(e) == option.value) {
-                                model.aiModels[e.rawValue] = option.value
-                                if e == .codex && !model.codexEffort.isEmpty && !ModelOption.codexEfforts(for: option.value).contains(model.codexEffort) {
-                                    model.codexEffort = ""
+        HStack(spacing: 0) {
+            VStack(spacing: 6) {
+                ForEach(Assistant.configured) { engine in
+                    Button {
+                        model.aiEngine = engine
+                        modelSearch = ""
+                    } label: {
+                        EngineLogo(engine: engine, size: 25)
+                            .frame(width: 40, height: 40)
+                            .background(activeEngine == engine ? Theme.selected : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(alignment: .bottomTrailing) {
+                                if engine.isAPI {
+                                    Text("API").font(.system(size: 7, weight: .bold))
+                                        .padding(.horizontal, 2).padding(.vertical, 1)
+                                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 3))
                                 }
                             }
-                        }
-                        if e == .ollama && ollamaModels.isEmpty {
-                            HStack(spacing: 8) {
-                                if refreshingModels { ProgressView().controlSize(.small) }
-                                Text(refreshingModels ? "Finding local models…" : "No local models found. Install one with Ollama, then reopen this picker.")
-                                    .font(.system(size: 11)).foregroundStyle(Theme.secondary)
-                            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if e == .gemini {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if refreshingGemini { ProgressView("Finding Gemini models…").controlSize(.small) }
+                            .overlay(alignment: .trailing) {
+                                if activeEngine == engine {
+                                    Capsule().fill(Theme.accent).frame(width: 3, height: 22)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain).help(engine.title).accessibilityLabel(engine.title)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(7).frame(width: 55)
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
+                    TextField("Search models…", text: $modelSearch).textFieldStyle(.plain)
+                }
+                .font(.system(size: 13)).padding(14)
+                Divider().padding(.horizontal, 12)
+                if let engine = activeEngine {
+                    let options = pickerModels(engine)
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(options) { option in
+                                Button {
+                                    selectPickerModel(option, engine: engine)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        EngineLogo(engine: engine, size: 22)
+                                        Text(pickerModelName(option, engine: engine))
+                                            .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        if pickerModelSelected(option, engine: engine) {
+                                            Image(systemName: "checkmark").foregroundStyle(Theme.accent)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10).padding(.vertical, 9)
+                                    .background(pickerModelSelected(option, engine: engine) ? Theme.selected : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            }
+                            if options.isEmpty {
+                                Text(modelSearch.isEmpty ? "No models available" : "No matching models")
+                                    .font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                            }
+                            if engine == .gemini {
+                                if refreshingGemini { ProgressView("Finding Gemini models…").controlSize(.small).padding(8) }
                                 else if !geminiDiscoveryNote.isEmpty {
-                                    Text(geminiDiscoveryNote).font(.system(size: 10)).foregroundStyle(Theme.secondary)
+                                    Text(geminiDiscoveryNote).font(.system(size: 10)).foregroundStyle(Theme.secondary).padding(8)
                                 }
                                 TextField("Custom Gemini model ID", text: Binding(
-                                    get: { model.aiModels[e.rawValue] ?? "" },
-                                    set: { model.aiModels[e.rawValue] = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                                )).textFieldStyle(.roundedBorder).font(.system(size: 11))
-                            }.padding(10)
+                                    get: { model.aiModels[engine.rawValue] ?? "" },
+                                    set: { model.aiModels[engine.rawValue] = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                )).textFieldStyle(.roundedBorder).font(.system(size: 11)).padding(8)
+                            }
+                        }.padding(8)
+                    }
+                } else {
+                    Text("Choose a provider").foregroundStyle(Theme.secondary).padding(14)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 280)
+            Divider()
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Reasoning").foregroundStyle(Theme.secondary)
+                    Spacer()
+                    Text(chipTitle.name).font(.system(size: 10)).foregroundStyle(Theme.secondary).lineLimit(1)
+                }.font(.system(size: 12)).padding(.horizontal, 12).padding(.vertical, 14)
+                Divider().padding(.horizontal, 10)
+                if activeEngine == .codex {
+                    reasoningButton("Model default", selected: model.codexEffort.isEmpty) { model.codexEffort = "" }
+                    ForEach(ModelOption.codexEfforts(for: currentModel(.codex)), id: \.self) { effort in
+                        reasoningButton(effortName(effort), selected: model.codexEffort == effort) { model.codexEffort = effort }
+                    }
+                } else if activeEngine == .gemini {
+                    let variants = geminiVariants(for: currentModel(.gemini))
+                    if variants.isEmpty {
+                        Text("No reasoning levels available for this model.")
+                            .font(.system(size: 11)).foregroundStyle(Theme.secondary).padding(12)
+                    } else {
+                        ForEach(variants, id: \.self) { variant in
+                            reasoningButton(effortName(geminiEffort(variant) ?? ""), selected: currentModel(.gemini) == variant) {
+                                model.aiModels[Assistant.Engine.gemini.rawValue] = variant
+                            }
                         }
                     }
+                } else {
+                    Text("Reasoning settings are not available for this provider.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.secondary).padding(12)
                 }
+                Spacer(minLength: 0)
             }
-            .frame(maxHeight: 300)
-            if activeEngine == .codex {
-                Divider().padding(.vertical, 4)
-                Picker("Reasoning effort", selection: $model.codexEffort) {
-                    Text("Model default").tag("")
-                    ForEach(ModelOption.codexEfforts(for: currentModel(.codex)), id: \.self) { effort in
-                        Text(effort.capitalized).tag(effort)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
-            }
+            .frame(width: 190)
         }
-        .padding(8)
-        .frame(width: 320)
+        .frame(height: 380)
+        .background(Theme.surface)
     }
 
-    private func pickerRow(logo: AnyView, title: String, subtitle: String?, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-        } label: {
-            HStack(spacing: 10) {
-                logo
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 13, weight: .semibold))
-                    if let subtitle {
-                        Text(subtitle).font(.system(size: 11)).foregroundStyle(Theme.secondary)
-                    }
-                }
+    private func reasoningButton(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).font(.system(size: 12))
                 Spacer()
-                if selected {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
-                }
+                if selected { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(selected ? Theme.selected : Color.clear))
-            .contentShape(Rectangle())
+            .padding(.horizontal, 12).padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func geminiEffort(_ value: String) -> String? {
+        let last = value.split(separator: "-").last.map(String.init) ?? ""
+        return ["low", "medium", "high", "xhigh", "max", "ultra"].contains(last.lowercased()) ? last : nil
+    }
+
+    private func geminiBase(_ value: String) -> String {
+        guard let effort = geminiEffort(value) else { return value }
+        return String(value.dropLast(effort.count + 1))
+    }
+
+    private func geminiVariants(for value: String) -> [String] {
+        let base = geminiBase(value)
+        let order = ["low", "medium", "high", "xhigh", "max", "ultra"]
+        return geminiModels.filter { geminiBase($0) == base && geminiEffort($0) != nil }
+            .sorted { (order.firstIndex(of: geminiEffort($0) ?? "") ?? 99) < (order.firstIndex(of: geminiEffort($1) ?? "") ?? 99) }
+    }
+
+    private func effortName(_ value: String) -> String {
+        value.lowercased() == "xhigh" ? "Extra High" : value.capitalized
+    }
+
+    private func pickerModels(_ engine: Assistant.Engine) -> [ModelOption] {
+        let options = ModelOption.all(for: engine, geminiModels: geminiModels)
+        var seen = Set<String>()
+        return options.filter { option in
+            let key = engine == .gemini ? geminiBase(option.value) : option.value
+            guard seen.insert(key).inserted else { return false }
+            let name = pickerModelName(option, engine: engine)
+            return modelSearch.isEmpty || name.localizedCaseInsensitiveContains(modelSearch) || option.value.localizedCaseInsensitiveContains(modelSearch)
         }
-        .buttonStyle(.plain)
+    }
+
+    private func pickerModelName(_ option: ModelOption, engine: Assistant.Engine) -> String {
+        guard engine == .gemini, !option.value.isEmpty else {
+            return [option.name, option.version].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        return geminiBase(option.value).split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+    }
+
+    private func pickerModelSelected(_ option: ModelOption, engine: Assistant.Engine) -> Bool {
+        let selected = model.aiModels[engine.rawValue] ?? ""
+        return engine == .gemini ? geminiBase(selected) == geminiBase(option.value) : selected == option.value
+    }
+
+    private func selectPickerModel(_ option: ModelOption, engine: Assistant.Engine) {
+        var value = option.value
+        if engine == .gemini, let previous = geminiEffort(currentModel(engine)), !value.isEmpty {
+            let match = geminiVariants(for: value).first { geminiEffort($0) == previous }
+            value = match ?? value
+        }
+        model.aiModels[engine.rawValue] = value
+        if engine == .codex && !model.codexEffort.isEmpty && !ModelOption.codexEfforts(for: value).contains(model.codexEffort) {
+            model.codexEffort = ""
+        }
     }
 
     private var activeEngine: Assistant.Engine? { model.aiEngine ?? automaticEngine }
@@ -1827,27 +3504,27 @@ struct ChatView: View {
         return m.isEmpty ? (e.model ?? "") : m
     }
 
-    private var chipTitle: String {
-        guard let e = activeEngine else { return detectingEngine ? "Finding your AI…" : "Choose an AI provider" }
-        let value = currentModel(e)
-        if let option = ModelOption.all(for: e, ollamaModels: ollamaModels, geminiModels: geminiModels).first(where: { $0.value == value }), !option.value.isEmpty {
-            let effort = e == .codex && !model.codexEffort.isEmpty ? " · \(model.codexEffort)" : ""
-            return "\(e.title) · \(option.name) \(option.version)\(effort)"
+    private var chipTitle: (name: String, effort: String?) {
+        guard let engine = activeEngine else {
+            return (detectingEngine ? "Finding your AI…" : "Choose an AI provider", nil)
         }
-        return value.isEmpty ? e.title : "\(e.title) · \(value)"
-    }
-
-    @MainActor
-    private func refreshOllamaModels() async {
-        guard !refreshingModels, Assistant.path(for: .ollama) != nil else { return }
-        refreshingModels = true
-        let found = await Assistant.discoverOllamaModels()
-        ollamaModels = found
-        let selected = model.aiModels[Assistant.Engine.ollama.rawValue] ?? ""
-        if model.aiEngine == .ollama, !found.isEmpty, !found.contains(selected) {
-            model.aiModels[Assistant.Engine.ollama.rawValue] = found[0]
+        let value = currentModel(engine)
+        guard !value.isEmpty else { return ("Default model", nil) }
+        let option = ModelOption.all(for: engine, geminiModels: geminiModels)
+            .first { $0.value == value }
+        let raw = [option?.name ?? value, option?.version ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        var words = raw.replacingOccurrences(of: "-", with: " ").split(separator: " ").map(String.init)
+        let levels = ["low", "medium", "high", "xhigh", "max"]
+        var effort: String?
+        if let last = words.last, levels.contains(last.lowercased()), words.count > 1 {
+            effort = words.removeLast().capitalized
         }
-        refreshingModels = false
+        if engine == .codex, !model.codexEffort.isEmpty { effort = model.codexEffort.capitalized }
+        let name = words.map { word in
+            word == word.lowercased() ? word.capitalized : word
+        }.joined(separator: " ")
+        return (name, effort)
     }
 
     @MainActor

@@ -264,10 +264,28 @@ enum MIME {
         value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map { String($0) }.joined()
     }
 
-    static func build(from: String, to: [String], cc: [String], subject: String, body: String, inReplyTo: String?, replyTo: String? = nil, requestReadReceipt: Bool = false, attachments: [OutgoingAttachment] = [], html: String? = nil) -> Data {
+    private static let rfc5322FormatterLock = NSLock()
+    private static let rfc5322LocalFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
+        return df
+    }()
+    private static let rfc5322UTCFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = TimeZone(secondsFromGMT: 0)
+        df.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
+        return df
+    }()
+
+    private static func formatRFC5322Date(_ date: Date, utc: Bool = false) -> String {
+        rfc5322FormatterLock.lock()
+        defer { rfc5322FormatterLock.unlock() }
+        return (utc ? rfc5322UTCFormatter : rfc5322LocalFormatter).string(from: date)
+    }
+
+    static func build(from: String, to: [String], cc: [String], subject: String, body: String, inReplyTo: String?, replyTo: String? = nil, requestReadReceipt: Bool = false, attachments: [OutgoingAttachment] = [], html: String? = nil) -> Data {
         let safeFrom = safeHeaderValue(from)
         let domain = safeFrom.split(separator: "@").last.map(String.init) ?? "localhost"
         var lines = [
@@ -281,7 +299,7 @@ enum MIME {
         if !cc.isEmpty { lines.append("Cc: \(safeHeaderValue(cc.joined(separator: ", ")))") }
         lines += [
             "Subject: \(encodeWord(safeHeaderValue(subject)))",
-            "Date: \(df.string(from: Date()))",
+            "Date: \(formatRFC5322Date(Date()))",
             "Message-ID: <\(UUID().uuidString.lowercased())@\(domain)>",
         ]
         if let r = inReplyTo.map(safeHeaderValue), !r.isEmpty { lines += ["In-Reply-To: \(r)", "References: \(r)"] }
@@ -313,17 +331,16 @@ enum MIME {
     }
 
     static func buildCalendarReply(from: String, to: String, subject: String, body: String, calendar: String) -> Data {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
+        let safeFrom = safeHeaderValue(from)
+        let safeTo = safeHeaderValue(to)
+        let safeSubject = safeHeaderValue(subject)
         let boundary = "ackmail-rsvp-\(UUID().uuidString)"
         let messageID = UUID().uuidString.lowercased()
         let plain = Data(body.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
         let ical = Data(calendar.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
         let lines = [
-            "From: \(from)", "To: \(to)", "Subject: \(encodeWord(subject))",
-            "Date: \(formatter.string(from: Date()))", "Message-ID: <\(messageID)@\(from.split(separator: "@").last.map(String.init) ?? "localhost")>",
+            "From: \(safeFrom)", "To: \(safeTo)", "Subject: \(encodeWord(safeSubject))",
+            "Date: \(formatRFC5322Date(Date(), utc: true))", "Message-ID: <\(messageID)@\(safeFrom.split(separator: "@").last.map(String.init) ?? "localhost")>",
             "MIME-Version: 1.0", "Content-Type: multipart/alternative; boundary=\"\(boundary)\"", "",
             "--\(boundary)", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", plain,
             "--\(boundary)", "Content-Type: text/calendar; method=REPLY; charset=utf-8; component=VEVENT",

@@ -5,6 +5,15 @@ import Vision
 
 /// Extracts searchable text from attachments beyond PDF: CSV/TSV, DOCX, XLSX, ZIP listing, plain text, and Image OCR (Vision).
 enum RichAttachmentExtractor {
+    static func withTemporaryArchive<T>(data: Data, _ body: (URL) -> T) -> T? {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-attachment-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = directory.appendingPathComponent("attachment.zip")
+        do {
+            try PrivateFileStore.writeAtomically(data, to: archive)
+            return body(archive)
+        } catch { return nil }
+    }
     static func extractText(data: Data, filename: String, mimeType: String = "") async -> String? {
         let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
         let mime = mimeType.lowercased()
@@ -55,10 +64,7 @@ enum RichAttachmentExtractor {
     static func listZipEntries(data: Data) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
-                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-zip-\(UUID().uuidString).zip")
-                defer { try? FileManager.default.removeItem(at: tmp) }
-                guard (try? data.write(to: tmp, options: .atomic)) != nil else { cont.resume(returning: nil); return }
-                let out = runUnzip(args: ["-Z1", tmp.path])
+                let out = withTemporaryArchive(data: data) { runUnzip(args: ["-Z1", $0.path]) } ?? nil
                 guard let out, !out.isEmpty else { cont.resume(returning: nil); return }
                 let entries = out.components(separatedBy: .newlines).filter { !$0.isEmpty }
                 cont.resume(returning: "ZIP archive (\(entries.count) entries):\n" + entries.prefix(100).joined(separator: "\n"))
@@ -69,10 +75,7 @@ enum RichAttachmentExtractor {
     private static func extractZipXMLText(data: Data, entryPath: String) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
-                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-ooxml-\(UUID().uuidString).zip")
-                defer { try? FileManager.default.removeItem(at: tmp) }
-                guard (try? data.write(to: tmp, options: .atomic)) != nil else { cont.resume(returning: nil); return }
-                guard let xml = runUnzip(args: ["-p", tmp.path, entryPath]), !xml.isEmpty else {
+                guard let xml = withTemporaryArchive(data: data, { runUnzip(args: ["-p", $0.path, entryPath]) }) ?? nil, !xml.isEmpty else {
                     cont.resume(returning: nil); return
                 }
                 let stripped = stripXMLTags(xml)
@@ -84,9 +87,7 @@ enum RichAttachmentExtractor {
     private static func extractXLSXSummary(data: Data) async -> String? {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
-                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-xlsx-\(UUID().uuidString).xlsx")
-                defer { try? FileManager.default.removeItem(at: tmp) }
-                guard (try? data.write(to: tmp, options: .atomic)) != nil else { cont.resume(returning: nil); return }
+                let result = withTemporaryArchive(data: data) { tmp -> String in
                 let entries = (runUnzip(args: ["-Z1", tmp.path]) ?? "").components(separatedBy: .newlines)
                 let sheets = entries.filter { $0.hasPrefix("xl/worksheets/sheet") && $0.hasSuffix(".xml") }
                 var parts: [String] = ["XLSX workbook (\(sheets.count) sheet(s)): \(sheets.joined(separator: ", "))"]
@@ -94,7 +95,9 @@ enum RichAttachmentExtractor {
                     let strings = stripXMLTags(shared)
                     if !strings.isEmpty { parts.append("Extracted cell text:\n" + String(strings.prefix(10_000))) }
                 }
-                cont.resume(returning: parts.joined(separator: "\n\n"))
+                return parts.joined(separator: "\n\n")
+                }
+                cont.resume(returning: result)
             }
         }
     }
@@ -122,19 +125,32 @@ enum RichAttachmentExtractor {
         }
     }
 
-    private static func runUnzip(args: [String]) -> String? {
+    static func runUnzip(args: [String], maxBytes: Int = 2 * 1024 * 1024, timeoutSeconds: TimeInterval = 5, executable: URL = URL(fileURLWithPath: "/usr/bin/unzip")) -> String? {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        p.executableURL = executable
         p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = Pipe()
+        // Diagnostics are not used here. An unread pipe can fill and block unzip.
+        p.standardError = FileHandle.nullDevice
         do {
             try p.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: killer)
+            let handle = pipe.fileHandleForReading
+            var collected = Data()
+            collected.reserveCapacity(min(65_536, maxBytes))
+            while collected.count < maxBytes {
+                let remaining = maxBytes - collected.count
+                let chunk = (try? handle.read(upToCount: min(65_536, remaining))) ?? Data()
+                if chunk.isEmpty { break }
+                collected.append(chunk)
+            }
+            if collected.count >= maxBytes, p.isRunning { p.terminate() }
             p.waitUntilExit()
-            guard p.terminationStatus == 0 else { return nil }
-            return String(decoding: data, as: UTF8.self)
+            killer.cancel()
+            guard !collected.isEmpty, (p.terminationStatus == 0 || collected.count >= maxBytes) else { return nil }
+            return String(decoding: collected, as: UTF8.self)
         } catch {
             return nil
         }
@@ -246,6 +262,21 @@ enum AttachmentsAndCalendarTests {
               summary.contains("3 rows"), summary.contains("Hosting") else {
             throw MailError("CSV summarization failed")
         }
+        let output = RichAttachmentExtractor.runUnzip(args: ["-c", "head -c 1048576 /dev/zero >&2; printf done"], timeoutSeconds: 3, executable: URL(fileURLWithPath: "/bin/sh"))
+        guard output == "done" else { throw MailError("Attachment subprocess blocked on diagnostics") }
+        var temporaryArchive: URL?
+        let privateArchive = RichAttachmentExtractor.withTemporaryArchive(data: Data("test".utf8)) { url -> Bool in
+            temporaryArchive = url
+            let file = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+            let directory = (try? FileManager.default.attributesOfItem(atPath: url.deletingLastPathComponent().path)[.posixPermissions] as? NSNumber)?.intValue
+            return file == 0o600 && directory == 0o700
+        }
+        guard privateArchive == true, let temporaryArchive, !FileManager.default.fileExists(atPath: temporaryArchive.deletingLastPathComponent().path) else {
+            throw MailError("Attachment temporary archive permissions or cleanup failed")
+        }
+        let zip = Data(base64Encoded: "UEsDBBQAAAAAAABJg11E+67SDAAAAAwAAAARAAAAd29yZC9kb2N1bWVudC54bWw8cD5oZWxsbzwvcD5QSwECFAMUAAAAAAAASYNdRPuu0gwAAAAMAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwUGAAAAAAEAAQA/AAAAOwAAAAAA")!
+        let extracted = RichAttachmentExtractor.withTemporaryArchive(data: zip) { RichAttachmentExtractor.runUnzip(args: ["-p", $0.path, "word/document.xml"]) } ?? nil
+        guard extracted == "<p>hello</p>" else { throw MailError("Private attachment extraction failed") }
         guard AutonomyPolicy.policy(for: "create_calendar_event", args: [:], mode: .autoWithUndo) == .confirm else {
             throw MailError("create_calendar_event must ALWAYS require confirm!")
         }

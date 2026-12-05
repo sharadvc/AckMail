@@ -8,7 +8,7 @@ final class IMAPSession {
     private var capabilities: Set<String>?
     private var lastCommandCompletion: String?
 
-    init(_ a: Account, _ password: String, deadline: TimeInterval = 45) throws {
+    init(_ a: Account, _ password: String, deadline: TimeInterval = 45, diagnoseCapabilities: Bool = false) throws {
         conn = try Conn(host: a.imapHost, port: a.imapPort, implicitTLS: a.imapSecurity == .ssl, insecure: a.insecureTLS, deadline: deadline)
         let greeting = String(decoding: try conn.readLine(), as: UTF8.self)
         guard greeting.hasPrefix("* OK") || greeting.hasPrefix("* PREAUTH") else { throw MailError("Unexpected server greeting: \(greeting)") }
@@ -18,6 +18,10 @@ final class IMAPSession {
         }
         // Capabilities can change across TLS and authentication.
         capabilities = nil
+        if diagnoseCapabilities {
+            _ = try command("CAPABILITY")
+            print("pre-auth: " + (capabilities ?? []).sorted().joined(separator: " "))
+        }
         if a.oauth != nil {
             let token = try OAuth.accessToken(a)
             do { _ = try command("AUTHENTICATE XOAUTH2 \(OAuth.xoauth2(user: a.email, token: token))") }
@@ -34,13 +38,32 @@ final class IMAPSession {
         }
     }
 
+    func reportAuthenticatedCapabilities() throws {
+        _ = try command("CAPABILITY")
+        let caps = capabilities ?? []
+        print("post-auth: " + caps.sorted().joined(separator: " "))
+        guard caps.contains("ENABLE") else { print("ENABLE: not advertised"); return }
+        let extensions = ["QRESYNC", "CONDSTORE"].filter { caps.contains($0) }
+        guard !extensions.isEmpty else { print("ENABLE: no sync extensions advertised"); return }
+        do {
+            let responses = try command("ENABLE " + extensions.joined(separator: " "))
+            let enabled = responses.filter { $0.head.uppercased().hasPrefix("* ENABLED") }
+                .map { $0.head.uppercased() }.joined(separator: " ")
+            print("ENABLE: OK " + enabled)
+        } catch { print("ENABLE: rejected") }
+    }
+
     static func q(_ s: String) -> String {
         let safe = String(s.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "\u{FFFD}" : String($0) }.joined())
         return "\"" + safe.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     func close() {
-        _ = try? command("LOGOUT")
+        if !conn.timedOut {
+            // Best-effort LOGOUT without blocking on an extra server round-trip during teardown.
+            tag += 1
+            _ = try? conn.write("A\(tag) LOGOUT\r\n")
+        }
         conn.close()
     }
 
@@ -250,42 +273,104 @@ final class IMAPSession {
     }
 
     /// Result of one sync pass over a mailbox.
+    struct MailboxIdentityChanged: LocalizedError {
+        var errorDescription: String? { "The mailbox identity changed. Refreshing its saved history." }
+    }
+
     struct SyncResult: Sendable {
         var fetched: [MailMessage]     // full headers for messages newer than the caller's last UID
         var read: [UInt32: Bool]       // read state of every message in the synced window (newest `limit`)
         var unseen: Int
         var flagged: [UInt32: Bool] = [:]
+        var mailboxIsEmpty = false
+        var reconcilesWholeMailbox = false
     }
 
-    /// Incremental sync. With `known` nil, fetches the newest `limit` messages in full. With a known UID,
-    /// it downloads headers only for messages newer than that UID, and read state for the whole window.
-    static func sync(_ a: Account, _ pw: String, mailbox: String, role: FolderRole, known: UInt32?, limit: Int = 40) throws -> SyncResult {
+    /// With a known UID, reconcile flags across the mailbox in bounded batches.
+    /// Only newer UIDs require headers. Initial history is handled by backfill.
+    static func sync(_ a: Account, _ pw: String, mailbox: String, role: FolderRole, known: UInt32?,
+                     limit: Int = 40, expectedValidity: UInt64? = nil) throws -> SyncResult {
         let s = try IMAPSession(a, pw)
         defer { s.close() }
-        var exists = 0
-        for r in try s.command("SELECT \(q(mailbox))") {
-            if let m = r.head.captures(#"^\* (\d+) EXISTS"#) { exists = Int(m[1]) ?? 0 }
+        // Prefer O(1) STATUS (UNSEEN) before SELECT instead of SEARCH UNSEEN, which transfers
+        // thousands of sequence numbers on large mailboxes. Fall back to SEARCH UNSEEN if unsupported.
+        var unseenFromStatus: Int? = nil
+        if let statusResps = try? s.command("STATUS \(q(mailbox)) (UNSEEN)") {
+            for r in statusResps where r.head.hasPrefix("* STATUS") {
+                if let m = r.head.captures(#"(?i)UNSEEN\s+(\d+)"#), let count = Int(m[1]) {
+                    unseenFromStatus = count
+                }
+            }
         }
-        var unseen = 0
-        for r in try s.command("SEARCH UNSEEN") where r.head.hasPrefix("* SEARCH") {
-            unseen = r.head.split(separator: " ").dropFirst(2).count
+        var exists: Int?
+        let selected = try s.command("SELECT \(q(mailbox))")
+        for r in selected {
+            if let m = r.head.captures(#"^\* (\d+) EXISTS"#) { exists = Int(m[1]) }
         }
-        guard exists > 0 else { return SyncResult(fetched: [], read: [:], unseen: unseen) }
-        // Cheap pass first: UIDs and read flags for the window. This tells us what is new without downloading headers.
-        let start = max(1, exists - limit + 1)
+        let validity = selected.compactMap { $0.head.captures(#"(?i)UIDVALIDITY (\d+)"#).flatMap { UInt64($0[1]) } }.first
+        if let expectedValidity, let validity, expectedValidity != validity {
+            throw MailboxIdentityChanged()
+        }
+        guard let exists else { throw MailError("The server did not report the message count for \(mailbox).") }
+        var unseen: Int
+        if let u = unseenFromStatus {
+            unseen = u
+        } else {
+            unseen = 0
+            for r in try s.command("SEARCH UNSEEN") where r.head.hasPrefix("* SEARCH") {
+                unseen = r.head.split(separator: " ").dropFirst(2).count
+            }
+        }
+        guard exists > 0 else { return SyncResult(fetched: [], read: [:], unseen: 0, mailboxIsEmpty: true) }
+        // Validate both sequence numbers and UID ordering before using a scan to remove cached rows.
+        let start = known == nil ? max(1, exists - limit + 1) : 1
         var read = [UInt32: Bool]()
         var flagged = [UInt32: Bool]()
-        for r in try s.command("FETCH \(start):\(exists) (UID FLAGS)") where r.head.contains(" FETCH ") {
-            guard let uid = r.head.captures(#"UID (\d+)"#).flatMap({ UInt32($0[1]) }) else { continue }
-            flagged[uid] = (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Flagged")
-            read[uid] = (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Seen")
+        var previousUID: UInt32 = 0
+        // Flag-only replies are small. Stay below the command parser's line cap
+        // while avoiding a network round trip for every 2,000 messages.
+        let flagBatchSize = 10_000
+        for first in stride(from: start, through: exists, by: flagBatchSize) {
+            let last = first + min(flagBatchSize - 1, exists - first)
+            let responses = try s.command("FETCH \(first):\(last) (UID FLAGS)")
+            guard !responses.contains(where: { $0.head.hasSuffix(" EXPUNGE") }) else {
+                throw MailError("The mailbox changed during refresh. Please retry.")
+            }
+            var bySequence: [Int: (uid: UInt32, flags: String)] = [:]
+            bySequence.reserveCapacity(last - first + 1)
+            for r in responses {
+                guard let sequence = r.head.captures(#"^\* (\d+) FETCH "#).flatMap({ Int($0[1]) }),
+                      (first...last).contains(sequence),
+                      let uid = r.head.captures(#"\bUID (\d+)"#).flatMap({ UInt32($0[1]) }),
+                      let flags = r.head.captures(#"\bFLAGS \(([^)]*)\)"#)?[1] else { continue }
+                // An unsolicited FETCH can repeat a sequence. Use its latest flags.
+                bySequence[sequence] = (uid, flags)
+            }
+            for sequence in first...last {
+                guard let (uid, flags) = bySequence[sequence], uid > previousUID else {
+                    throw MailError("The mailbox changed during refresh. Please retry.")
+                }
+                previousUID = uid
+                let tokens = flags.uppercased().split(separator: " ")
+                flagged[uid] = tokens.contains("\\FLAGGED")
+                read[uid] = tokens.contains("\\SEEN")
+            }
         }
         let wanted = RustCore.newUIDs(Array(read.keys), known: known)
-        guard !wanted.isEmpty else { return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged) }
-        let set = wanted.sorted().map(String.init).joined(separator: ",")
-        let resps = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
-        let fetched = parse(resps, a, mailbox: mailbox, role: role).filter { wanted.contains($0.uid) }
-        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged)
+        guard !wanted.isEmpty else {
+            return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged, reconcilesWholeMailbox: start == 1)
+        }
+        let ordered = wanted.sorted()
+        var fetched: [MailMessage] = []
+        for first in stride(from: 0, to: ordered.count, by: historyBatchSize) {
+            let set = ordered[first..<min(first + historyBatchSize, ordered.count)].map(String.init).joined(separator: ",")
+            let resps = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
+            fetched.append(contentsOf: parse(resps, a, mailbox: mailbox, role: role).filter { wanted.contains($0.uid) })
+        }
+        guard Set(fetched.map(\.uid)) == wanted else {
+            throw MailError("Some messages changed or could not be loaded in \(mailbox). Please retry.")
+        }
+        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged, reconcilesWholeMailbox: start == 1)
     }
 
     /// Fetches only list identity and unsubscribe headers for every message in a mailbox.
@@ -319,6 +404,9 @@ final class IMAPSession {
         let unreadUIDs: Set<UInt32>?
     }
 
+    /// Limit each history download so the UI can publish progress and resume safely.
+    static let historyBatchSize = 250
+
     /// Load missing messages in bounded batches; a fresh UID search makes this resumable after interruption.
     static func backfill(_ a: Account, _ pw: String, mailbox: String, role: FolderRole,
                          known: Set<UInt32>, expectedValidity: UInt64? = nil, limit: Int = 100,
@@ -348,8 +436,83 @@ final class IMAPSession {
         let set = batch.map(String.init).joined(separator: ",")
         let responses2 = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
         let found = parse(responses2, a, mailbox: mailbox, role: role)
-        guard !found.isEmpty else { throw MailError("Could not load older messages from \(mailbox).") }
+        guard Set(found.map(\.uid)) == Set(batch) else {
+            throw MailError("Some older messages changed or could not be loaded in \(mailbox). Please retry.")
+        }
         return BackfillResult(messages: found, remaining: max(0, missing.count - batch.count), serverUIDs: Set(ids), uidValidity: uidValidity, unreadUIDs: unread)
+    }
+
+    /// Persistent per-folder backfill session: connects, authenticates, EXAMINEs, and runs
+    /// UID SEARCH ALL once per folder, then streams bounded UID FETCH batches over the same TLS socket.
+    final class BackfillSession {
+        private let account: Account
+        private let mailbox: String
+        private let role: FolderRole
+        private let session: IMAPSession
+        let uidValidity: UInt64?
+        let serverUIDs: Set<UInt32>
+        private var unreadUIDs: Set<UInt32>?
+        private var pendingUIDs: [UInt32]
+        private var offset: Int = 0
+
+        var remaining: Int { max(0, pendingUIDs.count - offset) }
+
+        init(_ a: Account, _ pw: String, mailbox: String, role: FolderRole,
+             known: Set<UInt32>, expectedValidity: UInt64? = nil, includeFlags: Bool = true) throws {
+            self.account = a
+            self.mailbox = mailbox
+            self.role = role
+            self.session = try IMAPSession(a, pw, deadline: 120)
+            do {
+                let selected = try session.command("EXAMINE \(IMAPSession.q(mailbox))")
+                let validity = selected.compactMap { $0.head.captures(#"(?i)UIDVALIDITY (\d+)"#).flatMap { UInt64($0[1]) } }.first
+                self.uidValidity = validity
+                let effectiveKnown = validity != nil && validity != expectedValidity ? Set<UInt32>() : known
+                let responses = try session.command("UID SEARCH ALL")
+                guard responses.contains(where: { $0.head.hasPrefix("* SEARCH") }) else {
+                    throw MailError("Server did not return the mailbox search results.")
+                }
+                let ids = responses.filter { $0.head.hasPrefix("* SEARCH") }
+                    .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } }
+                self.serverUIDs = Set(ids)
+                if includeFlags {
+                    let flags = try session.command("UID SEARCH UNSEEN")
+                    guard flags.contains(where: { $0.head.hasPrefix("* SEARCH") }) else {
+                        throw MailError("Server did not return unread flags.")
+                    }
+                    self.unreadUIDs = Set(flags.filter { $0.head.hasPrefix("* SEARCH") }
+                        .flatMap { $0.head.split(separator: " ").dropFirst(2).compactMap { UInt32($0) } })
+                }
+                self.pendingUIDs = ids.filter { !effectiveKnown.contains($0) }.sorted(by: >)
+            } catch {
+                self.session.close()
+                throw error
+            }
+        }
+
+        func fetchNextBatch(limit: Int = IMAPSession.historyBatchSize) throws -> BackfillResult {
+            let interval = PerfTelemetry.shared.beginInterval("BackfillBatch")
+            defer { PerfTelemetry.shared.endInterval("BackfillBatch", interval) }
+            let flags = unreadUIDs
+            unreadUIDs = nil // Only return unread flags on the first batch
+            guard offset < pendingUIDs.count else {
+                return BackfillResult(messages: [], remaining: 0, serverUIDs: serverUIDs, uidValidity: uidValidity, unreadUIDs: flags)
+            }
+            let end = min(offset + max(1, limit), pendingUIDs.count)
+            let batch = Array(pendingUIDs[offset..<end])
+            let set = batch.map(String.init).joined(separator: ",")
+            let responses = try session.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
+            let found = IMAPSession.parse(responses, account, mailbox: mailbox, role: role)
+            guard Set(found.map(\.uid)) == Set(batch) else {
+                throw MailError("Some older messages changed or could not be loaded in \(mailbox). Please retry.")
+            }
+            offset = end
+            return BackfillResult(messages: found, remaining: remaining, serverUIDs: serverUIDs, uidValidity: uidValidity, unreadUIDs: flags)
+        }
+
+        func close() {
+            session.close()
+        }
     }
 
     /// Search the server inbox, then fetch only the newest matching headers and previews.

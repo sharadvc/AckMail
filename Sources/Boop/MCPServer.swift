@@ -4,11 +4,9 @@ import Foundation
 /// Local stdio MCP server; access is limited to accounts and capabilities enabled in Settings.
 @MainActor
 final class MCPServer {
-    private let model: AppModel
+    private lazy var model = AppModel(managesBackgroundMail: false)
     private let outputLock = NSLock()
     private let input = BoundedLineReader(handle: .standardInput, maximumLineBytes: 1_048_576)
-
-    init(model: AppModel) { self.model = model }
 
     func start() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -140,7 +138,7 @@ final class MCPServer {
             guard let message = model.sourceMessage(string("id")), allowed.contains(where: { $0.id == message.accountID }) else {
                 throw MailError("That message is not available from the selected MCP accounts.")
             }
-            if (model.folders[message.accountID] ?? []).isEmpty { await model.refresh() }
+            if (model.folders[message.accountID] ?? []).isEmpty { await model.refresh(accountID: message.accountID) }
             return try await model.createProviderReplyDraft(message, body: string("body"))
         case "mark_read", "move_message", "send_reply":
             guard UserDefaults.standard.bool(forKey: "mcpWriteEnabled") else {

@@ -1,4 +1,6 @@
 """Local-only regression suite. Run after swift build -c release."""
+from pathlib import Path
+import json
 import socket
 import subprocess
 import sys
@@ -53,8 +55,26 @@ def with_fixture(script, ports, test):
             fixture.wait(timeout=5)
 
 
-for flag in ('--featuretest', '--modeltest', '--backuptest', '--summarytest'):
+for flag in ('--featuretest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase6test', '--phase7test', '--chatcancellationtest'):
     run([BINARY, flag])
+run([BINARY, '--acptest', str(Path('Tests/acp_mock.py').resolve())])
+run([BINARY, '--clitest', str(Path('Tests/cli_mock.py').resolve())])
+requests = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_accounts"}},
+]
+probe = subprocess.run(
+    [BINARY, '--mcp', '-mcpEnabled', 'NO'],
+    input=''.join(json.dumps(request) + '\n' for request in requests),
+    capture_output=True, text=True, check=True, timeout=15,
+)
+replies = {reply['id']: reply['result'] for reply in map(json.loads, probe.stdout.splitlines())}
+assert replies[1]['protocolVersion'] == '2025-06-18'
+assert replies[2]['tools']
+assert replies[3]['isError'] and 'turned off' in replies[3]['content'][0]['text']
+print('Built-in MCP handshake and disabled-access gate OK')
+run([BINARY, '--selftest', '--oauthtest'])
 run([sys.executable, 'Tests/oauth_redirect_test.py'])
 run([sys.executable, 'Tests/oauth_refresh_test.py'])
 run([sys.executable, 'Tests/scheduled_mock_test.py'])
@@ -62,6 +82,5 @@ run([sys.executable, 'Tests/move_mock_test.py'])
 with_fixture('Tests/idle_mock.py', (11442, 11443), '--idletest')
 with_fixture('Tests/backfill_mock.py', (11441,), ('--backfilltest', '--reviewtest'))
 run([sys.executable, 'Tests/localization_audit.py'])
-print('All local regressions passed; no live provider delivery was tested.')
-
 run([sys.executable, 'Tests/translation_protection_test.py'])
+print('All local regressions passed; no live provider delivery was tested.')

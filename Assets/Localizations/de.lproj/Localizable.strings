@@ -1530,5 +1530,257 @@ in einer Minute bereit.</string>
 	<string>bis %@</string>
 	<key>⌘ Return to send</key>
 	<string>⌘ Eingabetaste zum Senden</string>
+	<key>$1.00 / day</key>
+	<string>1,00 $ / Tag</string>
+	<key>$10.00 / day</key>
+	<string>10,00 $ / Tag</string>
+	<key>$25.00 / day</key>
+	<string>25,00 $ / Tag</string>
+	<key>$5.00 / day</key>
+	<string>5,00 $ / Tag</string>
+	<key>1-click AckAI workflows</key>
+	<string>AckAI-Abläufe mit einem Klick</string>
+	<key>ACCOUNTS</key>
+	<string>KONTEN</string>
+	<key>AES-GCM (Keychain key)</key>
+	<string>AES-GCM (Schlüsselbundschlüssel)</string>
+	<key>AI History Encryption</key>
+	<string>Verschlüsselung des KI-Verlaufs</string>
+	<key>API</key>
+	<string>API</string>
+	<key>Accepted</key>
+	<string>Angenommen</string>
+	<key>AckMail checks for replies automatically while open and surfaces threads that need a nudge.</key>
+	<string>AckMail prüft während der Nutzung automatisch auf Antworten und zeigt Unterhaltungen an, bei denen eine Nachfrage nötig ist.</string>
+	<key>Active engine</key>
+	<string>Aktive KI-Engine</string>
+	<key>Add Account</key>
+	<string>Konto hinzufügen</string>
+	<key>Add another account</key>
+	<string>Weiteres Konto hinzufügen</string>
+	<key>Agent client</key>
+	<string>Agent-Client</string>
+	<key>All Mail</key>
+	<string>Alle Nachrichten</string>
+	<key>Applies to the main window and menu-bar popover.</key>
+	<string>Gilt für das Hauptfenster und das Menüleistenfenster.</string>
+	<key>Ask AckAI about your mail</key>
+	<string>Frage AckAI zu deinen E-Mails</string>
+	<key>Ask AckAI about your mail, draft a reply, or make a plan.</key>
+	<string>Frage AckAI zu deinen E-Mails, entwirf eine Antwort oder erstelle einen Plan.</string>
+	<key>Ask AckAI…</key>
+	<string>AckAI fragen …</string>
+	<key>Ask about your mail, or start with a suggestion.</key>
+	<string>Stelle eine Frage zu deinen E-Mails oder wähle einen Vorschlag.</string>
+	<key>Ask anything about your mail… (type / for commands, @ to pin mail)</key>
+	<string>Frage zu deinen E-Mails … (/ für Befehle, @ zum Anheften von E-Mails)</string>
+	<key>Attach file (PDF, DOCX, CSV, image…)</key>
+	<string>Datei anhängen (PDF, DOCX, CSV, Bild …)</string>
+	<key>Attach files, pin emails, or schedule a message</key>
+	<string>Dateien anhängen, E-Mails anheften oder eine Nachricht planen</string>
+	<key>Attach image</key>
+	<string>Bild anhängen</string>
+	<key>Auto-install in Claude Desktop</key>
+	<string>Automatisch in Claude Desktop installieren</string>
+	<key>Automatic (Direct API → Ollama → CLI)</key>
+	<string>Automatisch (direkte API → Ollama → CLI)</string>
+	<key>Autonomy</key>
+	<string>Autonomie</string>
+	<key>Autonomy mode</key>
+	<string>Autonomiemodus</string>
+	<key>Cancel scheduled send</key>
+	<string>Geplanten Versand abbrechen</string>
+	<key>Changes the interface language; emails keep their original language.</key>
+	<string>Ändert die Sprache der Oberfläche; E-Mails behalten ihre Originalsprache.</string>
+	<key>Choose AI engine &amp; model</key>
+	<string>KI-Engine und Modell auswählen</string>
+	<key>Choose a provider</key>
+	<string>Anbieter auswählen</string>
+	<key>Choose output language</key>
+	<string>Ausgabesprache auswählen</string>
+	<key>Choose reply tone</key>
+	<string>Ton der Antwort auswählen</string>
+	<key>Choose which accounts AckAI can access</key>
+	<string>Konten auswählen, auf die AckAI zugreifen darf</string>
+	<key>Choose writing tone</key>
+	<string>Schreibstil auswählen</string>
+	<key>Clear</key>
+	<string>Löschen</string>
+	<key>Click to pin</key>
+	<string>Zum Anheften klicken</string>
+	<key>Commitments from your sent mail</key>
+	<string>Zusagen aus deinen gesendeten E-Mails</string>
+	<key>Compose a new message (⌘N)</key>
+	<string>Neue Nachricht verfassen (⌘N)</string>
+	<key>Connect an email account first in Settings → Accounts.</key>
+	<string>Verbinde zuerst ein E-Mail-Konto unter Einstellungen → Konten.</string>
+	<key>Copied</key>
+	<string>Kopiert</string>
+	<key>Cost cap</key>
+	<string>Kostenlimit</string>
+	<key>Daily AI cost cap</key>
+	<string>Tägliches KI-Kostenlimit</string>
+	<key>Delete conversation</key>
+	<string>Unterhaltung löschen</string>
+	<key>Details</key>
+	<string>Details</string>
+	<key>Draft reply with AckAI</key>
+	<string>Antwort mit AckAI entwerfen</string>
+	<key>Drop files to attach to AckAI</key>
+	<string>Dateien hier ablegen, um sie an AckAI anzuhängen</string>
+	<key>ESC</key>
+	<string>Esc</string>
+	<key>Easy setup prompt (works in any AI agent)</key>
+	<string>Einfache Einrichtungsvorlage (funktioniert in jedem KI-Agenten)</string>
+	<key>Edit &amp; Resend</key>
+	<string>Bearbeiten und erneut senden</string>
+	<key>Edit prompt…</key>
+	<string>Eingabe bearbeiten …</string>
+	<key>Filter mail</key>
+	<string>E-Mails filtern</string>
+	<key>Follow-up days</key>
+	<string>Tage bis zur Nachfrage</string>
+	<key>Generate reply with AI</key>
+	<string>Antwort mit KI erstellen</string>
+	<key>Gives you a brief window to cancel outgoing emails before dispatch.</key>
+	<string>Gibt dir kurz Zeit, ausgehende E-Mails vor dem Versand abzubrechen.</string>
+	<key>Hidden locally until the selected time. Server unread counts stay unchanged.</key>
+	<string>Bis zum gewählten Zeitpunkt lokal ausgeblendet. Die Zahl ungelesener Nachrichten auf dem Server bleibt unverändert.</string>
+	<key>Home dashboard</key>
+	<string>Startübersicht</string>
+	<key>IMAP/SMTP &amp; SQLite FTS5, stored locally on this Mac</key>
+	<string>IMAP/SMTP und SQLite FTS5, lokal auf diesem Mac gespeichert</string>
+	<key>Move to folder</key>
+	<string>In Ordner verschieben</string>
+	<key>Needs you today</key>
+	<string>Heute wichtig für dich</string>
+	<key>No</key>
+	<string>Nein</string>
+	<key>No AckAI turns recorded in this session yet.</key>
+	<string>In dieser Sitzung wurden noch keine AckAI-Anfragen aufgezeichnet.</string>
+	<key>No email accounts connected yet.</key>
+	<string>Noch keine E-Mail-Konten verbunden.</string>
+	<key>No matching emails in scope.</key>
+	<string>Keine passenden E-Mails im ausgewählten Bereich.</string>
+	<key>No reasoning levels available for this model.</key>
+	<string>Für dieses Modell sind keine Denkstufen verfügbar.</string>
+	<key>Open AckAI Assistant</key>
+	<string>AckAI-Assistent öffnen</string>
+	<key>Or configure a client directly</key>
+	<string>Oder einen Client direkt konfigurieren</string>
+	<key>Organizer</key>
+	<string>Organisator</string>
+	<key>PDF, DOCX, XLSX, CSV, TXT, or images (OCR)</key>
+	<string>PDF, DOCX, XLSX, CSV, TXT oder Bilder (OCR)</string>
+	<key>PIN EMAIL TO CONTEXT</key>
+	<string>E-MAIL AN KONTEXT ANHEFTEN</string>
+	<key>Pin an email to context</key>
+	<string>E-Mail an Kontext anheften</string>
+	<key>Promotions</key>
+	<string>Werbung</string>
+	<key>Queued to send automatically while AckMail is running.</key>
+	<string>Für den automatischen Versand vorgemerkt, während AckMail geöffnet ist.</string>
+	<key>Reasoning</key>
+	<string>Denkstufe</string>
+	<key>Reasoning settings are not available for this provider.</key>
+	<string>Für diesen Anbieter sind keine Einstellungen für die Denkstufe verfügbar.</string>
+	<key>Remind me</key>
+	<string>Mich erinnern</string>
+	<key>Remove follow-up reminder</key>
+	<string>Nachfrageerinnerung entfernen</string>
+	<key>Remove reminder</key>
+	<string>Erinnerung entfernen</string>
+	<key>Report Spam</key>
+	<string>Als Spam melden</string>
+	<key>Retry now</key>
+	<string>Jetzt erneut versuchen</string>
+	<key>SYSTEM</key>
+	<string>SYSTEM</string>
+	<key>Save &amp; Send</key>
+	<string>Speichern und senden</string>
+	<key>Saved in Keychain</key>
+	<string>Im Schlüsselbund gespeichert</string>
+	<key>Schedule sends from Compose or Reply</key>
+	<string>Versand beim Verfassen oder Antworten planen</string>
+	<key>Search chats…</key>
+	<string>Unterhaltungen suchen …</string>
+	<key>Search emails to pin…</key>
+	<string>E-Mails zum Anheften suchen …</string>
+	<key>Search models…</key>
+	<string>Modelle suchen …</string>
+	<key>Send message</key>
+	<string>Nachricht senden</string>
+	<key>Send to AckAI</key>
+	<string>An AckAI senden</string>
+	<key>Sender filter (optional)</key>
+	<string>Absenderfilter (optional)</string>
+	<key>Set up an AI engine in Settings</key>
+	<string>KI-Engine in den Einstellungen einrichten</string>
+	<key>Smart Labels</key>
+	<string>Intelligente Labels</string>
+	<key>Snooze any email from the reader toolbar or right-click menu.</key>
+	<string>Stelle E-Mails über die Symbolleiste der Leseansicht oder das Kontextmenü zurück.</string>
+	<key>Standing instructions</key>
+	<string>Dauerhafte Anweisungen</string>
+	<key>Stop AckAI</key>
+	<string>AckAI stoppen</string>
+	<key>Storage</key>
+	<string>Speicher</string>
+	<key>Suggested Done</key>
+	<string>Als erledigt vorgeschlagen</string>
+	<key>Summarize this email</key>
+	<string>Diese E-Mail zusammenfassen</string>
+	<key>Summary</key>
+	<string>Zusammenfassung</string>
+	<key>Surface unanswered sent emails after this many days.</key>
+	<string>Zeige gesendete E-Mails ohne Antwort nach dieser Anzahl von Tagen an.</string>
+	<key>Sync issue details</key>
+	<string>Details zum Synchronisierungsproblem</string>
+	<key>Sync issues</key>
+	<string>Synchronisierungsprobleme</string>
+	<key>Tab</key>
+	<string>Tab</string>
+	<key>Terms kept verbatim when translating emails (one per line, or source = preferred).</key>
+	<string>Begriffe, die beim Übersetzen von E-Mails unverändert bleiben (einer pro Zeile oder Quelle = bevorzugte Übersetzung).</string>
+	<key>Translation glossary (optional)</key>
+	<string>Übersetzungsglossar (optional)</string>
+	<key>Type a command or search…</key>
+	<string>Befehl eingeben oder suchen …</string>
+	<key>Undo Send</key>
+	<string>Senden rückgängig machen</string>
+	<key>Until next week</key>
+	<string>Bis nächste Woche</string>
+	<key>Use Schedule in the composer or ask AckAI to send later.</key>
+	<string>Verwende „Planen“ beim Verfassen oder bitte AckAI, später zu senden.</string>
+	<key>Uses your selected AI model. Nothing is sent until you press Send.</key>
+	<string>Verwendet dein ausgewähltes KI-Modell. Es wird nichts gesendet, bevor du auf „Senden“ klickst.</string>
+	<key>View unsubscribed</key>
+	<string>Abmeldungen anzeigen</string>
+	<key>Views</key>
+	<string>Ansichten</string>
+	<key>WORKSPACE</key>
+	<string>ARBEITSBEREICH</string>
+	<key>Waiting-for-reply window</key>
+	<string>Zeitraum für ausstehende Antworten</string>
+	<key>What should we handle today?</key>
+	<string>Was sollen wir heute erledigen?</string>
+	<key>When</key>
+	<string>Wann</string>
+	<key>Write with AI…</key>
+	<string>Mit KI schreiben …</string>
+	<key>You can still use all mail features. Install Claude Code, Codex, Gemini ACP or Ollama, or add an API key in Settings → AI Assistant later.</key>
+	<string>Du kannst weiterhin alle E-Mail-Funktionen nutzen. Installiere Claude Code, Codex, Gemini ACP oder Ollama oder füge später unter Einstellungen → KI-Assistent einen API-Schlüssel hinzu.</string>
+	<key>e.g. boss@company.com</key>
+	<string>z. B. chef@firma.de</string>
+	<key>Stopping…</key>
+	<string>Wird gestoppt …</string>
+	<key>Stopping AckAI</key>
+	<string>AckAI wird gestoppt</string>
+	<key>Stopping. Any approved action already underway may still complete.</key>
+	<string>Wird gestoppt. Bereits begonnene und bestätigte Aktionen können noch abgeschlossen werden.</string>
+	<key>Automatic (Direct API → CLI)</key>
+	<string>Automatisch (direkte API → CLI)</string>
+	<key>You can still use all mail features. Install Claude Code, Codex, or Gemini ACP, or add an API key in Settings → AI Assistant later.</key>
+	<string>Du kannst weiterhin alle E-Mail-Funktionen nutzen. Installiere Claude Code, Codex oder Gemini ACP oder füge später unter Einstellungen → KI-Assistent einen API-Schlüssel hinzu.</string>
 </dict>
 </plist>

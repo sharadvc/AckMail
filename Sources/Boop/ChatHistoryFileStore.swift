@@ -3,19 +3,20 @@ import Foundation
 /// Atomic, owner-only, CryptoKit-encrypted local storage for assistant transcripts.
 /// Transparently migrates legacy plaintext assistant-history.json on read.
 enum ChatHistoryFileStore {
-    static func write(_ data: Data, to url: URL) throws {
+    static func write(_ data: Data, to url: URL, overrideKeyData: Data? = nil) throws {
         let directory = url.deletingLastPathComponent()
         try PrivateFileStore.secureDirectory(directory)
-        let payload = (try? EncryptedHistoryStore.encrypt(data)) ?? data
+        let payload = try EncryptedHistoryStore.encrypt(data, overrideKeyData: overrideKeyData)
         try PrivateFileStore.writeAtomically(payload, to: url)
     }
 
-    static func read(from url: URL) throws -> Data {
+    static func read(from url: URL, overrideKeyData: Data? = nil) throws -> Data {
         let raw = try Data(contentsOf: url)
-        let (plaintext, wasPlaintext) = try EncryptedHistoryStore.decrypt(raw)
+        let (plaintext, wasPlaintext) = try EncryptedHistoryStore.decrypt(raw, overrideKeyData: overrideKeyData)
         if wasPlaintext, (try? JSONSerialization.jsonObject(with: plaintext)) != nil {
-            // Migrate valid legacy plaintext JSON to encrypted at rest (preserve corrupt files untouched)
-            try? write(plaintext, to: url)
+            // Surface migration errors so the caller does not report successful
+            // encrypted history while the old plaintext remains on disk.
+            try write(plaintext, to: url, overrideKeyData: overrideKeyData)
         }
         return plaintext
     }

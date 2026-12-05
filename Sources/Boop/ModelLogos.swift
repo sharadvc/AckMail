@@ -50,7 +50,7 @@ struct ModelOption: Identifiable, Hashable {
         return selected.supportedReasoningLevels?.map(\.effort) ?? []
     }
 
-    static func all(for e: Assistant.Engine, ollamaModels: [String] = [], geminiModels: [String] = []) -> [ModelOption] {
+    static func all(for e: Assistant.Engine, geminiModels: [String] = []) -> [ModelOption] {
         switch e {
         case .claude:
             return [
@@ -65,12 +65,8 @@ struct ModelOption: Identifiable, Hashable {
                 ModelOption(engine: e, value: $0.slug, name: $0.displayName, version: "", note: $0.description ?? "")
             }
         case .gemini:
-            return [ModelOption(engine: e, value: "", name: "Default", version: "", note: "Gemini CLI's own default")] + geminiModels.map {
+            return [ModelOption(engine: e, value: "", name: "Default", version: "", note: "Gemini ACP's own default")] + geminiModels.map {
                 ModelOption(engine: e, value: $0, name: $0, version: "", note: "Availability depends on your Gemini account")
-            }
-        case .ollama:
-            return ollamaModels.map {
-                ModelOption(engine: e, value: $0, name: $0, version: "", note: "Installed locally · Ollama")
             }
         case .openAIAPI:
             return [ModelOption(engine: e, value: "gpt-6-astra", name: "GPT-6 Astra", version: "", note: "Powerful general-purpose model")]
@@ -104,7 +100,7 @@ struct EngineLogo: View {
             if let image = Self.artwork[engine] {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(size * 0.10)
             } else {
-                Image(systemName: engine.symbol).font(.system(size: size * 0.48, weight: .medium)).foregroundStyle(Theme.ink)
+                Image(systemName: engine.symbol).font(.system(size: size * 0.48, weight: .medium)).foregroundStyle(Color.primary)
             }
         }
         .frame(width: size, height: size)
@@ -182,7 +178,6 @@ struct AIModelPickerButton: View {
     var disabled: Bool = false
     @State private var showPicker = false
     @State private var automaticEngine: Assistant.Engine?
-    @State private var ollamaModels: [String] = []
     @State private var geminiModels: [String] = []
     @State private var geminiNote = ""
     @State private var discovering = false
@@ -197,7 +192,7 @@ struct AIModelPickerButton: View {
     private var pillLabel: String {
         guard let e = activeEngine else { return model.aiEngine?.title ?? "Auto AI" }
         let value = currentModel(e)
-        if let option = ModelOption.all(for: e, ollamaModels: ollamaModels, geminiModels: geminiModels)
+        if let option = ModelOption.all(for: e, geminiModels: geminiModels)
             .first(where: { $0.value == value }), !option.value.isEmpty {
             return option.version.isEmpty ? option.name : "\(option.name) \(option.version)"
         }
@@ -271,9 +266,6 @@ struct AIModelPickerButton: View {
                     selected: model.aiEngine == e
                 ) {
                     model.aiEngine = e
-                    if e == .ollama, let first = ollamaModels.first, (model.aiModels[e.rawValue] ?? "").isEmpty {
-                        model.aiModels[e.rawValue] = first
-                    }
                     Task { await discoverDynamicModels() }
                 }
             }
@@ -286,7 +278,7 @@ struct AIModelPickerButton: View {
                     .padding(.horizontal, 10)
                 ScrollView {
                     VStack(spacing: 2) {
-                        ForEach(ModelOption.all(for: e, ollamaModels: ollamaModels, geminiModels: geminiModels)) { option in
+                        ForEach(ModelOption.all(for: e, geminiModels: geminiModels)) { option in
                             pickerRow(
                                 logo: AnyView(EngineLogo(engine: e, size: 22)),
                                 title: option.version.isEmpty ? option.name : "\(option.name) \(option.version)",
@@ -299,15 +291,6 @@ struct AIModelPickerButton: View {
                                 }
                                 showPicker = false
                             }
-                        }
-                        if e == .ollama && ollamaModels.isEmpty {
-                            HStack(spacing: 8) {
-                                if discovering { ProgressView().controlSize(.small) }
-                                Text(discovering ? "Finding Ollama models…" : "No local Ollama models found.")
-                                    .font(.system(size: 11)).foregroundStyle(Theme.secondary)
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if e == .gemini {
                             VStack(alignment: .leading, spacing: 6) {
@@ -377,9 +360,7 @@ struct AIModelPickerButton: View {
         guard !discovering else { return }
         discovering = true
         defer { discovering = false }
-        if activeEngine == .ollama && Assistant.path(for: .ollama) != nil {
-            ollamaModels = await Assistant.discoverOllamaModels()
-        } else if activeEngine == .gemini && Assistant.path(for: .gemini) != nil {
+        if activeEngine == .gemini && Assistant.path(for: .gemini) != nil {
             let res = await Assistant.discoverGeminiModels()
             geminiModels = res.models
             geminiNote = res.note

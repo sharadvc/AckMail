@@ -118,7 +118,7 @@ struct MenuPopover: View {
                         .padding(.horizontal, 10).padding(.vertical, 7)
                 }.buttonStyle(CompactActionStyle())
                 Spacer()
-                Button { model.compose(); openMain() } label: { Image(systemName: "square.and.pencil").frame(width: 30, height: 30) }.help("Compose")
+                Button { model.composeNew(); openMain() } label: { Image(systemName: "square.and.pencil").frame(width: 30, height: 30) }.help("Compose")
                 Button { model.detail = .settings; openMain() } label: { Image(systemName: "gearshape").frame(width: 30, height: 30) }.help("Settings")
             }.buttonStyle(ReaderToolButtonStyle()).font(.system(size: 12, weight: .medium)).padding(12)
             if let error = model.actionError ?? model.errors.values.first {

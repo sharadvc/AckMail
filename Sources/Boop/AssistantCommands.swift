@@ -14,7 +14,9 @@ struct AssistantCommand: Identifiable {
         "category": "set_category", "forward": "forward_message", "calendar": "list_calendar_events",
         "rsvp": "respond_to_invitation", "sync": "sync_mail", "status": "get_sync_status", "activity": "list_mail_activity",
         "drafts": "list_drafts", "unsubscribe": "unsubscribe_subscriptions", "move": "prepare_move_plan",
-        "cancel": "cancel_scheduled", "reschedule": "reschedule_mail", "open": "navigate"
+        "cancel": "cancel_scheduled", "reschedule": "reschedule_mail", "open": "navigate",
+        "thread": "read_thread", "contacts": "lookup_contact", "rules": "list_user_rules",
+        "rule": "create_user_rule", "event": "create_calendar_event", "freebusy": "check_free_busy"
     ]
     static let catalog: [AssistantCommand] = {
         let common = aliases.map { AssistantCommand(name: $0.key, tool: $0.value, summary: $0.value.replacingOccurrences(of: "_", with: " ").capitalized) }

@@ -2,8 +2,21 @@ import Foundation
 import SwiftUI
 
 struct AssistantAccountScope: Codable, Equatable {
-    let accountID: UUID?
-    func allows(_ id: UUID) -> Bool { accountID == nil || accountID == id }
+    let accountIDs: Set<UUID>?
+    init(accountID: UUID?) { self.accountIDs = accountID.map { [$0] } }
+    init(accountIDs: Set<UUID>?) { self.accountIDs = accountIDs }
+    func allows(_ id: UUID) -> Bool { accountIDs?.contains(id) ?? true }
+
+    private enum CodingKeys: String, CodingKey { case accountID, accountIDs }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if values.contains(.accountIDs) { accountIDs = try values.decodeIfPresent(Set<UUID>.self, forKey: .accountIDs) }
+        else { accountIDs = try values.decodeIfPresent(UUID.self, forKey: .accountID).map { [$0] } }
+    }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(accountIDs, forKey: .accountIDs)
+    }
 }
 
 struct AssistantScheduleRequest: Identifiable {
@@ -38,9 +51,7 @@ enum ScheduleDrafting {
         ["to", "subject", "body"].contains { (args[$0] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
     static func merging(_ original: [String: Any], response: String, allowedRecipients: Set<String>) -> [String: Any] {
-        guard let start = response.firstIndex(of: "{"), let end = response.lastIndex(of: "}"), start <= end,
-              let data = String(response[start...end]).data(using: .utf8),
-              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return original }
+        guard let fields = extractJSONObject(from: response) else { return original }
         var result = original
         for key in ["to", "subject", "body", "scheduled_at"] {
             guard (original[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -55,6 +66,43 @@ enum ScheduleDrafting {
             result[key] = value
         }
         return result
+    }
+
+    private static func extractJSONObject(from text: String) -> [String: Any]? {
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            if text[idx] == "{" {
+                var depth = 0
+                var inString = false
+                var escaped = false
+                var cursor = idx
+                while cursor < text.endIndex {
+                    let ch = text[cursor]
+                    if inString {
+                        if escaped { escaped = false }
+                        else if ch == "\\" { escaped = true }
+                        else if ch == "\"" { inString = false }
+                    } else {
+                        if ch == "\"" { inString = true }
+                        else if ch == "{" { depth += 1 }
+                        else if ch == "}" {
+                            depth -= 1
+                            if depth == 0 {
+                                let slice = String(text[idx...cursor])
+                                if let data = slice.data(using: .utf8),
+                                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                                    return obj
+                                }
+                                break
+                            }
+                        }
+                    }
+                    cursor = text.index(after: cursor)
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
     }
 }
 

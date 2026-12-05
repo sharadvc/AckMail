@@ -6,12 +6,13 @@ import UniformTypeIdentifiers
 enum MailMagicLink {
     private static let loginCues = ["sign in", "sign-in", "log in", "log-in", "verify your email", "verify email", "magic link", "one-click login", "authenticate"]
     private static let linkCues = ["/login", "/signin", "/sign-in", "/auth", "/magic", "/verify", "/confirm", "token=", "code="]
+    private static let hrefRegex = try? NSRegularExpression(pattern: #"(?is)href\s*=\s*['\"]([^'\"]+)['\"]"#)
 
     /// Finds a single likely authentication link. It never opens a URL automatically.
     static func detect(subject: String, text: String, html: String) -> URL? {
         let context = "\(subject)\n\(text)".lowercased()
         guard loginCues.contains(where: context.contains) else { return nil }
-        guard let regex = try? NSRegularExpression(pattern: #"(?is)href\s*=\s*['\"]([^'\"]+)['\"]"#) else { return nil }
+        guard let regex = hrefRegex else { return nil }
         let range = NSRange(html.startIndex..., in: html)
         let candidates = regex.matches(in: html, range: range).compactMap { match -> URL? in
             guard let r = Range(match.range(at: 1), in: html) else { return nil }
@@ -27,14 +28,42 @@ enum MailMagicLink {
     }
 }
 
+private enum ShortDateFormatters {
+    static let lock = NSLock()
+    static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .none
+        df.timeStyle = .short
+        return df
+    }()
+    static let monthDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.setLocalizedDateFormatFromTemplate("MMMd")
+        return df
+    }()
+    static let yearMonthDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.setLocalizedDateFormatFromTemplate("yMMMd")
+        return df
+    }()
+}
+
 func shortDate(_ d: Date?) -> String {
     guard let d else { return "" }
-    let elapsed = Date().timeIntervalSince(d)
+    let now = Date()
+    let elapsed = now.timeIntervalSince(d)
     if elapsed >= -60 && elapsed < 300 { return "Just now" }
-    if Calendar.current.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
-    if Calendar.current.isDateInYesterday(d) { return "Yesterday" }
-    if Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) { return d.formatted(.dateTime.month(.abbreviated).day()) }
-    return d.formatted(.dateTime.year().month(.abbreviated).day())
+    let cal = Calendar.current
+    if cal.isDateInToday(d) {
+        ShortDateFormatters.lock.lock(); defer { ShortDateFormatters.lock.unlock() }
+        return ShortDateFormatters.timeFormatter.string(from: d)
+    }
+    if cal.isDateInYesterday(d) { return "Yesterday" }
+    ShortDateFormatters.lock.lock(); defer { ShortDateFormatters.lock.unlock() }
+    if cal.isDate(d, equalTo: now, toGranularity: .year) {
+        return ShortDateFormatters.monthDayFormatter.string(from: d)
+    }
+    return ShortDateFormatters.yearMonthDayFormatter.string(from: d)
 }
 
 struct HTMLView: NSViewRepresentable {
@@ -46,10 +75,20 @@ struct HTMLView: NSViewRepresentable {
         var sourceHTML: String?
         var allowedImages: Bool?
         var sanitizedHTML = ""
+        var sanitizedSource: String?
         var displayedLinkLabels: [String: String] = [:]
         var renderGeneration = 0
         var onReportSpam: (() -> Void)?
         var onBlockSender: (() -> Void)?
+
+        func finishSanitizing(_ sanitized: String, labels: [String: String], source: String, generation: Int) -> String? {
+            guard renderGeneration == generation, sourceHTML == source else { return nil }
+            displayedLinkLabels = labels
+            sanitizedHTML = sanitized
+            sanitizedSource = source
+            return HTMLView.document(sanitizedHTML: sanitized, allowImages: allowedImages == true)
+        }
+
         func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if a.navigationType == .linkActivated, let url = a.request.url {
                 decisionHandler(.cancel)
@@ -78,10 +117,9 @@ struct HTMLView: NSViewRepresentable {
                     default: break
                     }
                 }
-            } else if let url = a.request.url,
-                      ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                // Email-authored meta refreshes and other non-gesture navigations
-                // must not turn the reader's WebView into an unconfirmed browser.
+            } else if let url = a.request.url, url.absoluteString != "about:blank" {
+                // Only allow the initial about:blank HTML document load; block meta refreshes,
+                // file://, javascript:, custom schemes, and non-gesture navigations.
                 decisionHandler(.cancel)
             } else { decisionHandler(.allow) }
         }
@@ -89,6 +127,7 @@ struct HTMLView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = false
         let v = WKWebView(frame: .zero, configuration: cfg)
         v.navigationDelegate = context.coordinator
@@ -101,25 +140,22 @@ struct HTMLView: NSViewRepresentable {
         let changed = coordinator.sourceHTML != html
         guard changed || coordinator.allowedImages != allowImages else { return }
         coordinator.allowedImages = allowImages
-        let allow = allowImages
-        if changed {
-            coordinator.sourceHTML = html
-            coordinator.renderGeneration &+= 1
-            let generation = coordinator.renderGeneration
+        coordinator.sourceHTML = html
+        coordinator.renderGeneration &+= 1
+        let generation = coordinator.renderGeneration
+        if changed { coordinator.sanitizedSource = nil }
+        if coordinator.sanitizedSource != html {
             let rawHTML = html
             DispatchQueue.global(qos: .userInitiated).async {
                 let labels = MailLinkPrivacy.linkLabels(in: rawHTML)
                 let sanitized = MailLinkPrivacy.removingTrackingPixels(from: rawHTML)
-                let doc = Self.document(sanitizedHTML: sanitized, allowImages: allow)
                 DispatchQueue.main.async {
-                    guard coordinator.renderGeneration == generation else { return }
-                    coordinator.displayedLinkLabels = labels
-                    coordinator.sanitizedHTML = sanitized
+                    guard let doc = coordinator.finishSanitizing(sanitized, labels: labels, source: rawHTML, generation: generation) else { return }
                     v.loadHTMLString(doc, baseURL: nil)
                 }
             }
         } else {
-            let doc = Self.document(sanitizedHTML: coordinator.sanitizedHTML, allowImages: allow)
+            let doc = Self.document(sanitizedHTML: coordinator.sanitizedHTML, allowImages: allowImages)
             v.loadHTMLString(doc, baseURL: nil)
         }
     }
@@ -128,7 +164,7 @@ struct HTMLView: NSViewRepresentable {
         let sources = allowImages ? "https: http: data:" : "data:"
         return """
         <html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src \(sources); form-action 'none'; base-uri 'none';">
-        <style>html{color-scheme:light}body{font:14px -apple-system,Helvetica,sans-serif;color:#111;background:#fff;margin:14px;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>\(sanitizedHTML)</body></html>
+        <style>html{color-scheme:light dark}body{font:14px -apple-system,Helvetica,sans-serif;color:#111;background:#fff;margin:14px;overflow-wrap:anywhere}img{max-width:100%;height:auto}@media(prefers-color-scheme:dark){body{color:#e8e8ea;background:#1c1c1e}a{color:#6cb6ff}}</style></head><body>\(sanitizedHTML)</body></html>
         """
     }
 }
@@ -149,9 +185,21 @@ enum MailLinkPrivacy {
         return components.url
     }
 
+    private static let linkLabelRegex = try? NSRegularExpression(
+        pattern: #"<a\b[^>]*href\s*=\s*(['\"])(.*?)\1[^>]*>(.*?)</a\s*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let sanitizationRegexes: [NSRegularExpression] = [
+        #"<img\b(?=[^>]*\bwidth\s*=\s*['\"]?\s*[01](?:px)?\b)(?=[^>]*\bheight\s*=\s*['\"]?\s*[01](?:px)?\b)[^>]*>"#,
+        #"<img\b(?=[^>]*\bstyle\s*=\s*['\"][^'\"]*(?:display\s*:\s*none|visibility\s*:\s*hidden|width\s*:\s*0(?:px)?|height\s*:\s*0(?:px)?))[^>]*>"#,
+        #"<script\b[^>]*>[\s\S]*?</script\s*>"#,
+        #"<iframe\b[^>]*>[\s\S]*?</iframe\s*>"#,
+        #"<(?:object|embed)\b[^>]*>[\s\S]*?</(?:object|embed)\s*>"#,
+        #"<meta\b[^>]*http-equiv\s*=\s*['\"]?refresh['\"]?[^>]*>"#
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
     static func linkLabels(in html: String) -> [String: String] {
-        let pattern = #"<a\b[^>]*href\s*=\s*(['\"])(.*?)\1[^>]*>(.*?)</a\s*>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return [:] }
+        guard let regex = linkLabelRegex else { return [:] }
         var labels: [String: String] = [:]
         for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
             guard let hrefRange = Range(match.range(at: 2), in: html), let labelRange = Range(match.range(at: 3), in: html),
@@ -167,19 +215,19 @@ enum MailLinkPrivacy {
     }
 
     static func displayedDestinationMismatch(_ label: String?, destination: URL) -> Bool {
-        guard let label, let visibleURL = URL(string: label.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let label else { return false }
+        let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains(where: { $0.isWhitespace }), !text.contains("@") else { return false }
+        let candidate = text.contains("://") ? text : "https://" + text
+        guard let visibleURL = URL(string: candidate),
               let visibleHost = visibleURL.host?.lowercased(), let destinationHost = destination.host?.lowercased() else { return false }
+        guard visibleHost.contains(".") else { return false }
         return visibleHost != destinationHost && !destinationHost.hasSuffix("." + visibleHost)
     }
 
     static func removingTrackingPixels(from html: String) -> String {
-        let expressions = [
-            #"<img\b(?=[^>]*\bwidth\s*=\s*['\"]?\s*[01](?:px)?\b)(?=[^>]*\bheight\s*=\s*['\"]?\s*[01](?:px)?\b)[^>]*>"#,
-            #"<img\b(?=[^>]*\bstyle\s*=\s*['\"][^'\"]*(?:display\s*:\s*none|visibility\s*:\s*hidden|width\s*:\s*0(?:px)?|height\s*:\s*0(?:px)?))[^>]*>"#
-        ]
-        return expressions.reduce(html) { result, pattern in
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return result }
-            return regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        sanitizationRegexes.reduce(html) { result, regex in
+            regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
         }
     }
 }
@@ -558,12 +606,24 @@ struct ComposeView: View {
                     .font(.system(size: 13))
                     .disabled(aiBusy)
                     .onSubmit { runAI() }
-                if aiBusy { ProgressView().controlSize(.small) }
-                Button("Run") { runAI(allowEmptyInstruction: !model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Button {
+                    runAI(allowEmptyInstruction: !model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } label: {
+                    HStack(spacing: 6) {
+                        if aiBusy {
+                            ProgressView().controlSize(.small).tint(Theme.actionText)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text(aiBusy ? "Writing…" : "Write")
+                    }
+                }
+                    .buttonStyle(PrimaryActionStyle())
                     .disabled(aiBusy || (aiInstruction.trimmingCharacters(in: .whitespaces).isEmpty && model.draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
+            .padding(8)
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline))
             if let aiError {
                 Text(aiError).font(.system(size: 11)).foregroundStyle(Theme.warning).lineLimit(3)
             }

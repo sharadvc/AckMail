@@ -6,7 +6,9 @@ import tempfile
 source = Path('Sources/Boop/MainUI.swift').read_text()
 start = source.index('    private struct ProtectedTranslationText')
 end = source.index('    private func htmlEscape', start)
-implementation = source[start:end]
+regex_start = source.index('    private static let protectRegexes:')
+regex_end = source.index('    private func translateHTML', regex_start)
+implementation = source[regex_start:regex_end] + source[start:end]
 harness = r'''import Foundation
 struct Harness {
     let translationTerms = "Acme = Acme"

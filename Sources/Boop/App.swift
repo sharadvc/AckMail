@@ -131,6 +131,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "AckMail")
+        let settings = appMenu.addItem(withTitle: localized("Settings") + "…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: localized("Hide AckMail"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: localized("Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -209,7 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func statusOpen() { show() }
-    @objc private func statusCompose() { model.compose(); show() }
+    @objc private func statusCompose() { model.composeNew(); show() }
+    @objc private func openSettings() { model.detail = .settings; show() }
     @objc private func statusSync() { Task { await model.refresh() } }
     @objc private func statusToggleNotch() { notch?.toggleFromKeyboard() }
     @objc private func statusQuit() { NSApp.terminate(nil) }
@@ -399,6 +403,13 @@ enum Main {
             dispatchMain()
         }
         if CommandLine.arguments.contains("--historytest") { MainActor.assumeIsolated { SelfTest.historyTest() }; return }
+        if CommandLine.arguments.contains("--chatcancellationtest") {
+            Task { @MainActor in
+                do { try await ChatModel.cancellationSelfTest(); exit(0) }
+                catch { print("Cancellation test failed: \(error.localizedDescription)"); exit(1) }
+            }
+            dispatchMain()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--oauthtimeouttest"), CommandLine.arguments.count > index + 1 {
             do { try OAuth.testPost(CommandLine.arguments[index + 1], timeout: 0.3); print("OAuth timeout unexpectedly succeeded"); exit(1) }
             catch {
@@ -417,6 +428,38 @@ enum Main {
                 exit(0)
             }
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--clitest"), CommandLine.arguments.count > index + 1 {
+            let executable = CommandLine.arguments[index + 1]
+            Task {
+                do { try await SelfTest.cliCancellationTest(executable: executable); exit(0) }
+                catch { print("CLI test failed: \(error.localizedDescription)"); exit(1) }
+            }
+            dispatchMain()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--acptest"), CommandLine.arguments.count > index + 1 {
+            let executable = CommandLine.arguments[index + 1]
+            Task {
+                do { try await SelfTest.acpTest(executable: executable); exit(0) }
+                catch { print("ACP test failed: \(error.localizedDescription)"); exit(1) }
+            }
+            dispatchMain()
+        }
+        if CommandLine.arguments.contains("--geminilivetest") {
+            Task {
+                do {
+                    guard let executable = Assistant.path(for: .gemini) else { throw MailError("Gemini ACP is not installed.") }
+                    let reply = try await GeminiACPClient.shared.runPrompt(
+                        "Reply with exactly ACKMAIL_TEST and nothing else.", model: nil, timeout: 45,
+                        executable: executable, environment: ProcessInfo.processInfo.environment, onToken: nil)
+                    if AssistantProviderNotice.isFailureResponse(reply) { throw MailError(AssistantProviderNotice.parse(reply).message) }
+                    guard reply.trimmingCharacters(in: .whitespacesAndNewlines) == "ACKMAIL_TEST" else { throw MailError("Unexpected response to the synthetic prompt.") }
+                    GeminiACPClient.shared.shutdown()
+                    print("Live Gemini ACP synthetic prompt OK")
+                    exit(0)
+                } catch { print("Live Gemini ACP test failed: \(error.localizedDescription)"); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains("--geminimodeltest") {
             Task {
                 let result = await Assistant.discoverGeminiModels()
@@ -425,6 +468,19 @@ enum Main {
                 exit(0)
             }
             dispatchMain()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--phase0b-model-test"), CommandLine.arguments.count > index + 4 {
+            let values = Array(CommandLine.arguments[(index + 1)...])
+            Task { @MainActor in await SelfTest.phase0bModelTest(values); exit(0) }
+            dispatchMain()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--phase0b-capability-test"), CommandLine.arguments.count > index + 1,
+           let port = Int(CommandLine.arguments[index + 1]) {
+            SelfTest.phase0bCapabilityTest(port: port); return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--phase0b-old-flag"), CommandLine.arguments.count > index + 2,
+           let port = Int(CommandLine.arguments[index + 1]), let count = UInt32(CommandLine.arguments[index + 2]) {
+            SelfTest.phase0bOldFlag(port: port, count: count); return
         }
         if CommandLine.arguments.contains("--idletest") { SelfTest.idleTest(); return }
         if CommandLine.arguments.contains("--backfillbench") { SelfTest.backfillBenchmark(); return }
@@ -435,7 +491,7 @@ enum Main {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
             MainActor.assumeIsolated {
-                mcpServer = MCPServer(model: AppModel())
+                mcpServer = MCPServer()
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { mcpServer?.start() }

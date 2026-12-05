@@ -34,6 +34,8 @@ mkdir -p "$APP/Contents/Resources/Providers"
 cp Assets/Providers/*.png "$APP/Contents/Resources/Providers/"
 cp rust/boop-core/target/release/libboop_core.dylib "$APP/Contents/Frameworks/libboop_core.dylib"
 cp .build/release/AckMail "$APP/Contents/MacOS/AckMail"
+strip -x "$APP/Contents/MacOS/AckMail"
+strip -x "$APP/Contents/Frameworks/libboop_core.dylib"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,7 +53,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><false/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>AckMail adds an invitation to your calendar only when you click Add to Calendar. Existing events are not read.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>AckMail reads your Apple Calendar to check availability and adds events when you approve them.</string>
+<key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>AckMail adds an invitation to your calendar only when you click Add to Calendar.</string>
 <key>NSContactsUsageDescription</key><string>AckMail uses local Contacts photos to help you recognize email senders. Contact details and images stay on this Mac.</string>
 </dict></plist>
 PLIST

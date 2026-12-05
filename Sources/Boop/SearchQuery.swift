@@ -22,9 +22,27 @@ enum SearchQuery {
         gmailAttachmentPreview ? "\(criteria) X-GM-RAW \(IMAPSession.q("has:attachment"))" : criteria
     }
 
+    private static let tokenRegex = try? NSRegularExpression(pattern: #"(?:[^\s\"]+|\"[^\"]*\")+"#)
+    private static let dateLock = NSLock()
+    private static let ymdFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        f.isLenient = false
+        return f
+    }()
+    private static let imapDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "d-MMM-yyyy"
+        return f
+    }()
+
     static func criteria(_ input: String, includeBodies: Bool = true) throws -> String {
         guard input.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { throw MailError("Search cannot contain control characters.") }
-        let re = try NSRegularExpression(pattern: #"(?:[^\s\"]+|\"[^\"]*\")+"#)
+        guard let re = tokenRegex else { throw MailError("Search parser unavailable.") }
         let tokens = re.matches(in: input, range: NSRange(input.startIndex..., in: input)).compactMap { match -> String? in
             guard let range = Range(match.range, in: input) else { return nil }
             return String(input[range]).replacingOccurrences(of: "\"", with: "")
@@ -43,11 +61,13 @@ enum SearchQuery {
                 guard includeBodies else { throw MailError("Body search is turned off in Settings → AI Assistant.") }
                 parts.append("BODY \(IMAPSession.q(value))")
             case "after", "before":
-                let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.timeZone = TimeZone(secondsFromGMT: 0); formatter.dateFormat = "yyyy-MM-dd"; formatter.isLenient = false
-                guard let date = formatter.date(from: value), formatter.string(from: date) == value else { throw MailError("Use dates like 2026-11-08.") }
-                formatter.dateFormat = "d-MMM-yyyy"
-                parts.append("\(key == "after" ? "SINCE" : "BEFORE") \(formatter.string(from: date))")
+                dateLock.lock()
+                let parsed = ymdFormatter.date(from: value)
+                let roundTripped = parsed.map { ymdFormatter.string(from: $0) }
+                let formatted = parsed.map { imapDateFormatter.string(from: $0) }
+                dateLock.unlock()
+                guard let formatted, roundTripped == value else { throw MailError("Use dates like 2026-11-08.") }
+                parts.append("\(key == "after" ? "SINCE" : "BEFORE") \(formatted)")
             case "has":
                 guard value.lowercased() == "attachment" else { throw MailError("The supported has: filter is has:attachment.") }
                 guard includeBodies else { throw MailError("Attachment search is turned off in Settings → AI Assistant.") }

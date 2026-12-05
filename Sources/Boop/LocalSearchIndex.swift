@@ -11,12 +11,16 @@ struct LocalSearchResult {
 }
 
 /// Off-main-thread SQLite FTS5 full-text search index over cached mail headers, bodies, and attachments.
-final class LocalSearchIndex {
+/// Uses WAL mode with a dedicated read connection so live queries never block behind background indexing.
+final class LocalSearchIndex: @unchecked Sendable {
     static let shared = LocalSearchIndex()
-    static let currentSchemaVersion: Int32 = 1
+    static var testingDatabaseURL: URL?
+    static let currentSchemaVersion: Int32 = 2
 
-    private let queue = DispatchQueue(label: "com.sharad.boop.fts5", qos: .utility)
+    private let writeQueue = DispatchQueue(label: "com.sharad.boop.fts5.write", qos: .utility)
+    private let readQueue = DispatchQueue(label: "com.sharad.boop.fts5.read", qos: .userInitiated)
     private var db: OpaquePointer?
+    private var readDB: OpaquePointer?
     private let dbURL: URL
     private let stateLock = NSLock()
     private var _indexedCount: Int = 0
@@ -30,7 +34,7 @@ final class LocalSearchIndex {
     }
 
     init(dbURL: URL? = nil) {
-        if let dbURL {
+        if let dbURL = dbURL ?? Self.testingDatabaseURL {
             self.dbURL = dbURL
         } else {
             let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -38,10 +42,11 @@ final class LocalSearchIndex {
             try? PrivateFileStore.secureDirectory(dir)
             self.dbURL = dir.appendingPathComponent("search-index.sqlite")
         }
-        queue.sync { openAndMigrate() }
+        writeQueue.sync { openAndMigrate() }
     }
 
     deinit {
+        if let readDB { sqlite3_close(readDB) }
         if let db { sqlite3_close(db) }
     }
 
@@ -53,14 +58,15 @@ final class LocalSearchIndex {
             return
         }
         db = handle
-        exec("PRAGMA journal_mode=WAL;")
-        exec("PRAGMA synchronous=NORMAL;")
-        exec("PRAGMA temp_store=MEMORY;")
-        exec("PRAGMA cache_size=-16000;")
+        sqlite3_busy_timeout(handle, 3000)
+        exec(handle, "PRAGMA journal_mode=WAL;")
+        exec(handle, "PRAGMA synchronous=NORMAL;")
+        exec(handle, "PRAGMA temp_store=MEMORY;")
+        exec(handle, "PRAGMA cache_size=-24000;")
 
-        let version = scalarInt("PRAGMA user_version;")
-        if version < Self.currentSchemaVersion {
-            exec("""
+        let version = scalarInt(handle, "PRAGMA user_version;")
+        if version < 1 {
+            exec(handle, """
             CREATE TABLE IF NOT EXISTS messages_meta (
                 id TEXT PRIMARY KEY,
                 account_id TEXT NOT NULL,
@@ -83,40 +89,64 @@ final class LocalSearchIndex {
             );
             CREATE INDEX IF NOT EXISTS idx_meta_date ON messages_meta(date_ts DESC);
             CREATE INDEX IF NOT EXISTS idx_meta_account_role ON messages_meta(account_id, role, date_ts DESC);
-            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                id UNINDEXED,
+            """)
+        }
+        if version < Self.currentSchemaVersion {
+            // Schema v2: rowid-aligned FTS5 with prefix='1 2 3' for instant 1-char/2-char/3-char prefix queries
+            // and O(log N) rowid deletes/joins instead of full FTS5 table scans.
+            exec(handle, """
+            BEGIN TRANSACTION;
+            DROP TABLE IF EXISTS messages_fts;
+            CREATE VIRTUAL TABLE messages_fts USING fts5(
                 subject,
                 from_text,
                 to_text,
                 body_text,
                 attachment_names,
                 attachment_text,
-                tokenize='unicode61 remove_diacritics 2'
+                tokenize='unicode61 remove_diacritics 2',
+                prefix='1 2 3'
             );
+            INSERT INTO messages_fts(rowid, subject, from_text, to_text, body_text, attachment_names, attachment_text)
+            SELECT rowid, subject, from_name || ' ' || from_addr, to_addr,
+                   CASE WHEN length(body_text) > 0 THEN body_text ELSE preview END,
+                   attachment_names, attachment_text
+            FROM messages_meta;
             PRAGMA user_version = \(Self.currentSchemaVersion);
+            COMMIT;
             """)
         }
-        let count = Int(scalarInt("SELECT COUNT(*) FROM messages_meta;"))
+        let count = Int(scalarInt(handle, "SELECT COUNT(*) FROM messages_meta;"))
         stateLock.lock(); _indexedCount = count; stateLock.unlock()
+
+        // Open dedicated read-only connection for non-blocking concurrent searches under WAL mode.
+        var rHandle: OpaquePointer?
+        if sqlite3_open_v2(dbURL.path, &rHandle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+           let rHandle {
+            sqlite3_busy_timeout(rHandle, 3000)
+            exec(rHandle, "PRAGMA temp_store=MEMORY;")
+            exec(rHandle, "PRAGMA cache_size=-16000;")
+            readDB = rHandle
+        }
     }
 
-    private func exec(_ sql: String) {
-        guard let db else { return }
-        sqlite3_exec(db, sql, nil, nil, nil)
+    private func exec(_ handle: OpaquePointer?, _ sql: String) {
+        guard let handle else { return }
+        sqlite3_exec(handle, sql, nil, nil, nil)
     }
 
-    private func scalarInt(_ sql: String) -> Int64 {
-        guard let db else { return 0 }
+    private func scalarInt(_ handle: OpaquePointer?, _ sql: String) -> Int64 {
+        guard let handle else { return 0 }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
         return sqlite3_column_int64(stmt, 0)
     }
 
     /// Indexes a batch of messages asynchronously off the main thread.
     func indexBatch(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)? = nil) {
         guard !messages.isEmpty else { return }
-        queue.async { [weak self] in
+        writeQueue.async { [weak self] in
             self?.upsertBatchSync(messages, onProgress: onProgress)
         }
     }
@@ -132,7 +162,7 @@ final class LocalSearchIndex {
         let chunkSize = 1500
         let upsertMetaSQL = """
         INSERT INTO messages_meta (id, account_id, mailbox, role, uid, date_ts, is_read, has_attachment, category, smart_labels, from_addr, from_name, to_addr, subject, preview, body_text, attachment_names, attachment_text)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT body_text FROM messages_meta WHERE id = ?), ''), COALESCE((SELECT attachment_names FROM messages_meta WHERE id = ?), ''), COALESCE((SELECT attachment_text FROM messages_meta WHERE id = ?), ''))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '')
         ON CONFLICT(id) DO UPDATE SET
             is_read=excluded.is_read,
             category=excluded.category,
@@ -140,27 +170,31 @@ final class LocalSearchIndex {
             date_ts=excluded.date_ts,
             preview=CASE WHEN length(excluded.preview) > length(messages_meta.preview) THEN excluded.preview ELSE messages_meta.preview END;
         """
-        let delFtsSQL = "DELETE FROM messages_fts WHERE id = ?;"
-        let insFtsSQL = "INSERT INTO messages_fts (id, subject, from_text, to_text, body_text, attachment_names, attachment_text) VALUES (?, ?, ?, ?, ?, ?, ?);"
+        let lookupRowSQL = "SELECT rowid, body_text, attachment_names, attachment_text FROM messages_meta WHERE id = ?;"
+        let delFtsSQL = "DELETE FROM messages_fts WHERE rowid = ?;"
+        let insFtsSQL = "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body_text, attachment_names, attachment_text) VALUES (?, ?, ?, ?, ?, ?, ?);"
 
         var metaStmt: OpaquePointer?
+        var rowStmt: OpaquePointer?
         var delStmt: OpaquePointer?
         var insStmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, upsertMetaSQL, -1, &metaStmt, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, lookupRowSQL, -1, &rowStmt, nil) == SQLITE_OK,
               sqlite3_prepare_v2(db, delFtsSQL, -1, &delStmt, nil) == SQLITE_OK,
               sqlite3_prepare_v2(db, insFtsSQL, -1, &insStmt, nil) == SQLITE_OK else {
-            sqlite3_finalize(metaStmt); sqlite3_finalize(delStmt); sqlite3_finalize(insStmt)
+            sqlite3_finalize(metaStmt); sqlite3_finalize(rowStmt); sqlite3_finalize(delStmt); sqlite3_finalize(insStmt)
             return
         }
-        defer { sqlite3_finalize(metaStmt); sqlite3_finalize(delStmt); sqlite3_finalize(insStmt) }
+        defer { sqlite3_finalize(metaStmt); sqlite3_finalize(rowStmt); sqlite3_finalize(delStmt); sqlite3_finalize(insStmt) }
 
         var processed = 0
         for start in stride(from: 0, to: messages.count, by: chunkSize) {
             let interval = PerfTelemetry.shared.beginInterval("IndexChunk")
             defer { PerfTelemetry.shared.endInterval("IndexChunk", interval) }
             let slice = messages[start..<min(start + chunkSize, messages.count)]
-            exec("BEGIN TRANSACTION;")
+            exec(db, "BEGIN TRANSACTION;")
             for m in slice {
+                let msgID = m.id
                 let category = MailClassification.decide(m).category.rawValue
                 let labels = MailClassification.smartLabels(for: m).map(\.rawValue).joined(separator: ",")
                 let ts = m.date?.timeIntervalSince1970 ?? 0
@@ -168,7 +202,7 @@ final class LocalSearchIndex {
                 let toText = m.toAddresses ?? ""
 
                 sqlite3_reset(metaStmt)
-                bindText(metaStmt, 1, m.id)
+                bindText(metaStmt, 1, msgID)
                 bindText(metaStmt, 2, m.accountID.uuidString)
                 bindText(metaStmt, 3, m.mailbox)
                 bindText(metaStmt, 4, m.role.rawValue)
@@ -183,33 +217,91 @@ final class LocalSearchIndex {
                 bindText(metaStmt, 13, toText)
                 bindText(metaStmt, 14, m.subject)
                 bindText(metaStmt, 15, m.preview)
-                bindText(metaStmt, 16, m.id)
-                bindText(metaStmt, 17, m.id)
-                bindText(metaStmt, 18, m.id)
                 sqlite3_step(metaStmt)
 
+                sqlite3_reset(rowStmt)
+                bindText(rowStmt, 1, msgID)
+                guard sqlite3_step(rowStmt) == SQLITE_ROW else { continue }
+                let rowID = sqlite3_column_int64(rowStmt, 0)
+                let storedBody = colText(rowStmt, 1)
+                let storedAttNames = colText(rowStmt, 2)
+                let storedAttText = colText(rowStmt, 3)
+
                 sqlite3_reset(delStmt)
-                bindText(delStmt, 1, m.id)
+                sqlite3_bind_int64(delStmt, 1, rowID)
                 sqlite3_step(delStmt)
 
                 sqlite3_reset(insStmt)
-                bindText(insStmt, 1, m.id)
+                sqlite3_bind_int64(insStmt, 1, rowID)
                 bindText(insStmt, 2, m.subject)
                 bindText(insStmt, 3, fromText)
                 bindText(insStmt, 4, toText)
-                bindText(insStmt, 5, m.preview)
-                bindText(insStmt, 6, "")
-                bindText(insStmt, 7, "")
+                bindText(insStmt, 5, storedBody.isEmpty ? m.preview : storedBody)
+                bindText(insStmt, 6, storedAttNames)
+                bindText(insStmt, 7, storedAttText)
                 sqlite3_step(insStmt)
             }
-            exec("COMMIT;")
+            exec(db, "COMMIT;")
             processed += slice.count
-            let totalNow = Int(scalarInt("SELECT COUNT(*) FROM messages_meta;"))
+            let totalNow = Int(scalarInt(db, "SELECT COUNT(*) FROM messages_meta;"))
             stateLock.lock(); _indexedCount = totalNow; stateLock.unlock()
             onProgress?(processed, messages.count)
         }
 
         stateLock.lock(); _backfilling = false; stateLock.unlock()
+    }
+
+    /// Remove both index representations before accepting UIDs from a new epoch.
+    func invalidateMailbox(accountID: UUID, mailbox: String, removeBodies: (Set<String>) throws -> Void) throws {
+        try writeQueue.sync {
+            guard let db else { throw MailError("Mail search index could not be opened.") }
+            func run(_ sql: String) throws {
+                guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+                    throw MailError("Could not invalidate the old mailbox search index.")
+                }
+            }
+            func prepare(_ sql: String) throws -> OpaquePointer {
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                    throw MailError("Could not prepare mailbox index invalidation.")
+                }
+                bindText(statement, 1, accountID.uuidString)
+                bindText(statement, 2, mailbox)
+                return statement
+            }
+
+            try run("BEGIN IMMEDIATE;")
+            do {
+                let lookup = try prepare("SELECT id FROM messages_meta WHERE account_id=? AND mailbox=?;")
+                defer { sqlite3_finalize(lookup) }
+                var ids = Set<String>()
+                var step = sqlite3_step(lookup)
+                while step == SQLITE_ROW {
+                    ids.insert(colText(lookup, 0))
+                    step = sqlite3_step(lookup)
+                }
+                guard step == SQLITE_DONE else { throw MailError("Could not read old mailbox index entries.") }
+                try removeBodies(ids)
+                for sql in [
+                    "DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages_meta WHERE account_id=? AND mailbox=?);",
+                    "DELETE FROM messages_meta WHERE account_id=? AND mailbox=?;"
+                ] {
+                    let statement = try prepare(sql)
+                    defer { sqlite3_finalize(statement) }
+                    guard sqlite3_step(statement) == SQLITE_DONE else {
+                        throw MailError("Could not remove old mailbox index entries.")
+                    }
+                }
+                try run("COMMIT;")
+                let count = Int(scalarInt(db, "SELECT COUNT(*) FROM messages_meta;"))
+                stateLock.lock()
+                _indexedCount = count
+                stateLock.unlock()
+            } catch {
+                _ = sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+                throw error
+            }
+        }
     }
 
     /// Updates body text and attachment filenames/text for an already-indexed message.
@@ -218,14 +310,14 @@ final class LocalSearchIndex {
         let hasAtt = !attachmentNames.isEmpty ? 1 : 0
         let clippedBody = String(bodyText.prefix(24_000))
         let clippedAtt = String(attachmentText.prefix(24_000))
-        queue.async { [weak self] in
+        writeQueue.async { [weak self] in
             self?.updateBodySync(id: id, bodyText: clippedBody, hasAttachment: hasAtt, attachmentNames: names, attachmentText: clippedAtt)
         }
     }
 
     func updateBodySync(id: String, bodyText: String, hasAttachment: Int, attachmentNames: String, attachmentText: String) {
         guard let db else { return }
-        exec("BEGIN TRANSACTION;")
+        exec(db, "BEGIN TRANSACTION;")
         var upd: OpaquePointer?
         if sqlite3_prepare_v2(db, "UPDATE messages_meta SET body_text=?, has_attachment=MAX(has_attachment, ?), attachment_names=CASE WHEN length(?)>0 THEN ? ELSE attachment_names END, attachment_text=CASE WHEN length(?)>0 THEN ? ELSE attachment_text END WHERE id=?;", -1, &upd, nil) == SQLITE_OK {
             bindText(upd, 1, bodyText)
@@ -240,47 +332,51 @@ final class LocalSearchIndex {
         sqlite3_finalize(upd)
 
         var fetch: OpaquePointer?
+        var rowID: Int64?
         var subject = "", fromText = "", toText = "", attNames = attachmentNames, attText = attachmentText
-        if sqlite3_prepare_v2(db, "SELECT subject, from_name || ' ' || from_addr, to_addr, attachment_names, attachment_text FROM messages_meta WHERE id=?;", -1, &fetch, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, "SELECT rowid, subject, from_name || ' ' || from_addr, to_addr, attachment_names, attachment_text FROM messages_meta WHERE id=?;", -1, &fetch, nil) == SQLITE_OK {
             bindText(fetch, 1, id)
             if sqlite3_step(fetch) == SQLITE_ROW {
-                subject = colText(fetch, 0)
-                fromText = colText(fetch, 1)
-                toText = colText(fetch, 2)
-                attNames = colText(fetch, 3)
-                attText = colText(fetch, 4)
+                rowID = sqlite3_column_int64(fetch, 0)
+                subject = colText(fetch, 1)
+                fromText = colText(fetch, 2)
+                toText = colText(fetch, 3)
+                attNames = colText(fetch, 4)
+                attText = colText(fetch, 5)
             }
         }
         sqlite3_finalize(fetch)
 
-        var del: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM messages_fts WHERE id=?;", -1, &del, nil) == SQLITE_OK {
-            bindText(del, 1, id)
-            sqlite3_step(del)
-        }
-        sqlite3_finalize(del)
+        if let rowID {
+            var del: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM messages_fts WHERE rowid=?;", -1, &del, nil) == SQLITE_OK {
+                sqlite3_bind_int64(del, 1, rowID)
+                sqlite3_step(del)
+            }
+            sqlite3_finalize(del)
 
-        var ins: OpaquePointer?
-        if sqlite3_prepare_v2(db, "INSERT INTO messages_fts (id, subject, from_text, to_text, body_text, attachment_names, attachment_text) VALUES (?, ?, ?, ?, ?, ?, ?);", -1, &ins, nil) == SQLITE_OK {
-            bindText(ins, 1, id)
-            bindText(ins, 2, subject)
-            bindText(ins, 3, fromText)
-            bindText(ins, 4, toText)
-            bindText(ins, 5, bodyText)
-            bindText(ins, 6, attNames)
-            bindText(ins, 7, attText)
-            sqlite3_step(ins)
+            var ins: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT INTO messages_fts (rowid, subject, from_text, to_text, body_text, attachment_names, attachment_text) VALUES (?, ?, ?, ?, ?, ?, ?);", -1, &ins, nil) == SQLITE_OK {
+                sqlite3_bind_int64(ins, 1, rowID)
+                bindText(ins, 2, subject)
+                bindText(ins, 3, fromText)
+                bindText(ins, 4, toText)
+                bindText(ins, 5, bodyText)
+                bindText(ins, 6, attNames)
+                bindText(ins, 7, attText)
+                sqlite3_step(ins)
+            }
+            sqlite3_finalize(ins)
         }
-        sqlite3_finalize(ins)
-        exec("COMMIT;")
+        exec(db, "COMMIT;")
     }
 
-    /// Executes a local FTS5 + metadata search off the main thread.
+    /// Executes a local FTS5 + metadata search off the main thread on the dedicated read connection.
     func search(query: String, accountID: UUID? = nil, folder: String? = nil,
                 smartLabel: SmartLabel? = nil, category: MailCategory? = nil,
                 unreadOnly: Bool = false, limit: Int = 100) async -> LocalSearchResult {
         await withCheckedContinuation { cont in
-            queue.async { [weak self] in
+            readQueue.async { [weak self] in
                 guard let self else {
                     cont.resume(returning: LocalSearchResult(messageIDs: [], totalMatches: 0, elapsedMs: 0, indexedCount: 0))
                     return
@@ -296,7 +392,9 @@ final class LocalSearchIndex {
         let interval = PerfTelemetry.shared.beginInterval("IndexSearch")
         defer { PerfTelemetry.shared.endInterval("IndexSearch", interval) }
         let start = CFAbsoluteTimeGetCurrent()
-        guard let db else { return LocalSearchResult(messageIDs: [], totalMatches: 0, elapsedMs: 0, indexedCount: 0) }
+        guard let handle = readDB ?? db else {
+            return LocalSearchResult(messageIDs: [], totalMatches: 0, elapsedMs: 0, indexedCount: 0)
+        }
 
         let parsed = parseQuery(query)
         var whereClauses: [String] = []
@@ -359,14 +457,15 @@ final class LocalSearchIndex {
         }
 
         let fromSQL = useFTS
-            ? "FROM messages_fts JOIN messages_meta m ON m.id = messages_fts.id"
+            ? "FROM messages_fts JOIN messages_meta m ON m.rowid = messages_fts.rowid"
             : "FROM messages_meta m"
         let whereSQL = whereClauses.isEmpty ? "" : "WHERE " + whereClauses.joined(separator: " AND ")
         let sql = "SELECT m.id \(fromSQL) \(whereSQL) ORDER BY m.date_ts DESC LIMIT ?;"
 
         var stmt: OpaquePointer?
         var ids: [String] = []
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+        ids.reserveCapacity(min(limit, 256))
+        if sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK {
             for (idx, val) in bindings.enumerated() {
                 let pos = Int32(idx + 1)
                 if let str = val as? String { bindText(stmt, pos, str) }
@@ -398,15 +497,25 @@ final class LocalSearchIndex {
         var category: MailCategory?
     }
 
-    private func parseQuery(_ raw: String) -> ParsedLocalQuery {
-        var result = ParsedLocalQuery()
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.lowercased() != "all" else { return result }
-
+    private static let dateParserLock = NSLock()
+    private static let dateParser: DateFormatter = {
         let df = DateFormatter()
         df.calendar = Calendar(identifier: .gregorian)
         df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
+    private static func parseYMD(_ s: String) -> Date? {
+        dateParserLock.lock()
+        defer { dateParserLock.unlock() }
+        return dateParser.date(from: s)
+    }
+
+    private func parseQuery(_ raw: String) -> ParsedLocalQuery {
+        var result = ParsedLocalQuery()
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "all" else { return result }
 
         // Tokenize respecting double quotes
         var tokens: [String] = []
@@ -428,8 +537,8 @@ final class LocalSearchIndex {
             else if lower.hasPrefix("to:") { result.to = String(tok.dropFirst(3)) }
             else if lower.hasPrefix("subject:") { result.subject = String(tok.dropFirst(8)) }
             else if lower.hasPrefix("body:") { result.body = String(tok.dropFirst(5)) }
-            else if lower.hasPrefix("after:") { result.after = df.date(from: String(tok.dropFirst(6))) }
-            else if lower.hasPrefix("before:") { result.before = df.date(from: String(tok.dropFirst(7))) }
+            else if lower.hasPrefix("after:") { result.after = Self.parseYMD(String(tok.dropFirst(6))) }
+            else if lower.hasPrefix("before:") { result.before = Self.parseYMD(String(tok.dropFirst(7))) }
             else if lower == "has:attachment" { result.hasAttachment = true }
             else if lower.hasPrefix("smart_label:") || lower.hasPrefix("label:") {
                 let val = lower.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
@@ -484,6 +593,26 @@ final class LocalSearchIndex {
         guard r3.messageIDs == [m2.id] else { throw MailError("FTS smart_label filter failed: \(r3.messageIDs)") }
         let r4 = idx.searchSync(query: "", unreadOnly: true)
         guard r4.messageIDs == [m1.id] else { throw MailError("FTS unreadOnly failed: \(r4.messageIDs)") }
-        print("LocalSearchIndex FTS5 OK (search took \(String(format: "%.2f", r1.elapsedMs))ms)")
+        // Re-upserting headers must preserve already-indexed body and attachment text in FTS5.
+        idx.upsertBatchSync([m1])
+        let r5 = idx.searchSync(query: "Acme")
+        guard r5.messageIDs == [m1.id] else { throw MailError("FTS body preserved across header re-upsert failed: \(r5.messageIDs)") }
+        // Single-character prefix query must match using prefix='1 2 3'.
+        let r6 = idx.searchSync(query: "s")
+        guard r6.messageIDs.contains(m1.id) else { throw MailError("FTS 1-char prefix failed: \(r6.messageIDs)") }
+        // Two independently opened writers replay the same account/mailbox/UID.
+        let secondWriter = LocalSearchIndex(dbURL: tmp)
+        DispatchQueue.concurrentPerform(iterations: 2) { writer in
+            let target = writer == 0 ? idx : secondWriter
+            for _ in 0..<5 { target.upsertBatchSync([m1, m2, m1]) }
+        }
+        guard let db = idx.db,
+              idx.scalarInt(db, "SELECT COUNT(*) FROM messages_meta;") == 2,
+              idx.scalarInt(db, "SELECT COUNT(*) FROM messages_fts;") == 2,
+              idx.scalarInt(db, "SELECT COUNT(*) FROM (SELECT account_id, mailbox, uid FROM messages_meta GROUP BY account_id, mailbox, uid HAVING COUNT(*) > 1);") == 0 else {
+            throw MailError("Duplicate replay or concurrent index writers produced duplicate rows")
+        }
+        print("Index duplicate replay and two-writer fixture OK")
+        print("LocalSearchIndex FTS5 OK (search took \(String(format: "%.2f", r1.elapsedMs))ms, 1-char took \(String(format: "%.2f", r6.elapsedMs))ms)")
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// `Boop --selftest [port]` — runs the IMAP/SMTP/MIME stack against a plain local mock server.
 enum SelfTest {
@@ -10,14 +11,15 @@ enum SelfTest {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             AppModel.testingStoreDirectory = dir
             let model = AppModel()
-            let chat = ChatModel(model: model)
+            let key = Data(repeating: 0x42, count: 32)
+            let chat = ChatModel(model: model, historyTestKey: key)
             chat.lines.append(.init(role: .user, text: "First question"))
             chat.lines.append(.init(role: .assistant, text: "First answer", sources: ["source-id"]))
             let firstID = chat.activeConversationID
             chat.newChat()
             chat.lines.append(.init(role: .user, text: "Second question"))
             chat.flushHistory()
-            let restored = ChatModel(model: model)
+            let restored = ChatModel(model: model, historyTestKey: key)
             guard restored.history.count == 2, restored.lines.first?.text == "Second question" else {
                 print("Chat history did not survive restart"); exit(1)
             }
@@ -28,7 +30,7 @@ enum SelfTest {
             restored.flushHistory()
             let url = dir.appendingPathComponent("assistant-history.json")
             try Data("invalid history".utf8).write(to: url, options: .atomic)
-            let damaged = ChatModel(model: model)
+            let damaged = ChatModel(model: model, historyTestKey: key)
             damaged.lines.append(.init(role: .user, text: "Do not overwrite"))
             damaged.flushHistory()
             guard damaged.historyError != nil, try Data(contentsOf: url) == Data("invalid history".utf8) else {
@@ -36,6 +38,132 @@ enum SelfTest {
             }
             print("Chat history persistence, conversation switching and recovery OK")
         } catch { print("Chat history test failed: \(error.localizedDescription)"); exit(1) }
+    }
+
+    static func acpTest(executable: String) async throws {
+        let client = GeminiACPClient.shared
+        var environment = ProcessInfo.processInfo.environment
+        let ready = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-acp-ready-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: ready) }
+        environment["ACKMAIL_ACP_TEST_READY"] = ready.path
+        let result = try await client.runPrompt("hello", model: "available", timeout: 10,
+                                                executable: executable, environment: environment, onToken: nil)
+        guard result == "current response" else { throw MailError("ACP mixed another session's response into the current one") }
+        var rejected = false
+        do {
+            _ = try await client.runPrompt("hello", model: "unavailable", timeout: 10,
+                                           executable: executable, environment: environment, onToken: nil)
+        } catch { rejected = error.localizedDescription.contains("rejected by fixture") }
+        guard rejected else { throw MailError("ACP ignored a rejected model selection") }
+        var limited = false
+        do {
+            _ = try await client.runPrompt("hello", model: "oversize", timeout: 10,
+                                           executable: executable, environment: environment, onToken: nil)
+        } catch { limited = error.localizedDescription.contains("oversized response") }
+        guard limited else { throw MailError("ACP accepted an oversized response") }
+        let pending = Task {
+            try await client.runPrompt("hello", model: "slow", timeout: 10,
+                                       executable: executable, environment: environment, onToken: nil)
+        }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard FileManager.default.fileExists(atPath: ready.path) else {
+            client.shutdown()
+            throw MailError("ACP fixture did not start its slow request")
+        }
+        let started = Date()
+        client.shutdown()
+        guard Date().timeIntervalSince(started) < 1 else { throw MailError("ACP shutdown blocked on an active prompt") }
+        do { _ = try await pending.value; throw MailError("ACP prompt survived shutdown") }
+        catch let error as MailError { throw error }
+        catch { }
+        try? FileManager.default.removeItem(at: ready)
+        let running = Task {
+            try await client.runPrompt("hello", model: "slow", timeout: 10,
+                                       executable: executable, environment: environment, onToken: nil)
+        }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard FileManager.default.fileExists(atPath: ready.path) else { client.shutdown(); throw MailError("ACP cancellation fixture did not start") }
+        let queued = Task {
+            try await client.runPrompt("queued", model: "available", timeout: 10,
+                                       executable: executable, environment: environment, onToken: nil)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let queuedStart = Date()
+        queued.cancel()
+        do { _ = try await queued.value; throw MailError("Cancelled queued ACP request succeeded") }
+        catch is CancellationError { }
+        guard Date().timeIntervalSince(queuedStart) < 2 else { throw MailError("Queued ACP cancellation was not prompt") }
+        let runningStart = Date()
+        running.cancel()
+        do { _ = try await running.value; throw MailError("Cancelled active ACP request succeeded") }
+        catch is CancellationError { }
+        guard Date().timeIntervalSince(runningStart) < 2 else { throw MailError("Active ACP cancellation was not prompt") }
+        let recovered = try await client.runPrompt("hello", model: "available", timeout: 10,
+                                                   executable: executable, environment: environment, onToken: nil)
+        guard recovered == "current response" else { throw MailError("ACP did not recover after cancellation") }
+        client.shutdown()
+        print("ACP model, session, response limits, cancellation and recovery OK")
+    }
+
+    static func cliCancellationTest(executable: String) async throws {
+        var environment = ProcessInfo.processInfo.environment
+        let ready = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-cli-ready-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: ready) }
+        environment["ACKMAIL_CLI_TEST_READY"] = ready.path
+        let result = try await Assistant.cliTestRun("normal", executable: executable, environment: environment)
+        guard result == "fixture response" else { throw MailError("CLI fixture response was not returned") }
+        let codexResult = try await Assistant.cliTestRun("normal", engine: .codex, executable: executable, environment: environment)
+        guard codexResult == "fixture response" else { throw MailError("Codex stdin fixture response was not returned") }
+        for engine in [Assistant.Engine.claude, .codex] {
+            var limited = false
+            do { _ = try await Assistant.cliTestRun("oversize", engine: engine, executable: executable, environment: environment) }
+            catch { limited = error.localizedDescription.contains("oversized response") }
+            guard limited else { throw MailError("CLI accepted an oversized response") }
+        }
+        var closedInputEnvironment = environment
+        closedInputEnvironment["ACKMAIL_CLI_TEST_CLOSE_STDIN"] = "1"
+        var rejectedIncompleteInput = false
+        do {
+            _ = try await Assistant.cliTestRun(String(repeating: "x", count: 1_000_000), executable: executable,
+                                               environment: closedInputEnvironment)
+        } catch {
+            rejectedIncompleteInput = error.localizedDescription.contains("complete prompt")
+            if !rejectedIncompleteInput { print("CLI closed-input fixture error: \(error.localizedDescription)") }
+        }
+        guard rejectedIncompleteInput else { throw MailError("CLI accepted an incomplete prompt") }
+        let pending = Task { try await Assistant.cliTestRun("slow", executable: executable, environment: environment) }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: ready.path) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard FileManager.default.fileExists(atPath: ready.path) else { pending.cancel(); throw MailError("CLI fixture did not start") }
+        guard let pid = Int32((try String(contentsOf: ready, encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            pending.cancel(); throw MailError("CLI fixture did not report its PID")
+        }
+        let started = Date()
+        pending.cancel()
+        do { _ = try await pending.value; throw MailError("Cancelled CLI request succeeded") }
+        catch is CancellationError { }
+        guard Date().timeIntervalSince(started) < 2 else { throw MailError("CLI cancellation was not prompt") }
+        for _ in 0..<100 where Darwin.kill(pid, 0) == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard Darwin.kill(pid, 0) != 0 else { throw MailError("Cancelled CLI ignored termination and was not killed") }
+        try? FileManager.default.removeItem(at: ready)
+        let timeoutStart = Date()
+        var timedOut = false
+        do { _ = try await Assistant.cliTestRun("slow", executable: executable, environment: environment, timeout: 1) }
+        catch { timedOut = error.localizedDescription.contains("timed out") }
+        guard timedOut, Date().timeIntervalSince(timeoutStart) < 3,
+              let timeoutPID = Int32((try String(contentsOf: ready, encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw MailError("CLI timeout did not finish promptly")
+        }
+        for _ in 0..<100 where Darwin.kill(timeoutPID, 0) == 0 { try await Task.sleep(nanoseconds: 50_000_000) }
+        guard Darwin.kill(timeoutPID, 0) != 0 else { throw MailError("Timed-out CLI was not killed") }
+        print("CLI private stdin, response limits, cancellation, timeout and forced cleanup OK")
     }
 
     @MainActor
@@ -123,6 +251,7 @@ enum SelfTest {
             try JSONEncoder().encode(old).write(to: dir.appendingPathComponent("cache.json"))
             try JSONEncoder().encode([account.id: UInt32(0)]).write(to: dir.appendingPathComponent("inbox-watermarks.json"))
             let model = AppModel()
+            model.chat = ChatModel(model: model, historyTestKey: Data(repeating: 0x42, count: 32))
             for _ in 0..<100 where model.loadedCount != 1 {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
@@ -205,25 +334,36 @@ enum SelfTest {
             guard model.body?.text?.contains("New body") == true, !model.bodyLoading else { throw MailError("Repeated reader open was not immediate") }
             let other = Account(preset: .custom, email: "other-scope@example.net", username: "other")
             model.accounts = [account, other]
-            model.filter = account.id
+            model.chat.selectedAccountIDs = [account.id]
             guard model.agentAccountScope("").accounts.map(\.id) == [account.id],
                   model.agentAccountScope(other.email).error != nil,
-                  model.agentAccountScope("all").error != nil else { throw MailError("Selected account scope escaped") }
-            model.chat.prepareRequestScope(accountID: account.id)
+                  model.agentAccountScope("all").accounts.map(\.id) == [account.id] else { throw MailError("Selected account scope escaped") }
+            model.chat.prepareRequestScope()
             model.chat.busy = true
-            model.filter = other.id
+            model.chat.selectedAccountIDs = [other.id]
             guard model.agentAccountScope("").accounts.map(\.id) == [account.id],
                   !model.agentPrompt(transcript: []).contains(other.email) else { throw MailError("In-flight scope changed with sidebar selection") }
             model.chat.busy = false
             model.chat.lines.append(ChatModel.Line(role: .user, text: "Scope fixture"))
             let previousConversation = model.chat.activeConversationID
-            model.chat.prepareRequestScope(accountID: other.id)
+            model.chat.prepareRequestScope()
             guard model.chat.lines.isEmpty, model.chat.activeConversationID != previousConversation else { throw MailError("Account switch reused prior conversation context") }
-            model.filter = UUID()
+            model.chat.selectedAccountIDs = [UUID()]
             guard model.agentAccountScope("").accounts.isEmpty, model.agentAccountScope("").error != nil else { throw MailError("Removed selected account fell back to all") }
-            model.filter = nil
+            model.chat.selectedAccountIDs = nil
             guard model.agentAccountScope("").accounts.count == 2,
                   model.agentAccountScope(other.email).accounts.map(\.id) == [other.id] else { throw MailError("All-account scope cannot narrow correctly") }
+            let third = Account(preset: .custom, email: "third-scope@example.net", username: "third")
+            model.accounts = [account, other, third]
+            model.chat.selectedAccountIDs = [account.id, other.id]
+            guard Set(model.agentAccountScope("").accounts.map(\.id)) == Set([account.id, other.id]),
+                  model.agentAccountScope(third.email).error != nil,
+                  !model.agentPrompt(transcript: []).contains(third.email) else { throw MailError("Multi-account scope escaped") }
+            let encodedScope = try JSONEncoder().encode(AssistantAccountScope(accountIDs: [account.id, other.id]))
+            let decodedScope = try JSONDecoder().decode(AssistantAccountScope.self, from: encodedScope)
+            guard decodedScope.allows(account.id), decodedScope.allows(other.id), !decodedScope.allows(third.id) else { throw MailError("Multi-account scope did not round trip") }
+            model.chat.selectedAccountIDs = nil
+            model.accounts = [account, other]
             var review = AssistantScheduleRequest(accountID: account.id, to: "recipient@example.com", subject: "Edited subject", body: "Edited body", sendAt: Date().addingTimeInterval(86400), scope: AssistantAccountScope(accountID: account.id), requestedTime: true)
             guard review.validation(accounts: model.accounts) == nil, let arguments = review.arguments(accounts: model.accounts) else { throw MailError("Valid schedule review rejected") }
             review.accountID = other.id
@@ -249,9 +389,9 @@ enum SelfTest {
             guard deniedCancel.hasPrefix("Approval required"), model.scheduled.count == 1 else { throw MailError("Tool JSON granted itself approval") }
             let listing = await model.agentRun("list_mail_activity", [:])
             guard listing.contains("Edited subject"), listing.contains("Scheduled sends (1)") else { throw MailError("Assistant cannot inspect its own queue") }
-            model.filter = other.id
+            model.chat.selectedAccountIDs = [other.id]
             guard !(await model.agentRun("list_scheduled", [:])).contains("Edited subject") else { throw MailError("Scheduled listing escaped account scope") }
-            model.filter = nil
+            model.chat.selectedAccountIDs = nil
             let cancellation: [String: Any] = ["id": approved.id.uuidString]
             _ = await model.agentRun("cancel_scheduled", cancellation, approval: model.makeAgentApproval("cancel_scheduled", cancellation))
             guard model.scheduled.isEmpty else { throw MailError("Approved queue cancellation failed") }
@@ -330,6 +470,8 @@ enum SelfTest {
             let quota = AssistantProviderNotice.parse("OpenAI Codex v1\nworkdir: /private/test\nsandbox: read-only\napproval: never\nERROR: usage limit reached; resets at 3:00 PM UTC")
             guard AssistantProviderNotice.parse(AssistantProviderNotice.parse("Usage limit reached; resets 7pm UTC").message).kind == .limit,
                   AssistantProviderNotice.isFailureResponse("You've hit your limit · resets 7pm"),
+                  AssistantProviderNotice.isFailureResponse("⚠ Individual quota reached. Resets in 137h."),
+                  AssistantProviderNotice.parse("⚠ Individual quota reached. Resets in 137h.").kind == .limit,
                   !AssistantProviderNotice.isFailureResponse("Your email discusses rate limits."),
                   quota.kind == .limit, quota.reset?.contains("3:00 PM UTC") == true,
                   !quota.message.contains("workdir"),
@@ -366,6 +508,30 @@ enum SelfTest {
                                              date: nil, isRead: false, messageID: "<test@example.com>", preview: "", listUnsubscribe: "<https://example.com/unsubscribe>")
             guard classification.smartCategory == .updates else { throw MailError("Verification message classified as promotion") }
             let own: Set<String> = ["me@example.com"]
+            var cacheFixture = MailMessage(accountID: fixtureAccount.id, uid: 97, mailbox: "INBOX", role: .inbox,
+                fromName: "Person", fromAddr: "person@example.com", subject: "invoice",
+                date: nil, isRead: false, messageID: "<cache>", preview: "")
+            guard MailClassification.smartLabels(for: cacheFixture).contains(.finance) else { throw MailError("Invoice label missing") }
+            var otherCopy = cacheFixture
+            otherCopy.uid = 96; otherCopy.mailbox = "Archive"; otherCopy.role = .archive
+            guard MailClassification.smartLabels(for: otherCopy) == MailClassification.smartLabels(for: cacheFixture),
+                  otherCopy.smartCategory == cacheFixture.smartCategory else { throw MailError("Identical message classification differs across folders") }
+            cacheFixture.subject = "nothing"
+            guard !MailClassification.smartLabels(for: cacheFixture).contains(.finance) else { throw MailError("Equal-length message edit reused stale classification") }
+            var delivery = MailMessage(accountID: fixtureAccount.id, uid: 98, mailbox: "INBOX", role: .inbox,
+                fromName: "Mail Delivery Subsystem", fromAddr: "mailer-daemon@example.com", subject: "Delivery Status Notification (Failure)",
+                date: Date(), isRead: false, messageID: "<delivery>", preview: "", autoSubmitted: "auto-replied")
+            guard MailClassification.importanceReason(delivery, ownAddresses: own) != nil else { throw MailError("Delivery failure missing from attention") }
+            delivery.subject = "Delivery Status Notification (Delay)"
+            guard MailClassification.importanceReason(delivery, ownAddresses: own) != nil else { throw MailError("Delivery delay missing from attention") }
+            delivery.fromAddr = "person@example.com"
+            guard MailClassification.importanceReason(delivery, ownAddresses: own) == nil else { throw MailError("Unverified delivery notice marked important") }
+            delivery.subject = "test"; delivery.preview = "testing"
+            guard !MailClassification.requestsReply(delivery) else { throw MailError("Test message suggested as follow-up") }
+            delivery.preview = "https://example.com/?source=mail"
+            guard !MailClassification.requestsReply(delivery) else { throw MailError("URL query mistaken for a question") }
+            delivery.subject = "Warranty claim"; delivery.preview = "Could you please confirm the next step?"
+            guard MailClassification.requestsReply(delivery) else { throw MailError("Direct question not recognized as follow-up") }
             var personal = MailMessage(accountID: fixtureAccount.id, uid: 99, mailbox: "INBOX", role: .inbox,
                 fromName: "Sally", fromAddr: "sally@example.com", subject: "Salesforce rollout", date: nil,
                 isRead: false, messageID: "<personal>", preview: "Can you please review the migration?", toAddresses: "me@example.com")
@@ -429,16 +595,85 @@ enum SelfTest {
                   Preset.custom.normalizedPassword("a b") == "a b" else {
                 print("Account password normalization failed"); exit(1)
             }
+            guard BrandLogoStore.registrableDomain(fromEmail: "name@mail.example.com") == "example.com",
+                  BrandLogoStore.registrableDomain(fromEmail: "name@127.0.0.1") == nil,
+                  BrandLogoStore.registrableDomain(fromEmail: "name@example.com?redirect=localhost") == nil,
+                  BrandLogoStore.isValidLogoDomain("example.xn--p1ai"),
+                  !BrandLogoStore.isValidLogoDomain("example.com/../../private"),
+                  !BrandLogoStore.isValidLogoDomain("example..com") else {
+                throw MailError("Untrusted sender logo domain validation failed")
+            }
+            var avatarRevision = AvatarLoadRevision()
+            guard Assistant.Engine(rawValue: "ollama") == nil,
+                  !Assistant.Engine.allCases.contains(where: { $0.rawValue == "ollama" }) else {
+                throw MailError("Removed AI provider remains selectable")
+            }
+            let handshakeOutput = MCPHandshakeOutput()
+            guard handshakeOutput.append(Data([1, 2]), limit: 3),
+                  !handshakeOutput.append(Data([3, 4]), limit: 3),
+                  handshakeOutput.snapshot().0 == Data([1, 2]), handshakeOutput.snapshot().1 else {
+                throw MailError("MCP handshake output limit failed")
+            }
+            let probeDir = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-mcp-test-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: probeDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: probeDir) }
+            func probe(_ name: String, _ script: String, timeout: TimeInterval = 5) throws -> (Bool, String) {
+                let url = probeDir.appendingPathComponent(name)
+                try ("#!/bin/sh\n" + script + "\n").write(to: url, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+                return MCPHandshakeProbe.run(exePath: url.path, timeout: timeout)
+            }
+            let normal = try probe("normal", "cat >/dev/null; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{}]}}'")
+            let wrongID = try probe("wrong-id", "cat >/dev/null; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{}]}}'")
+            let oversized = try probe("oversized", "cat >/dev/null; head -c 3145728 /dev/zero")
+            let start = Date()
+            let stuck = try probe("stuck", "trap '' TERM; cat >/dev/null; exec /bin/sleep 30", timeout: 0.5)
+            guard normal.0, !wrongID.0, !oversized.0, oversized.1.contains("size limit"), !stuck.0, Date().timeIntervalSince(start) < 4 else {
+                throw MailError("MCP handshake subprocess handling failed: normal=\(normal), wrongID=\(wrongID), oversized=\(oversized), stuck=\(stuck)")
+            }
+            let firstAvatar = avatarRevision.begin()
+            let latestAvatar = avatarRevision.begin()
+            guard !avatarRevision.isCurrent(firstAvatar), avatarRevision.isCurrent(latestAvatar) else {
+                throw MailError("Stale avatar lookup was not invalidated")
+            }
+            let renderer = HTMLView.Coordinator()
+            renderer.sourceHTML = "first"
+            renderer.allowedImages = true
+            renderer.renderGeneration = 1
+            renderer.allowedImages = false
+            renderer.renderGeneration = 2
+            guard renderer.finishSanitizing("old", labels: [:], source: "first", generation: 1) == nil,
+                  let safeDocument = renderer.finishSanitizing("first sanitized", labels: [:], source: "first", generation: 2),
+                  safeDocument.contains("img-src data:"), !safeDocument.contains("img-src https:") else {
+                throw MailError("Stale mail render bypassed remote-image settings")
+            }
+            renderer.sourceHTML = "second"
+            renderer.renderGeneration = 3
+            guard renderer.finishSanitizing("old", labels: [:], source: "first", generation: 2) == nil,
+                  renderer.finishSanitizing("new", labels: [:], source: "second", generation: 3)?.contains("new") == true else {
+                throw MailError("Stale mail render replaced the current message")
+            }
             let historyDir = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-history-test-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: historyDir) }
             let historyURL = historyDir.appendingPathComponent("history.json")
-            try ChatHistoryFileStore.write(Data("first".utf8), to: historyURL)
-            try ChatHistoryFileStore.write(Data("second".utf8), to: historyURL)
-            let savedHistory = try ChatHistoryFileStore.read(from: historyURL)
+            let historyTestKey = Data(repeating: 0x42, count: 32)
+            try ChatHistoryFileStore.write(Data("first".utf8), to: historyURL, overrideKeyData: historyTestKey)
+            try ChatHistoryFileStore.write(Data("second".utf8), to: historyURL, overrideKeyData: historyTestKey)
+            let savedHistory = try ChatHistoryFileStore.read(from: historyURL, overrideKeyData: historyTestKey)
             let rawDisk = try Data(contentsOf: historyURL)
             let permissions = (try FileManager.default.attributesOfItem(atPath: historyURL.path)[.posixPermissions] as? NSNumber)?.intValue
             guard savedHistory == Data("second".utf8), rawDisk != savedHistory, permissions == 0o600 else {
                 print("Private history storage failed"); exit(1)
+            }
+            let legacyHistory = Data("{\"conversations\":[]}".utf8)
+            let legacyURL = historyDir.appendingPathComponent("legacy.json")
+            try legacyHistory.write(to: legacyURL)
+            var migrationFailed = false
+            do {
+                _ = try ChatHistoryFileStore.read(from: legacyURL, overrideKeyData: Data(repeating: 0x42, count: 10))
+            } catch { migrationFailed = true }
+            guard migrationFailed, try Data(contentsOf: legacyURL) == legacyHistory else {
+                throw MailError("Failed history migration was ignored or damaged the original")
             }
             let cachedMessage = Data("Message-ID: <cached@example>\r\nSubject: Hi\r\n\r\nHello".utf8)
             let cacheAccount = UUID()
@@ -457,6 +692,11 @@ enum SelfTest {
                 throw MailError("Folded header handling or body/header separation failed")
             }
             let tracking = "<img width='1' height='1' src='https://tracker.example/pixel'><img src='https://images.example/photo.png'>"
+            guard MailLinkPrivacy.displayedDestinationMismatch("paypal.com/login", destination: URL(string: "https://evil.example/")!),
+                  !MailLinkPrivacy.displayedDestinationMismatch("paypal.com/login", destination: URL(string: "https://www.paypal.com/login")!),
+                  !MailLinkPrivacy.displayedDestinationMismatch("Read this message", destination: URL(string: "https://evil.example/")!) else {
+                throw MailError("Reader link destination comparison failed")
+            }
             let cleanedHTML = MailLinkPrivacy.removingTrackingPixels(from: tracking)
             let blocked = HTMLView.document(sanitizedHTML: cleanedHTML, allowImages: false)
             let allowed = HTMLView.document(sanitizedHTML: cleanedHTML, allowImages: true)
@@ -633,7 +873,7 @@ enum SelfTest {
         var batches = 0
         do {
             while true {
-                let result = try IMAPSession.backfill(account, "test", mailbox: "Custom", role: .other, known: known, expectedValidity: 7, includeFlags: batches == 0)
+                let result = try IMAPSession.backfill(account, "test", mailbox: "Custom", role: .other, known: known, expectedValidity: 7, limit: IMAPSession.historyBatchSize, includeFlags: batches == 0)
                 batches += 1
                 known.formUnion(result.messages.map(\.uid))
                 if result.remaining == 0 { break }
@@ -662,6 +902,11 @@ enum SelfTest {
                 known.formUnion(result.messages.map(\.uid))
             }
             guard total == 233, known.count == 235 else { print("Backfill incomplete"); exit(1) }
+            let largerBatch = try IMAPSession.backfill(a, "test", mailbox: "Custom", role: .other, known: [234, 235], expectedValidity: 7, limit: IMAPSession.historyBatchSize, includeFlags: true)
+            guard largerBatch.messages.count == 233, largerBatch.remaining == 0,
+                  largerBatch.serverUIDs.count == 235, largerBatch.unreadUIDs == Set([42, 99]) else {
+                print("Larger backfill batch incomplete"); exit(1)
+            }
             let reset = try IMAPSession.backfill(a, "test", mailbox: "Custom", role: .other, known: known, expectedValidity: 6)
             guard reset.uidValidity == 7, reset.messages.count == 100 else { print("UIDVALIDITY reset failed"); exit(1) }
             let criteria = try SearchQuery.criteria("from:sender after:2026-01-01")
@@ -710,6 +955,150 @@ enum SelfTest {
 
     /// `Boop --synctest` — runs incremental sync against /tmp/boop-test/sync_mock.py (port 11440).
     /// Writes the mock's mailbox state between runs to check new-only fetches, flag updates and deletions.
+    /// Exercises the normal refresh window against a synthetic old flag update.
+    static func phase0bOldFlag(port: Int, count: UInt32) {
+        var account = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
+        account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+        do {
+            let result = try IMAPSession.sync(account, "fixture", mailbox: "INBOX", role: .inbox, known: count)
+            guard result.read[1] == true, result.flagged[1] == true,
+                  result.read[2] == false, result.flagged[2] == false else {
+                print("FAIL: normal refresh omitted changed read or starred flags on old UIDs")
+                exit(1)
+            }
+            print("PASS: normal refresh returned the changed old flags")
+        } catch {
+            print("ERROR: fixture failed: \(error.localizedDescription)")
+            exit(2)
+        }
+    }
+
+    static func phase0bCapabilityTest(port: Int) {
+        var account = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
+        account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+        do {
+            let session = try IMAPSession(account, "fixture", diagnoseCapabilities: true)
+            defer { session.close() }
+            try session.reportAuthenticatedCapabilities()
+        } catch { print("Capability fixture failed"); exit(2) }
+    }
+
+    @MainActor static func phase0bModelTest(_ args: [String]) async {
+        guard args.count == 4, let slowPort = Int(args[1]), let fastPort = Int(args[2]) else { exit(2) }
+        let directory = URL(fileURLWithPath: args[3], isDirectory: true).resolvingSymlinksInPath()
+        let parent = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+        guard directory.path.hasPrefix(parent), directory.lastPathComponent.hasPrefix("ackmail-model-phase0b-") else { exit(2) }
+        AppModel.testingStoreDirectory = directory
+        OfflineBodyStore.testingRootDirectory = directory.appendingPathComponent("offline")
+        LocalSearchIndex.testingDatabaseURL = directory.appendingPathComponent("probe.sqlite")
+        func account(_ port: Int) -> Account {
+            var value = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
+            value.imapHost = "127.0.0.1"; value.imapPort = port; value.imapSecurity = .none
+            return value
+        }
+        let slow = account(slowPort), fast = account(fastPort)
+        let model = AppModel.phase0bFixture(accounts: [slow, fast], messageCount: 100)
+        switch args[0] {
+        case "watermark":
+            let cacheFile = directory.appendingPathComponent("cache.bin")
+            do { try FileManager.default.createDirectory(at: cacheFile, withIntermediateDirectories: false) }
+            catch { print("ERROR: could not create write obstruction"); exit(2) }
+            await model.refresh(accountID: slow.id)
+            guard model.errors[slow.id] == nil, model.phase0bCachedCount(slow.id) == 101 else {
+                print("ERROR: refresh did not fetch fixture UID 101"); exit(2)
+            }
+            for _ in 0..<500 where model.actionError == nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.actionError != nil, model.newestUID(slow.id, .inbox) == 100 else {
+                print("FAIL: cache write failure did not retain the committed watermark"); exit(1)
+            }
+            do { try FileManager.default.removeItem(at: cacheFile) }
+            catch { print("ERROR: could not remove write obstruction"); exit(2) }
+            // A fresh model must replay the interrupted save before using its watermark.
+            let restored = AppModel(managesBackgroundMail: false)
+            for _ in 0..<500 where restored.cacheLoading {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard !restored.cacheLoading, restored.newestUID(slow.id, .inbox) == 101,
+                  restored.phase0bCachedCount(slow.id) == 101 else {
+                print("FAIL: app restart did not recover cache and watermark together"); exit(1)
+            }
+        case "missing-fetch", "missing-count":
+            await model.refresh(accountID: slow.id)
+            guard model.errors[slow.id] != nil, model.newestUID(slow.id, .inbox) == 100,
+                  model.phase0bCachedCount(slow.id) == 100 else {
+                print("FAIL: incomplete IMAP response was treated as a successful refresh"); exit(1)
+            }
+        case "reset", "reset-reused":
+            let results = await model.phase0bResetProbe(slow, reusesUID: args[0] == "reset-reused")
+            let data = try! JSONSerialization.data(withJSONObject: results, options: [.sortedKeys])
+            print("RESET_PROBE " + String(decoding: data, as: UTF8.self))
+            return
+        case "silent":
+            model.phase0bStartIdle(slow)
+            try? await Task.sleep(for: .seconds(125))
+            print("IDLE_STATUS " + (model.liveStatus[slow.id] ?? "missing"))
+            return
+        case "empty":
+            await model.refresh(accountID: slow.id)
+            guard model.errors[slow.id] == nil else { print("ERROR: fixture network failed"); exit(2) }
+            guard model.phase0bCachedCount(slow.id) == 0 else { print("FAIL: empty server mailbox left cached ghost messages"); exit(1) }
+            guard model.phase0bCachedCount(fast.id) == 100 else { print("FAIL: unrelated account changed"); exit(1) }
+        case "old-expunge":
+            await model.refresh(accountID: slow.id)
+            guard model.errors[slow.id] == nil else { print("ERROR: expunge fixture network failed"); exit(2) }
+            guard !model.phase0bHasUID(1, accountID: slow.id),
+                  model.phase0bHasUID(100, accountID: slow.id), model.phase0bCachedCount(slow.id) == 99,
+                  model.phase0bCachedCount(fast.id) == 100 else {
+                print("FAIL: old expunge did not reconcile the affected inbox only"); exit(1)
+            }
+        case "fast":
+            let task = Task { await model.refresh(accountID: slow.id) }
+            for _ in 0..<200 where !model.loading {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+            guard model.loading, model.lastAccountSync[slow.id] == nil else {
+                print("ERROR: slow refresh was not active at the test boundary"); exit(2)
+            }
+            await model.refresh(accountID: fast.id)
+            let fastFinished = model.lastAccountSync[fast.id] != nil
+            await task.value
+            guard fastFinished else { print("FAIL: fast account refresh was deferred behind slow account"); exit(1) }
+        case "fast-during-all":
+            let all = Task { await model.refresh() }
+            for _ in 0..<2_500 where model.lastAccountSync[fast.id] == nil || model.phase0bIsRefreshing(fast.id) {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            guard let first = model.lastAccountSync[fast.id], !model.phase0bIsRefreshing(fast.id),
+                  model.lastAccountSync[slow.id] == nil else {
+                print("ERROR: first fast refresh did not finish during slow refresh"); exit(2)
+            }
+            await model.refresh(accountID: fast.id)
+            guard model.lastAccountSync[fast.id] != first, model.lastAccountSync[slow.id] == nil else {
+                print("FAIL: fast account could not refresh again during slow refresh"); exit(1)
+            }
+            do { try Data().write(to: directory.appendingPathComponent("release-slow")) }
+            catch { print("ERROR: could not release slow server"); exit(2) }
+            await all.value
+            guard model.lastAccountSync[slow.id] != nil else { print("ERROR: slow refresh failed"); exit(2) }
+        case "overlap", "wake":
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<10 {
+                    group.addTask { @MainActor in
+                        if args[0] == "wake" { await model.catchUpAfterInterruption() }
+                        else { await model.refresh(accountID: slow.id) }
+                    }
+                }
+            }
+            // Let the coalesced refresh scheduled by the model complete.
+            try? await Task.sleep(for: .seconds(2))
+            guard model.errors.isEmpty else { print("ERROR: fixture network failed"); exit(2) }
+        default: exit(2)
+        }
+        print("PASS: model scenario \(args[0])")
+    }
+
     static func syncTest() {
         let path = "/tmp/boop-test/sync_state.json"
         func write(_ rows: [(UInt32, Bool)]) {
@@ -737,6 +1126,30 @@ enum SelfTest {
 
     static func run() {
         let args = CommandLine.arguments
+        if args.contains("--capabilities") {
+            let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Boop/accounts.json")
+            do {
+                let accounts = try JSONDecoder().decode([Account].self, from: Data(contentsOf: url))
+                for (index, account) in accounts.enumerated() {
+                    print("Account \(index + 1) (\(account.preset.rawValue))")
+                    do {
+                        let password: String
+                        if account.oauth != nil { password = "" }
+                        else {
+                            guard let saved = try Keychain.read(account.id.uuidString) else {
+                                print("unverified: saved credential unavailable"); continue
+                            }
+                            password = saved
+                        }
+                        let session = try IMAPSession(account, password, diagnoseCapabilities: true)
+                        defer { session.close() }
+                        try session.reportAuthenticatedCapabilities()
+                    } catch { print("unverified: connection or authentication failed") }
+                }
+            } catch { print("unverified: account inventory unavailable"); exit(1) }
+            return
+        }
         if let index = args.firstIndex(of: "--accountsearchtest"), args.count > index + 2 {
             let email = args[index + 1]
             let input = args[index + 2]
@@ -822,14 +1235,17 @@ enum SelfTest {
             let sem = DispatchSemaphore(value: 0)
             Task {
                 do {
-                    let lb = try Loopback()
+                    let lb = try Loopback(expectedState: "xyz")
+                    defer { lb.stop() }
                     let port = try await lb.start()
                     let w = Task { try await lb.wait(timeout: 10) }
                     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-                    p.arguments = ["-s", "http://localhost:\(port)/favicon.ico", "-o", "/dev/null", "http://localhost:\(port)/?code=abc123&state=xyz"]
+                    p.arguments = ["-s", "-o", "/dev/null", "http://localhost:\(port)/favicon.ico", "-o", "/dev/null", "http://localhost:\(port)/?code=bad&state=wrong", "-o", "/dev/null", "http://localhost:\(port)/?code=abc123&state=xyz"]
                     try p.run()
-                    print("loopback got:", try await w.value)
-                } catch { print("loopback FAILED:", error) }
+                    let params = try await w.value
+                    guard params["code"] == "abc123", params["state"] == "xyz" else { throw MailError("Invalid state captured OAuth callback") }
+                    print("OAuth callback ignores unrelated and mismatched-state requests")
+                } catch { print("loopback FAILED:", error); exit(1) }
                 sem.signal()
             }
             sem.wait(); return
