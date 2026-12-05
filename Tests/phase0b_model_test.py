@@ -50,7 +50,7 @@ class Handler(socketserver.StreamRequestHandler):
                         time.sleep(self.server.delay)
                     if not self.server.omit_count:
                         send(f'* {self.server.count} EXISTS\r\n')
-                    send(f'{tag} OK select\r\n')
+                    send(f'* OK [UIDVALIDITY 7] valid\r\n{tag} OK select\r\n')
                 elif upper.startswith('FETCH '):
                     start, end = map(int, upper.split()[1].split(':'))
                     for sequence in range(start, end + 1):
@@ -115,6 +115,10 @@ class ModelTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout
+
+    def test_first_use_persists_generation_after_refetch(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('tofu', slow, fast)
 
     def test_empty_mailbox_removes_ghosts(self):
         with fixture(0, 0) as slow, fixture(100, 0) as fast:

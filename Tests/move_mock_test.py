@@ -1,6 +1,6 @@
 import socket,threading,subprocess
 
-def exercise(native, fail=False, missing=False, precap=False, validity=7, changed=False):
+def exercise(native, fail=False, missing=False, precap=False, validity=7, changed=False, unknown=False):
     server=socket.socket(); server.bind(('127.0.0.1',0)); server.listen(4); port=server.getsockname()[1]; commands=[]
     def serve():
         for _ in range(3 if changed else 1 if missing else 2):
@@ -22,7 +22,7 @@ def exercise(native, fail=False, missing=False, precap=False, validity=7, change
                     if cmd=='LOGOUT': break
         server.close()
     t=threading.Thread(target=serve,daemon=True);t.start()
-    p=subprocess.run(['.build/release/AckMail','--selftest','--movetest',str(port)]+(['--movefail'] if fail else [])+(['--movemissing'] if missing else [])+(['--movevaliditytest'] if changed else []),capture_output=True,text=True,timeout=20)
+    p=subprocess.run(['.build/release/AckMail','--selftest','--movetest',str(port)]+(['--movefail'] if fail else [])+(['--movemissing'] if missing else [])+(['--movevaliditytest'] if changed else [])+(['--unknown-generation'] if unknown else []),capture_output=True,text=True,timeout=20)
     t.join(2)
     assert p.returncode==0, p.stderr
     if changed:
@@ -39,6 +39,7 @@ def exercise(native, fail=False, missing=False, precap=False, validity=7, change
     assert sum(x.startswith('UID COPY ') for x in commands)==(0 if native else 2),commands
     assert sum(x.startswith('UID EXPUNGE ') for x in commands)==(0 if native else (1 if fail else 2)),commands
     print(('native MOVE' if native else 'UIDPLUS fallback')+(' failure' if fail else '')+' passed')
+exercise(True, changed=True, unknown=True)
 exercise(True, validity=8, changed=True)
 exercise(False, validity=None, changed=True)
 exercise(True)

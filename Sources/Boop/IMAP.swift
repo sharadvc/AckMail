@@ -283,6 +283,7 @@ final class IMAPSession {
         var unseen: Int
         var flagged: [UInt32: Bool] = [:]
         var mailboxIsEmpty = false
+        var uidValidity: UInt64? = nil
         var reconcilesWholeMailbox = false
     }
 
@@ -308,7 +309,8 @@ final class IMAPSession {
             if let m = r.head.captures(#"^\* (\d+) EXISTS"#) { exists = Int(m[1]) }
         }
         let validity = selected.compactMap { $0.head.captures(#"(?i)UIDVALIDITY (\d+)"#).flatMap { UInt64($0[1]) } }.first
-        if let expectedValidity, let validity, expectedValidity != validity {
+        guard let validity, validity > 0 else { throw MailboxIdentityChanged() }
+        if let expectedValidity, expectedValidity != validity {
             throw MailboxIdentityChanged()
         }
         guard let exists else { throw MailError("The server did not report the message count for \(mailbox).") }
@@ -321,9 +323,10 @@ final class IMAPSession {
                 unseen = r.head.split(separator: " ").dropFirst(2).count
             }
         }
-        guard exists > 0 else { return SyncResult(fetched: [], read: [:], unseen: 0, mailboxIsEmpty: true) }
+        guard exists > 0 else { return SyncResult(fetched: [], read: [:], unseen: 0, mailboxIsEmpty: true, uidValidity: validity) }
         // Validate both sequence numbers and UID ordering before using a scan to remove cached rows.
-        let start = known == nil ? max(1, exists - limit + 1) : 1
+        let verifiedKnown = expectedValidity == nil ? nil : known
+        let start = verifiedKnown == nil ? max(1, exists - limit + 1) : 1
         var read = [UInt32: Bool]()
         var flagged = [UInt32: Bool]()
         var previousUID: UInt32 = 0
@@ -356,9 +359,9 @@ final class IMAPSession {
                 read[uid] = tokens.contains("\\SEEN")
             }
         }
-        let wanted = RustCore.newUIDs(Array(read.keys), known: known)
+        let wanted = RustCore.newUIDs(Array(read.keys), known: verifiedKnown)
         guard !wanted.isEmpty else {
-            return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged, reconcilesWholeMailbox: start == 1)
+            return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged, uidValidity: validity, reconcilesWholeMailbox: start == 1)
         }
         let ordered = wanted.sorted()
         var fetched: [MailMessage] = []
@@ -370,7 +373,7 @@ final class IMAPSession {
         guard Set(fetched.map(\.uid)) == wanted else {
             throw MailError("Some messages changed or could not be loaded in \(mailbox). Please retry.")
         }
-        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged, reconcilesWholeMailbox: start == 1)
+        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged, uidValidity: validity, reconcilesWholeMailbox: start == 1)
     }
 
     /// Fetches only list identity and unsubscribe headers for every message in a mailbox.
@@ -668,7 +671,9 @@ final class IMAPSession {
 
     private func selectForMutation(_ mailbox: String, expectedValidity: UInt64?) throws {
         let responses = try command("SELECT \(Self.q(mailbox))")
-        guard let expectedValidity else { return }
+        guard let expectedValidity else {
+            throw MailError("This mailbox has no verified generation. Sync it before changing messages.")
+        }
         let lines = responses.map(\.head) + [lastCommandCompletion ?? ""]
         let reported = lines.compactMap { $0.captures(#"(?i)\[UIDVALIDITY (\d+)\]"#).flatMap { UInt64($0[1]) } }
         guard !reported.isEmpty, reported.allSatisfy({ $0 == expectedValidity }) else {

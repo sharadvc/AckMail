@@ -999,6 +999,18 @@ enum SelfTest {
         let slow = account(slowPort), fast = account(fastPort)
         let model = AppModel.phase0bFixture(accounts: [slow, fast], messageCount: 100)
         switch args[0] {
+        case "tofu":
+            model.phase0bForgetValidity(slow.id)
+            guard model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == nil else { exit(1) }
+            await model.refresh(accountID: slow.id)
+            guard model.phase0bCachedCount(slow.id) == 40 else { print("Unverified cache survived resync"); exit(1) }
+            for _ in 0..<500 where model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == 7,
+                  let data = try? Data(contentsOf: directory.appendingPathComponent("uid-validity.json")),
+                  let saved = try? JSONDecoder().decode([UUID: [String: UInt64]].self, from: data),
+                  saved[slow.id]?["INBOX"] == 7 else { print("First-use generation not committed"); exit(1) }
         case "watermark":
             let cacheFile = directory.appendingPathComponent("cache.bin")
             do { try FileManager.default.createDirectory(at: cacheFile, withIntermediateDirectories: false) }
@@ -1177,10 +1189,11 @@ enum SelfTest {
             var account = Account(preset: .custom, email: "test@example.test", username: "test")
             account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
             if args.contains("--movevaliditytest") {
+                let expected: UInt64? = args.contains("--unknown-generation") ? nil : 7
                 let operations: [() throws -> Void] = [
-                    { try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7) },
-                    { _ = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: 7) },
-                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: 7) },
+                    { try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: expected) },
+                    { _ = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: expected) },
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: expected) },
                 ]
                 for operation in operations {
                     do {
@@ -1188,7 +1201,7 @@ enum SelfTest {
                         print("A mutation proceeded with an unconfirmed UIDVALIDITY.")
                         exit(1)
                     } catch {
-                        guard error.localizedDescription.contains("mailbox identity could not be confirmed") else {
+                        guard error.localizedDescription.contains("mailbox identity could not be confirmed") || error.localizedDescription.contains("no verified generation") else {
                             print("Unexpected mutation error: \(error.localizedDescription)")
                             exit(1)
                         }

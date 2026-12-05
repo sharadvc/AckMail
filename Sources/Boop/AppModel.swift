@@ -316,6 +316,7 @@ final class AppModel: ObservableObject {
     private var idleTasks: [UUID: Task<Void, Never>] = [:]
     private var idleUnsupported: Set<UUID> = []
     private var backfillLastAttempt: [UUID: Date] = [:]
+    private var committedUIDValidities: [UUID: [String: UInt64]] = [:]
     private var uidValidities: [UUID: [String: UInt64]] = [:]
     /// Highest inbox UID observed by a successful inbox sync, independent of backfill and search.
     private var inboxWatermarks: [UUID: UInt32] = [:]
@@ -1057,6 +1058,7 @@ final class AppModel: ObservableObject {
             do {
                 self.cache = snapshot.cache
                 self.uidValidities = snapshot.uidValidities
+                self.committedUIDValidities = snapshot.uidValidities
                 self.inboxWatermarks = snapshot.inboxWatermarks
                 self.unseen = snapshot.unseen
                 self.folderListSnapshots[.inbox] = snapshot.preSortedInbox
@@ -1259,6 +1261,7 @@ final class AppModel: ObservableObject {
                     PrivateSyncSnapshotStorage().removeLegacyIfPresent(legacyCacheURL)
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
+                        self.committedUIDValidities = validitySnapshot
                         for (id, watermark) in watermarkSnapshot
                             where self.pendingInboxWatermarks[id] == watermark
                             && self.uidValidities[id] == validitySnapshot[id] {
@@ -1476,6 +1479,8 @@ final class AppModel: ObservableObject {
         model.accounts = accounts
         for account in accounts {
             model.folders[account.id] = [Folder(name: "INBOX", role: .inbox)]
+            model.uidValidities[account.id] = ["INBOX": 7]
+            model.committedUIDValidities[account.id] = ["INBOX": 7]
             model.inboxWatermarks[account.id] = messageCount
             for uid in 1...max(1, messageCount) where uid <= messageCount {
                 model.cache[account.id, default: [:]]["INBOX", default: [:]][uid] = MailMessage(
@@ -1486,6 +1491,11 @@ final class AppModel: ObservableObject {
         }
         model.rebuild()
         return model
+    }
+
+    func phase0bForgetValidity(_ accountID: UUID) {
+        uidValidities[accountID] = nil
+        committedUIDValidities[accountID] = nil
     }
 
     func phase0bCachedCount(_ accountID: UUID) -> Int { cache[accountID]?["INBOX"]?.count ?? 0 }
@@ -1572,7 +1582,10 @@ final class AppModel: ObservableObject {
     }
 
     func mailboxValidity(accountID: UUID, mailbox: String) -> UInt64? {
-        uidValidities[accountID]?[mailbox]
+        guard mailboxInvalidations[accountID]?.contains(mailbox) != true,
+              let current = uidValidities[accountID]?[mailbox],
+              committedUIDValidities[accountID]?[mailbox] == current else { return nil }
+        return current
     }
 
     func newestUID(_ account: UUID, _ role: FolderRole) -> UInt32? {
@@ -1644,7 +1657,10 @@ final class AppModel: ObservableObject {
             for await s in group {
                 let id = s.account.id
                 guard accounts.contains(where: { $0.id == id }) else { continue }
-                guard uidValidities[id] == validitiesAtStart[id], mailboxInvalidations[id] == nil else { continue }
+                guard mailboxInvalidations[id] == nil else { continue }
+                let mailbox = s.folders?.first(where: { $0.role == s.role })?.name
+                    ?? folders[id]?.first(where: { $0.role == s.role })?.name ?? "INBOX"
+                guard uidValidities[id]?[mailbox] == validitiesAtStart[id]?[mailbox] else { continue }
                 if let fs = s.folders, !fs.isEmpty, folders[id] != fs { folders[id] = fs }
                 if let error = s.error {
                     if s.mailboxIdentityChanged { backfillLastAttempt[id] = nil }
@@ -1654,6 +1670,23 @@ final class AppModel: ObservableObject {
                 }
                 if roundErrors[id] == nil, errors[id] != nil { errors[id] = nil }
                 if s.discovery { continue }
+                if let validity = s.results[s.role]?.uidValidity, uidValidities[id]?[mailbox] == nil {
+                    do {
+                        try await invalidateMailboxCopies(accountID: id, mailbox: mailbox, messages: cache[id]?[mailbox] ?? [:])
+                    } catch {
+                        roundErrors[id] = error.localizedDescription
+                        errors[id] = error.localizedDescription
+                        continue
+                    }
+                    cache[id, default: [:]][mailbox] = [:]
+                    uidValidities[id, default: [:]][mailbox] = validity
+                    if s.role == .inbox {
+                        inboxWatermarks[id] = nil
+                        pendingInboxWatermarks[id] = nil
+                    }
+                    cacheChanged = true
+                }
+
                 if s.role == .inbox {
                     let previousWatermark = pendingInboxWatermarks[id] ?? inboxWatermarks[id]
                     let arrivals = Self.notificationCandidates(s.results[.inbox]?.fetched ?? [], after: previousWatermark)
@@ -2609,7 +2642,7 @@ final class AppModel: ObservableObject {
         var movedMessages: [MailMessage] = []
         var failed = 0
         let grouped = Dictionary(grouping: items, by: \.mailbox)
-        let validities = uidValidities[a.id]
+        let validities = committedUIDValidities[a.id]
         for (mailbox, messages) in grouped {
             let password = pw(a)
             do {
@@ -2750,7 +2783,7 @@ final class AppModel: ObservableObject {
         bulkWorking = true
         actionError = nil
         defer { bulkWorking = false }
-        let validities = uidValidities
+        let validities = committedUIDValidities
         var failures = 0
         var movedForUndo: [MailMessage] = []
         var movedCount = 0
@@ -2864,7 +2897,7 @@ final class AppModel: ObservableObject {
                 workingMessageIDs.remove(m.id)
                 // Destination refresh is independent of the completed action and never reports an unconfirmed success.
                 let cachedAtStart = cache[a.id] ?? [:]
-                let validities = uidValidities[a.id]
+                let validities = committedUIDValidities[a.id]
                 let synced = await Self.syncFolder(a, password, folders: knownFolders, role: role,
                     maxUID: destinationWatermark, validities: validities ?? [:])
                 guard account(a.id) != nil, uidValidities[a.id] == validities else { return }
@@ -4246,7 +4279,7 @@ extension AppModel {
             guard let destination, [.inbox, .archive, .junk, .trash].contains(destination) else {
                 return "Choose destination inbox, archive, junk, or trash."
             }
-            let validities = uidValidities
+            let validities = committedUIDValidities
             let result = await agentSearch(query: q, account: str("account"), folder: str("folder"), progress: progress)
             guard result.failures.isEmpty else {
                 return "No move plan was created because the server search was incomplete. Fix or narrow these scopes, then retry:\n" + result.failures.prefix(30).joined(separator: "\n")
