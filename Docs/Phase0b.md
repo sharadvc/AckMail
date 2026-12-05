@@ -136,3 +136,7 @@ Docker, Colima and Lima command-line tools were installed for this verification.
 ## rc1 UID mutation verification (2026-12-05)
 
 `Tests/mutation_guard_test.py` originally observed seven accepted unguarded paths and seven wire STORE/MOVE commands. It now refuses missing/wrong-account/wrong-mailbox tickets and missing/changed body-write UIDVALIDITY, while its valid controls send exactly the intended two STORE commands. The captured-account-epoch test also passes. `ModelTests.test_expired_undo_is_visible`, `test_account_removal_invalidates_queued_actions`, and `test_bulk_refuses_uids_during_invalidation` each failed before their fixes and now pass. The last case uses the real invalidator paused at its body queue barrier and asserts zero server mutations. Existing native-MOVE/UIDPLUS, generation-refusal and undo-identity fixtures pass. These results are mock/local only; disposable Dovecot re-verification remains part of Tier 1 item 3d.
+
+### rc1 interrupted COPY regression
+
+`Tests/partial_copy_test.py` reproduced eight assertions failing before the fix: duplicate copies after lost acknowledgements, split-batch retry duplication and a missing crash receipt boundary. The six current tests cover six disconnect boundaries, before-COPY safe refusal, bulk-to-single retry, SIGKILL after durable COPYUID, missing COPYUID recovery, destination generation changes, source flag conflicts, missing/ambiguous/substring Message-ID matches and unrelated deleted-message preservation. These are loopback mock results, not real-provider certification.

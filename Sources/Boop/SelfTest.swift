@@ -1186,6 +1186,37 @@ enum SelfTest {
 
     static func run() {
         let args = CommandLine.arguments
+        let receiptFixture = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-move-fixture-\(UUID().uuidString)")
+        if !args.contains("--partial-copy-test") { MoveCopyReceiptStore.testingDirectory = receiptFixture }
+        defer {
+            if !args.contains("--partial-copy-test") { try? FileManager.default.removeItem(at: receiptFixture) }
+        }
+        if let index = args.firstIndex(of: "--partial-copy-test"), args.count > index + 3,
+           let port = Int(args[index + 1]), (1024...65535).contains(port) {
+            let directory = URL(fileURLWithPath: args[index + 2]).resolvingSymlinksInPath()
+            let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+            let uids = args[index + 3].split(separator: ",").compactMap { UInt32($0) }
+            guard directory.path.hasPrefix(temporary), directory.lastPathComponent.hasPrefix("ackmail-partial-copy-"),
+                  !uids.isEmpty, Set(uids).isSubset(of: [1, 3]),
+                  let fixtureID = UUID(uuidString: "00000000-0000-4000-8000-000000000001") else { exit(2) }
+            MoveCopyReceiptStore.testingDirectory = directory
+            var account = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
+            account.id = fixtureID
+            account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+            let ticket = MailboxActionEpochs().ticket(accountID: account.id, mailbox: "INBOX")
+            do {
+                if uids.count == 1 {
+                    _ = try IMAPSession.move(account, "fixture", uid: uids[0], from: "INBOX", to: "Archive",
+                        expectedValidity: 7, messageID: "<fixture-\(uids[0])@example.test>", actionTicket: ticket)
+                } else {
+                    let result = try IMAPSession.moveMany(account, "fixture", uids: uids, from: "INBOX", to: "Archive",
+                        expectedValidity: 7, messageIDs: Dictionary(uniqueKeysWithValues: uids.map { ($0, "<fixture-\($0)@example.test>") }), actionTicket: ticket)
+                    guard result.failed.isEmpty, Set(result.moved) == Set(uids) else { throw MailError("Transfer fixture did not finish") }
+                }
+                print("{\"outcome\":\"succeeded\"}")
+            } catch { print("{\"outcome\":\"refused\"}") }
+            return
+        }
         if args.contains("--storage-integrity-test") {
             do {
                 try LocalSearchIndex.storageFailureTest()

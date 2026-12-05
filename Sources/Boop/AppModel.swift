@@ -225,6 +225,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var storageWarning: String?
     private var lastReportedIndexFailure: StorageFailure?
     private var lastReportedBodyFailure: StorageFailure?
+    private var lastReportedMoveFailure: StorageFailure?
     @Published private(set) var actionNotice: String?
     @Published private(set) var workingMessageIDs: Set<String> = []
     @Published private(set) var pendingMoveIDs: Set<String> = []
@@ -1221,6 +1222,10 @@ final class AppModel: ObservableObject {
         if !scheduled.isEmpty { Task { await sendDue() } }
         if !benchmarkIsolation, let failure = LocalSearchIndex.shared.lastFailure, failure != lastReportedIndexFailure {
             lastReportedIndexFailure = failure
+            surfaceStorageFailure(failure)
+        }
+        if !benchmarkIsolation, let failure = MoveCopyReceiptStore.lastFailure, failure != lastReportedMoveFailure {
+            lastReportedMoveFailure = failure
             surfaceStorageFailure(failure)
         }
         if let failure = OfflineBodyStore.lastFailure, failure != lastReportedBodyFailure {

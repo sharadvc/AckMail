@@ -18,6 +18,7 @@ extension SelfTest {
             throw MailError("Use an isolated temporary Dovecot fixture configuration.")
         }
         let config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: url))
+        MoveCopyReceiptStore.testingDirectory = url.deletingLastPathComponent().appendingPathComponent("copy-receipts")
         guard (1024...65535).contains(config.port), config.validity > 0,
               config.source.hasPrefix("AckMailPhase0b-"), config.destination.hasPrefix("AckMailPhase0b-"),
               config.uids.count == config.messageIDs.count, !config.uids.isEmpty else {

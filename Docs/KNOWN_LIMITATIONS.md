@@ -30,6 +30,8 @@ This file records deferred scope and external verification. Tier 1 security or d
 - Medium — Restore recovery archives retain newer local data and are not automatically deleted. They are private but unencrypted archives; verify the restored state before removing them, and keep them on protected storage.
 - Low — Storage warnings remain visible after a recovered write. Resolve the storage issue and restart to clear the retained warning; a successful retry is independently checked before sync state advances.
 
+- Medium — An interrupted legacy COPY-based move can refuse retry when the destination match is absent/ambiguous or changed. The source is preserved; inspect both folders in provider webmail and complete the move manually. Keep the original app data (including MoveReceipts) until resolved; evidence is local and is not exported as an offline action queue. Avoid concurrent external edits during non-atomic legacy moves.
+
 ## External acceptance requiring a human
 
 - Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.
