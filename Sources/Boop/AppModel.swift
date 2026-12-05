@@ -297,6 +297,35 @@ final class AppModel: ObservableObject {
     var agentCalendarEvents: [String: MailCalendarEvent] = [:]
     @Published private(set) var lastAccountSync: [UUID: Date] = [:]
     @Published private(set) var liveStatus: [UUID: String] = [:]
+    @Published private(set) var networkOnline = true
+    private var healthyIdleAccounts = Set<UUID>()
+    private var recoveringIdleAccounts = Set<UUID>()
+    private var idleGenerations: [UUID: UUID] = [:]
+    private var idleTaskOwners: [UUID: UUID] = [:]
+    private var lastPollAttempts: [UUID: Date] = [:]
+
+    var connectionNeedsAttention: Bool { !networkOnline || !errors.isEmpty || !recoveringIdleAccounts.isEmpty }
+    var hasVerifiedConnections: Bool { !accounts.isEmpty && accounts.allSatisfy { lastAccountSync[$0.id] != nil } }
+    var connectionSummary: String {
+        if accounts.isEmpty { return "No accounts connected" }
+        if !networkOnline { return "Offline — cached mail is available" }
+        if !errors.isEmpty { return "Sync needs attention — cached mail is available" }
+        if !recoveringIdleAccounts.isEmpty { return "Reconnecting live updates — cached mail is available" }
+        if loading { return "Syncing mail" }
+        if !healthyIdleAccounts.isEmpty { return "Live updates: \(healthyIdleAccounts.count) of \(accounts.count) accounts" }
+        return hasVerifiedConnections ? "Mail checked — polling for updates" : "Waiting for a verified connection"
+    }
+
+    func setNetworkAvailability(_ connected: Bool) {
+        guard networkOnline != connected else { return }
+        networkOnline = connected
+        healthyIdleAccounts.removeAll()
+        idleGenerations.removeAll()
+        for account in accounts {
+            recoveringIdleAccounts.insert(account.id)
+            liveStatus[account.id] = connected ? "Connecting" : "Offline — cached mail is available"
+        }
+    }
     @Published private(set) var subscriptionScanning = false
     @Published private(set) var subscriptionScanStatus = ""
     @Published private(set) var subscriptionScanError: String?
@@ -333,7 +362,6 @@ final class AppModel: ObservableObject {
     private var pendingInboxWatermarks: [UUID: UInt32] = [:]
     private var backfillTasks: [UUID: Task<Void, Never>] = [:]
     private var timer: Timer?
-    private var lastRefresh = Date.distantPast
     private var pendingRefresh = false
     private var refreshingAccounts: Set<UUID> = []
     private var queuedAccountRefreshes: Set<UUID> = []
@@ -1177,7 +1205,10 @@ final class AppModel: ObservableObject {
         guard !catchingUpAfterInterruption else { return }
         catchingUpAfterInterruption = true
         defer { catchingUpAfterInterruption = false }
-        lastRefresh = .distantPast
+        lastPollAttempts.removeAll()
+        for id in healthyIdleAccounts { liveStatus[id] = "Checking connection"; recoveringIdleAccounts.insert(id) }
+        healthyIdleAccounts.removeAll()
+        idleGenerations.removeAll()
         idleUnsupported.removeAll()
         backfillLastAttempt.removeAll()
         wakeDue()
@@ -1214,8 +1245,7 @@ final class AppModel: ObservableObject {
         if wait { composerWriteQueue.sync(execute: write) } else { composerWriteQueue.async(execute: write) }
     }
 
-    private func tick() {
-        let now = Date()
+    private func tick(now: Date = Date()) {
         if confirmedMoveUntil.values.contains(where: { $0 <= now }) {
             confirmedMoveUntil = confirmedMoveUntil.filter { $0.value > now }
         }
@@ -1235,6 +1265,7 @@ final class AppModel: ObservableObject {
         guard !cacheLoading else { return }
         if !snoozed.isEmpty { wakeDue() }
         if !followUpReminders.isEmpty { Task { await checkDueFollowUps() } }
+        guard networkOnline else { return }
         // Retry interrupted background folders even when the inbox refresh interval is long.
         for account in accounts where backfillErrors[account.id] != nil {
             startBackfill(account)
@@ -1247,7 +1278,18 @@ final class AppModel: ObservableObject {
                 && !["auth", "credential", "password", "sign-in"].contains { message.contains($0) }
         }
         let retryInterval = transientFailure ? min(refreshSeconds, 60) : refreshSeconds
-        if now.timeIntervalSince(lastRefresh) >= retryInterval { Task { await refresh() } }
+        let due = accounts.filter { account in
+            !healthyIdleAccounts.contains(account.id) && !refreshingAccounts.contains(account.id)
+                && now.timeIntervalSince(lastPollAttempts[account.id] ?? .distantPast) >= retryInterval
+        }.map(\.id)
+        if !due.isEmpty {
+            for id in due { lastPollAttempts[id] = now }
+            Task {
+                await withTaskGroup(of: Void.self) { group in
+                    for id in due { group.addTask { @MainActor in await self.refresh(accountID: id) } }
+                }
+            }
+        }
     }
 
     private let metadataWriteQueue = DispatchQueue(label: "com.sharad.boop.metadata-write", qos: .utility)
@@ -1507,7 +1549,9 @@ final class AppModel: ObservableObject {
         subscriptionsScanned = false
         Keychain.delete(a.id.uuidString); Keychain.delete(OAuth.keychainKey(a))
         accounts.removeAll { $0.id == a.id }
-        idleTasks[a.id]?.cancel(); idleTasks[a.id] = nil; liveStatus[a.id] = nil; idleUnsupported.remove(a.id)
+        idleTasks[a.id]?.cancel(); idleTasks[a.id] = nil; idleTaskOwners[a.id] = nil
+        idleGenerations[a.id] = nil; healthyIdleAccounts.remove(a.id); recoveringIdleAccounts.remove(a.id)
+        lastPollAttempts[a.id] = nil; liveStatus[a.id] = nil; idleUnsupported.remove(a.id)
         lastAccountSync[a.id] = nil; syncProgress[a.id] = nil
         backfillTasks[a.id]?.cancel(); backfillTasks[a.id] = nil
         backfilling.remove(a.id); backfillStatus[a.id] = nil; backfillErrors[a.id] = nil; backfillLastAttempt[a.id] = nil
@@ -1580,6 +1624,9 @@ final class AppModel: ObservableObject {
     func phase0bIsRefreshing(_ accountID: UUID) -> Bool { refreshingAccounts.contains(accountID) }
 
     func phase0bStartIdle(_ account: Account) { startIdle(account) }
+    var phase0bOnIdleAttempt: ((UUID) -> Void)?
+    var phase0bOnIdleReady: ((UUID) -> Void)?
+    func phase0bTick(_ date: Date) { if benchmarkIsolation { tick(now: date) } }
 
     @discardableResult func phase0bSuspendBodyWrites(_ suspended: Bool) -> Bool {
         guard benchmarkIsolation else { return false }
@@ -1715,6 +1762,10 @@ final class AppModel: ObservableObject {
     func refresh(accountID: UUID? = nil) async {
         guard !accounts.isEmpty else { return }
         if cacheLoading { pendingRefresh = true; return }
+        guard networkOnline else {
+            for account in accounts where accountID == nil || account.id == accountID { liveStatus[account.id] = "Offline — cached mail is available" }
+            return
+        }
         let requested = accounts.filter { accountID == nil || $0.id == accountID }
         if accountID == nil, requested.count > 1 {
             let ids = requested.map(\.id)
@@ -1735,7 +1786,7 @@ final class AppModel: ObservableObject {
         guard !selectedAccounts.isEmpty else { return }
         refreshingAccounts.formUnion(selectedIDs)
         loading = true
-        lastRefresh = Date()
+        for id in selectedIDs { lastPollAttempts[id] = Date() }
         let syncStart = CFAbsoluteTimeGetCurrent()
         let syncSignpost = PerfTelemetry.shared.beginInterval("MailSync")
         defer {
@@ -1964,40 +2015,76 @@ final class AppModel: ObservableObject {
 
     private func startIdle(_ account: Account) {
         let id = account.id
-        guard idleTasks[id] == nil, !idleUnsupported.contains(id) else { return }
-        let password = pw(account)
+        guard networkOnline, idleTasks[id] == nil, !idleUnsupported.contains(id) else { return }
+        let owner = UUID()
+        idleTaskOwners[id] = owner
         idleTasks[id] = Task { [weak self] in
             guard let self else { return }
-            defer { self.idleTasks[id] = nil }
-            while !Task.isCancelled, self.account(id) != nil {
+            defer {
+                if self.idleTaskOwners[id] == owner {
+                    self.idleTasks[id] = nil; self.idleTaskOwners[id] = nil
+                    self.idleGenerations[id] = nil; self.healthyIdleAccounts.remove(id)
+                }
+            }
+            var failures = 0
+            while !Task.isCancelled, self.networkOnline, let current = self.account(id), self.idleTaskOwners[id] == owner {
                 let mailbox = self.folders[id]?.first(where: { $0.role == .inbox })?.name ?? "INBOX"
+                let password = self.pw(current)
+                let generation = UUID()
+                self.idleGenerations[id] = generation
+                self.healthyIdleAccounts.remove(id)
+                self.recoveringIdleAccounts.insert(id)
                 self.liveStatus[id] = "Connecting"
+                self.phase0bOnIdleAttempt?(id)
                 do {
                     let result = try await Self.background { [weak self] in
-                        try IMAPSession.waitForInboxChange(account, password, mailbox: mailbox) {
+                        try IMAPSession.waitForInboxChange(current, password, mailbox: mailbox) {
                             DispatchQueue.main.async { [weak self] in
-                                guard let self, self.account(id) != nil else { return }
+                                guard let self, self.networkOnline, self.account(id) != nil,
+                                      self.idleTaskOwners[id] == owner, self.idleGenerations[id] == generation else { return }
+                                self.healthyIdleAccounts.insert(id)
+                                self.recoveringIdleAccounts.remove(id)
                                 self.liveStatus[id] = "Live updates"
+                                self.phase0bOnIdleReady?(id)
                             }
                         }
                     }
-                    guard !Task.isCancelled, self.account(id) != nil else { return }
+                    guard !Task.isCancelled, self.account(id) != nil, self.idleTaskOwners[id] == owner else { return }
+                    let acknowledged = self.healthyIdleAccounts.contains(id)
+                    self.idleGenerations[id] = nil
+                    self.healthyIdleAccounts.remove(id)
+                    guard self.networkOnline else { return }
                     switch result {
                     case .unsupported:
                         self.liveStatus[id] = "Polling"
+                        self.recoveringIdleAccounts.remove(id)
                         self.idleUnsupported.insert(id)
                         return
                     case .changed:
+                        failures = 0
+                        self.liveStatus[id] = "Checking new mail"
                         let arrivalStart = CFAbsoluteTimeGetCurrent()
-                        if self.liveStatus[id] != "Live updates" { self.liveStatus[id] = "Live updates" }
                         await self.refresh(accountID: id)
-                        PerfTelemetry.shared.recordNewMailLatency(ms: (CFAbsoluteTimeGetCurrent() - arrivalStart) * 1000.0, account: account.email)
+                        PerfTelemetry.shared.recordNewMailLatency(ms: (CFAbsoluteTimeGetCurrent() - arrivalStart) * 1000.0, account: current.email)
                     case .timedOut:
-                        if self.liveStatus[id] != "Live updates" { self.liveStatus[id] = "Live updates" }
+                        // The bounded connection lease also detects silent NAT
+                        // death. Reconcile the gap before claiming live again.
+                        self.recoveringIdleAccounts.insert(id)
+                        self.liveStatus[id] = "Checking connection"
+                        await self.refresh(accountID: id)
+                        guard acknowledged else { throw MailError("Live-update acknowledgement timed out.") }
+                        failures = 0
                     }
                 } catch {
-                    if self.liveStatus[id] != "Polling" { self.liveStatus[id] = "Polling" }
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    guard !Task.isCancelled, self.account(id) != nil, self.idleTaskOwners[id] == owner else { return }
+                    self.idleGenerations[id] = nil; self.healthyIdleAccounts.remove(id)
+                    self.recoveringIdleAccounts.insert(id)
+                    guard self.networkOnline else { self.liveStatus[id] = "Offline — cached mail is available"; return }
+                    failures = min(failures + 1, 100)
+                    let delay = IdleRetryPolicy.delay(failures: failures)
+                    self.liveStatus[id] = "Reconnecting in \(Int(ceil(delay)))s — cached mail is available"
+                    do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                    catch { return }
                 }
             }
         }

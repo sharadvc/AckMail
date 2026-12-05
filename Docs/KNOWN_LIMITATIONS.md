@@ -36,6 +36,8 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — Individual fetched message sections are limited to 64 MiB; IMAP command responses to 128 MiB, protocol lines to 1 MiB, and full flag sets to 128 tokens of at most 256 UTF-8 bytes. Oversized or malformed responses refuse without acknowledging a sync watermark. Open unusually large messages/attachments in provider webmail.
 
+- Medium — IDLE uses a 45-second watchdog; blocking stream shutdown and catch-up made silent reconnection take 75.03 seconds in the local test. It reconciles before reconnecting. Timer polling is suppressed while a lease is acknowledged, but lease replacement still causes connection and flag-scan traffic. A message arriving in a reconnect gap may wait for catch-up; press Refresh when immediate confirmation is needed. Persistent connection pools/longer-lived health checks remain deferred performance work.
+
 ## External acceptance requiring a human
 
 - Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.

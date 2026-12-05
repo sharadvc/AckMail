@@ -1154,9 +1154,52 @@ enum SelfTest {
             let data = try! JSONSerialization.data(withJSONObject: results, options: [.sortedKeys])
             print("RESET_PROBE " + String(decoding: data, as: UTF8.self))
             return
-        case "silent":
+        case "idle-retry":
+            var attempts = 0
+            model.phase0bOnIdleAttempt = { id in if id == slow.id { attempts += 1 } }
             model.phase0bStartIdle(slow)
-            try? await Task.sleep(for: .seconds(125))
+            for _ in 0..<2200 where attempts < 3 { try? await Task.sleep(for: .milliseconds(10)) }
+            guard attempts >= 3 else { print("IDLE retry did not recover"); exit(1) }
+            for _ in 0..<500 where model.liveStatus[slow.id]?.hasPrefix("Reconnecting") != true && model.liveStatus[slow.id] != "Polling" {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.liveStatus[slow.id]?.hasPrefix("Reconnecting") == true || model.liveStatus[slow.id] == "Polling" else { exit(1) }
+            return
+        case "idle-poll":
+            model.phase0bStartIdle(slow)
+            for _ in 0..<500 where model.liveStatus[slow.id] != "Live updates" { try? await Task.sleep(for: .milliseconds(10)) }
+            guard model.liveStatus[slow.id] == "Live updates" else { print("IDLE did not become ready"); exit(1) }
+            model.phase0bTick(.distantFuture)
+            for _ in 0..<500 where model.lastAccountSync[fast.id] == nil || model.loading { try? await Task.sleep(for: .milliseconds(10)) }
+            guard model.lastAccountSync[fast.id] != nil else { print("Fallback account was not polled"); exit(1) }
+            try? await Task.sleep(for: .milliseconds(100))
+            return
+        case "poll-fast":
+            model.phase0bTick(.distantFuture)
+            for _ in 0..<500 where model.lastAccountSync[fast.id] == nil { try? await Task.sleep(for: .milliseconds(2)) }
+            guard model.lastAccountSync[fast.id] != nil, model.lastAccountSync[slow.id] == nil else {
+                print("Timer polling blocked a fast account behind a slow account"); exit(1)
+            }
+            for _ in 0..<1000 where model.loading { try? await Task.sleep(for: .milliseconds(2)) }
+            guard model.lastAccountSync[slow.id] != nil else { exit(1) }
+        case "network-flaps":
+            model.setNetworkAvailability(false)
+            guard model.connectionNeedsAttention, model.connectionSummary.hasPrefix("Offline") else { exit(1) }
+            model.phase0bTick(.distantFuture)
+            try? await Task.sleep(for: .milliseconds(100))
+            guard model.lastAccountSync.isEmpty, !model.loading else { print("Offline state started polling"); exit(1) }
+            model.setNetworkAvailability(true)
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<10 { group.addTask { @MainActor in await model.catchUpAfterInterruption() } }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard model.errors.isEmpty else { exit(1) }
+        case "silent":
+            var readies = 0
+            model.phase0bOnIdleReady = { id in if id == slow.id { readies += 1 } }
+            model.phase0bStartIdle(slow)
+            for _ in 0..<11_000 where readies < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+            guard readies >= 2 else { print("Silent IDLE never recovered"); exit(1) }
             print("IDLE_STATUS " + (model.liveStatus[slow.id] ?? "missing"))
             return
         case "empty":

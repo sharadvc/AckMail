@@ -652,6 +652,8 @@ struct SettingsView: View {
                                     Button("Review TLS exception") { model.reviewTLSException(account) }
                                         .font(.caption)
                                 }
+                                Text(model.liveStatus[account.id] ?? (model.errors[account.id] == nil ? "Waiting for connection" : "Sync needs attention"))
+                                    .font(.caption).foregroundStyle(model.connectionNeedsAttention ? Theme.warning : Theme.secondary)
                                 Text("\(account.preset.title) · \(model.loadedCount(for: account.id).formatted()) indexed · \(model.unseen[account.id] ?? 0) unread")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(model.errors[account.id] != nil ? Theme.warning : Theme.secondary)

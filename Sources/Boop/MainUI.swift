@@ -952,18 +952,15 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var syncStatusIndicator: some View {
-        if model.errors.isEmpty {
-            Circle()
-                .fill(Color.green.opacity(0.75))
-                .frame(width: 7, height: 7)
-                .help(syncStatusText)
-                .accessibilityLabel(syncStatusText)
-        } else {
+        if model.connectionNeedsAttention {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.warning)
-                .help(syncStatusText)
-                .accessibilityLabel(syncStatusText)
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.warning)
+                .help(syncStatusText).accessibilityLabel(syncStatusText)
+        } else if model.loading {
+            ProgressView().controlSize(.mini).help(syncStatusText).accessibilityLabel(syncStatusText)
+        } else {
+            Circle().fill(model.hasVerifiedConnections ? Color.green.opacity(0.75) : Theme.secondary)
+                .frame(width: 7, height: 7).help(syncStatusText).accessibilityLabel(syncStatusText)
         }
     }
 
@@ -1155,9 +1152,7 @@ struct SidebarView: View {
     }
 
     private var syncStatusText: String {
-        model.errors.isEmpty
-            ? (model.updated.map { AppLanguage.format("Updated %@", $0.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: appLanguage)))) } ?? AppLanguage.text("Syncing in background"))
-            : "Connection needs attention"
+        model.connectionSummary + (model.updated.map { " · " + AppLanguage.format("Updated %@", $0.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: appLanguage)))) } ?? "")
     }
 
     private var mascotMood: MascotMood {

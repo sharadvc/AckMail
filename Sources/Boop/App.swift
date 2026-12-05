@@ -123,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 let previous = self.networkFingerprint
                 self.networkFingerprint = fingerprint
+                self.model.setNetworkAvailability(connected)
                 if connected, let previous, previous != fingerprint { await self.model.catchUpAfterInterruption() }
             }
         }

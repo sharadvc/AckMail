@@ -17,8 +17,8 @@ Target build 2. Phase 0b is closed and Phase 1 is approved. Resume at the next u
 - [x] 3e Answered/deleted/keyword flag reconciliation and empty expunge — old_flag tests failed at 100/5k/50k before fix; model/disk/empty-expunge tests, release build and full local suite passed
 - [x] 4a Force-unwrap review — Force_Unwrap_Audit.md and force_unwrap_test.py (red before guards); release build, full local suite and both actual-model UIDVALIDITY reset tests passed
 - [x] 4b Malformed IMAP/literal table and fuzz tests — imap_parser_fuzz_test.py: 33 scenarios pass after 25 baseline failures (including UID overflow crashes); release build and full local suite passed
-- [ ] 5a Wake burst coalescing regression
-- [ ] 5b IDLE backoff, polling suppression and honest status
+- [x] 5a Wake burst coalescing regression — existing 0374750 fix retained; ten-call wake/network gates pass in idle_resilience_test.py; release build and full local suite passed
+- [x] 5b IDLE backoff, polling suppression and honest status — actual-model fixed-5s/healthy-poll tests failed before fix; six resilience tests and pure jitter bounds pass, silent recovery 75.03–75.07s; release build and full local suite passed
 - [ ] 6a Clean release compilation with zero warnings
 - [ ] 6b CI build, local regression and Rust workflow
 - [ ] 6c Signed bundle, plist, core and headless checks

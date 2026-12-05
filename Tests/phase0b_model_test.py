@@ -28,7 +28,10 @@ class Handler(socketserver.StreamRequestHandler):
                 elif upper == 'IDLE':
                     with self.server.lock:
                         self.server.idle_entries.append(time.monotonic())
-                    send('+ idling\r\n')
+                    if getattr(self.server, 'reject_idle', False):
+                        send(f'{tag} NO disposable outage\r\n')
+                    else:
+                        send('+ idling\r\n')
                 elif upper.startswith('EXAMINE '):
                     send(f'* OK [UIDVALIDITY 8] valid\r\n{tag} OK examine\r\n')
                 elif upper in ('UID SEARCH ALL', 'UID SEARCH UNSEEN'):
@@ -187,6 +190,37 @@ class ModelTests(unittest.TestCase):
     def test_account_removal_invalidates_queued_actions(self):
         with fixture(100, 0) as slow, fixture(100, 0) as fast:
             self.run_scenario('removed-account-epoch', slow, fast)
+
+    def test_idle_retry_increases_with_jitter(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            slow.reject_idle = True
+            self.run_scenario('idle-retry', slow, fast)
+            self.assertGreaterEqual(len(slow.idle_entries), 2)
+            first = slow.idle_entries[1] - slow.idle_entries[0]
+            self.assertLess(first, 3.5, 'First retry still uses the fixed five-second delay')
+            self.assertGreaterEqual(len(slow.idle_entries), 3)
+            second = slow.idle_entries[2] - slow.idle_entries[1]
+            self.assertGreater(second, first * 1.25, 'Retry remains a fixed delay')
+            self.assertLess(first, 3.5)
+            print(f'IDLE retry gaps: {first:.2f}s, {second:.2f}s')
+
+    def test_healthy_idle_suppresses_only_its_own_polling(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('idle-poll', slow, fast)
+            self.assertEqual(len(slow.idle_entries), 1)
+            self.assertEqual(slow.selects, 1, 'Healthy IDLE account was timer-polled')
+            self.assertEqual(fast.selects, 1, 'Fallback account did not receive one poll')
+
+    def test_fallback_timer_keeps_fast_accounts_independent(self):
+        with fixture(100, 0.6) as slow, fixture(100, 0) as fast:
+            self.run_scenario('poll-fast', slow, fast)
+            self.assertLess(fast.fetch_completed[0], slow.fetch_completed[0])
+
+    def test_network_flaps_remain_offline_and_coalesce_reconnect(self):
+        with fixture(100, 0.3) as slow, fixture(100, 0) as fast:
+            self.run_scenario('network-flaps', slow, fast)
+            self.assertEqual(slow.selects, 1)
+            self.assertEqual(fast.selects, 1)
 
     def test_wake_burst_catches_up_once(self):
         with fixture(100, 0.3) as slow, fixture(100, 0) as fast:
