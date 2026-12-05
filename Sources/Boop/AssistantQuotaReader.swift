@@ -50,15 +50,9 @@ enum AssistantQuotaReader {
         return []
     }
     private static func credential(_ engine: Assistant.Engine) -> (String, String?)? {
-        func json(_ url: URL) -> [String: Any]? {
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 1_048_576, let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        }
-        if engine == .codex {
-            let home = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex"
-            guard let tokens = json(URL(fileURLWithPath: home).appendingPathComponent("auth.json"))?["tokens"] as? [String: Any], let token = tokens["access_token"] as? String, !token.isEmpty, let account = tokens["account_id"] as? String, !account.isEmpty else { return nil }
-            return (token, account)
-        }
+        // External CLI token files are outside AckMail's Keychain-only credential
+        // policy. Do not read/import them merely to display optional quota data.
+        guard engine == .claude else { return nil }
         let home = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
         let suffix = SHA256.hash(data: Data(home.utf8)).map { String(format: "%02x", $0) }.joined().prefix(8)
         for service in ["Claude Code-credentials-" + suffix, "Claude Code-credentials"] {
@@ -69,12 +63,11 @@ enum AssistantQuotaReader {
             if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data,
                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let oauth = root["claudeAiOauth"] as? [String: Any], let token = oauth["accessToken"] as? String, !token.isEmpty { return (token, nil) }
         }
-        if let oauth = json(URL(fileURLWithPath: home).appendingPathComponent(".credentials.json"))?["claudeAiOauth"] as? [String: Any], let token = oauth["accessToken"] as? String, !token.isEmpty { return (token, nil) }
         return nil
     }
     static func fetch(_ engine: Assistant.Engine) async -> Reading {
         guard engine == .codex || engine == .claude else { return Reading(windows: [], message: "This provider does not expose a supported account-quota source here.", retryAfter: nil) }
-        guard let credentials = await Task.detached(priority: .utility, operation: { credential(engine) }).value else { return Reading(windows: [], message: "Existing sign-in is unavailable to AckAI. Sign in with the provider’s CLI; protected Keychain entries are not prompted for in the background.", retryAfter: nil) }
+        guard let credentials = await Task.detached(priority: .utility, operation: { credential(engine) }).value else { return Reading(windows: [], message: "Keychain sign-in is unavailable for quota display. AckAI can still use your provider’s CLI. Plaintext credential files are never read; protected Keychain entries are not prompted for in the background.", retryAfter: nil) }
         let url = URL(string: engine == .codex ? "https://chatgpt.com/backend-api/wham/usage" : "https://api.anthropic.com/api/oauth/usage")!
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("Bearer " + credentials.0, forHTTPHeaderField: "Authorization")

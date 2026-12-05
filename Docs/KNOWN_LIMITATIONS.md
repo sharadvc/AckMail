@@ -20,6 +20,12 @@ This file records deferred scope and external verification. Tier 1 security or d
 | Instruments-dependent performance work | Medium. Interactive performance targets are not certified. | Use current supported workflows; collect a sample for reproducible stalls. |
 | Full localization polish | Low. Some language/catalog coverage is incomplete. | Select English or a supported completed language. |
 
+## Additional rc1 limitations
+
+- Low — Codex/file-only CLI quota display is unavailable under the Keychain-only credential policy. AI requests still work through the signed-in CLI; inspect quota in that tool/provider UI.
+- Medium — Older backups that copied encrypted assistant history require the original history Keychain key during import. Import on the original Mac and create a new portable export before retiring that Mac. Never delete the original encrypted file/backup when import is refused.
+- Medium — Exported and staged backup archives contain private text without encryption. Store them only on encrypted/protected storage, remove unneeded copies, and do not share them casually. Installed assistant history is encrypted with a local Keychain key.
+
 ## External acceptance requiring a human
 
 - Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.

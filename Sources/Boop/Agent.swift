@@ -118,6 +118,13 @@ final class ChatModel: ObservableObject {
         let conversations: [Conversation]
     }
 
+    static func validateHistoryBackup(_ data: Data) throws {
+        let saved = try JSONDecoder().decode(HistoryFile.self, from: data)
+        guard saved.version == 1, Set(saved.conversations.map(\.id)).count == saved.conversations.count else {
+            throw MailError("Assistant history backup has an unsupported version or duplicate conversations.")
+        }
+    }
+
     @Published var lines: [Line] = [] { didSet { if !restoringHistory { saveCurrentConversation() } } }
     @Published var streamingText = ""
     @Published var busy = false

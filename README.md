@@ -70,7 +70,7 @@ For direct distribution, set `ACKMAIL_DEVELOPER_ID` to the hash of a valid Devel
 
 ## Backups and privacy
 
-The in-app backup includes account configurations, settings, assistant history, snoozes, reminders, scheduled messages, and local labels. **It is unencrypted and contains private information**—store it in a protected location. Passwords, tokens, cached email bodies, and provider-hosted mail are not included. Accounts may require sign-in after restoring on another Mac.
+The in-app backup includes account configurations, settings, assistant history, snoozes, reminders, scheduled messages, and local labels. **It is unencrypted and contains private information**—store it in a protected location. Enable **FileVault** in macOS System Settings → Privacy & Security to protect local mail, drafts and backups when your Mac is powered off or its storage is accessed offline. FileVault does not protect an exported file after you share it or copy it to an unencrypted device. Passwords, tokens, cached email bodies, and provider-hosted mail are not included. Accounts may require sign-in after restoring on another Mac.
 
 Restore is applied on the next app launch. Restored scheduled messages are paused for review before they can be sent. This Git repository is a backup of the **source code**, not a backup of your mailbox or Keychain.
 
@@ -101,3 +101,5 @@ The IMAP fixtures in `Tests/` are local mock servers and do not require mail cre
 ---
 
 <div align="center"><sub>Built for a more considered way to handle email.</sub></div>
+
+AckMail stores account passwords, OAuth access/refresh tokens, API keys and history-encryption keys in macOS Keychain. It does not read plaintext CLI credential files for quota display. External AI CLI tools manage their own sign-in and storage independently; Codex quota is unavailable when no supported Keychain source exists. Claude quota uses a non-interactive Keychain lookup only.

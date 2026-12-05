@@ -554,7 +554,7 @@ struct SettingsView: View {
                 SettingsTextArea(text: currentSignatureBinding, height: 84, fontSize: 12.5)
             }
 
-            SettingsCard(title: "Backup & Restore", subtitle: "Back up accounts, settings, AI history, snoozes, reminders, and scheduled sends (no passwords or bodies).") {
+            SettingsCard(title: "Backup & Restore", subtitle: "Back up accounts, settings, AI history, snoozes, reminders, and scheduled sends (no passwords or downloaded message bodies).") {
                 HStack(spacing: 10) {
                     Button("Create backup…") { exportBackup() }
                         .buttonStyle(.borderedProminent)
@@ -591,6 +591,15 @@ struct SettingsView: View {
     }
 
     private func exportBackup() {
+        let warning = NSAlert()
+        warning.alertStyle = .warning
+        warning.messageText = "This backup is unencrypted"
+        warning.informativeText = "It can contain account details, settings, assistant conversations, draft text and scheduled emails. Passwords and Keychain tokens are excluded. Anyone with this file can read its private contents. Save it only in a protected location; enable FileVault on your Mac."
+        warning.addButton(withTitle: "Continue Export")
+        warning.addButton(withTitle: "Cancel")
+        warning.buttons[0].keyEquivalent = ""
+        warning.buttons[1].keyEquivalent = "\r"
+        guard warning.runModal() == .alertFirstButtonReturn else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "AckMail-Backup.json"
         panel.allowedContentTypes = [.json]

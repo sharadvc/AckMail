@@ -143,6 +143,10 @@ enum OAuth {
         d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
+    static func pkceChallenge(_ verifier: String) -> String {
+        b64url(Data(SHA256.hash(data: Data(verifier.utf8))))
+    }
+
     static func xoauth2(user: String, token: String) -> String {
         Data("user=\(user)\u{1}auth=Bearer \(token)\u{1}\u{1}".utf8).base64EncodedString()
     }
@@ -231,7 +235,7 @@ enum OAuth {
             throw MailError("Could not create a secure Microsoft sign-in request. Try again.")
         }
         let verifier = b64url(Data(verifierBytes))
-        let challenge = b64url(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let challenge = pkceChallenge(verifier)
         let state = b64url(Data(stateBytes))
         let server = try Loopback(expectedState: state)
         let port = try await server.start()

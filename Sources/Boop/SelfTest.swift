@@ -1362,6 +1362,9 @@ enum SelfTest {
             sem.wait(); return
         }
         if args.contains("--oauthtest") {
+            guard OAuth.pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" else {
+                print("OAuth PKCE S256 vector failed"); exit(1)
+            }
             let sem = DispatchSemaphore(value: 0)
             Task {
                 do {
