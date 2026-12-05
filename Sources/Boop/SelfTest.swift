@@ -1138,6 +1138,13 @@ enum SelfTest {
 
     static func run() {
         let args = CommandLine.arguments
+        if let index = args.firstIndex(of: "--dovecot-fixture"), args.count > index + 1 {
+            Task { @MainActor in
+                do { try await dovecotTest(configPath: args[index + 1]); exit(0) }
+                catch { print("Dovecot fixture failed: \(error.localizedDescription)"); exit(1) }
+            }
+            dispatchMain()
+        }
         if args.contains("--capabilities") {
             let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Boop/accounts.json")

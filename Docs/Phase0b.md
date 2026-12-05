@@ -90,3 +90,39 @@ Undo identity fixtures passed for COPYUID without a Message-ID, Message-ID fallb
 - The reset model probes also assert that an earlier action ticket expires while unrelated account and folder data survive.
 - The final Swift release build completed without warnings. The full local regression suite, all 13 model scenarios, seven journal recovery tests, three Rust core tests, old-flag and capability fixtures, and both incomplete-FETCH fixtures passed. Live provider mutation is unverified.
 - Existing uncommitted audit work was checkpointed in `0374750` before the three identity commits so their changes could be reviewed independently.
+
+## Live verification using a disposable Dovecot container
+
+Executed on 5 December 2026 against Dovecot 2.4.5 (0cbb641), official image digest `sha256:6b9904b24238f93539a54e409a0b93afe19fe03775844102a17b45a79e2d4ff5`. All mail and authentication data were synthetic. The container published IMAP on loopback only and was removed after each run. Cleartext authentication was enabled only in that disposable fixture. No saved AckMail account or Keychain credential was loaded.
+
+The headless driver calls the production single move, bulk move, mark-read and undo methods. Python independently checks message identities and flags through IMAP. A transparent loopback proxy counts COPYUID responses, Message-ID fallback searches and mutation commands without retaining login payloads or message content. The queued-action scenario invokes AppModel's mailbox reset seam and checks that queued operations cannot mutate the server.
+
+| Provider | Scenario | Result | COPYUID responses | Message-ID fallback | Guard triggered |
+| --- | --- | --- | ---: | --- | --- |
+| Local Dovecot 2.4.5 | Single move | PASS | 1 | No | No |
+| Local Dovecot 2.4.5 | Bulk move, 3 messages | PASS | 1 | No | No |
+| Local Dovecot 2.4.5 | Mark read | PASS | 0, not applicable | No | No |
+| Local Dovecot 2.4.5 | Archive and undo | PASS | 2, archive and restore | No | No |
+| Local Dovecot 2.4.5 | Delete/recreate source mailbox with reused UIDs | PASS | 0 | No | Yes, all 3 attempted mutations rejected |
+| Local Dovecot 2.4.5 | Local reset with queued read, single move and bulk move | PASS | 0 | No | Yes, zero mutation commands |
+
+Post-auth capabilities included MOVE, UIDPLUS, CONDSTORE, QRESYNC, ENABLE, IDLE, SPECIAL-USE, COMPRESS=DEFLATE, LITERAL+ and NOTIFY. These were read from CAPABILITY. COPYUID was returned for both MOVE forms, so Message-ID fallback was unused in this live run. Its absence-of-COPYUID behavior remains covered by the separate scripted regression, not a live Dovecot result.
+
+Other providers remain unverified for live mutations because no dedicated test credentials were supplied. Existing personal mailboxes were excluded from this verification. These results establish protocol and injected-reset behavior, with no interactive UI assertion.
+
+Reproduce after `swift build -c release` with a dedicated Docker runtime:
+
+```sh
+colima start --profile ackmail-phase0b --vm-type vz --cpu 2 --memory 2 --disk 10 --activate=false
+python3 Tests/dovecot_live_test.py \
+  --docker-host "unix://$HOME/.colima/ackmail-phase0b/docker.sock" \
+  --image dovecot/dovecot@sha256:6b9904b24238f93539a54e409a0b93afe19fe03775844102a17b45a79e2d4ff5 \
+  --output /tmp/ackmail-dovecot-live.json
+colima stop --profile ackmail-phase0b
+```
+
+The container setup follows Dovecot's [Docker instructions](https://doc.dovecot.org/main/installation/docker.html) and [authentication settings](https://doc.dovecot.org/2.4.5/core/summaries/settings.html).
+
+The final run passed all six cases after using the AppModel reset seam. The release build completed without warnings. The full local regression suite and the first-use plus both UIDVALIDITY model regressions passed. No application failure was found during this live verification. Initial container setup rejected plaintext authentication until the fixture-only auth setting was enabled.
+
+Docker, Colima and Lima command-line tools were installed for this verification. The dedicated Colima profile and all its container data were deleted afterward.

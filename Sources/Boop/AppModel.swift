@@ -1476,25 +1476,37 @@ final class AppModel: ObservableObject {
     private func pw(_ a: Account) -> String { phase0bPassword?(a) ?? Keychain.get(a.id.uuidString) ?? "" }
 
     /// Synthetic model seam: no real accounts, index, IDLE, automation or credentials.
-    static func phase0bFixture(accounts: [Account], messageCount: UInt32) -> AppModel {
+    static func phase0bFixture(accounts: [Account], messageCount: UInt32, mailbox: String = "INBOX", validity: UInt64 = 7) -> AppModel {
         let model = AppModel(benchmark: true, managesBackgroundMail: false)
         model.phase0bPassword = { _ in "fixture" }
         model.cacheLoading = false
         model.accounts = accounts
         for account in accounts {
-            model.folders[account.id] = [Folder(name: "INBOX", role: .inbox)]
-            model.uidValidities[account.id] = ["INBOX": 7]
-            model.committedUIDValidities[account.id] = ["INBOX": 7]
+            model.folders[account.id] = [Folder(name: mailbox, role: .inbox)]
+            model.uidValidities[account.id] = [mailbox: validity]
+            model.committedUIDValidities[account.id] = [mailbox: validity]
             model.inboxWatermarks[account.id] = messageCount
             for uid in 1...max(1, messageCount) where uid <= messageCount {
-                model.cache[account.id, default: [:]]["INBOX", default: [:]][uid] = MailMessage(
-                    accountID: account.id, uid: uid, mailbox: "INBOX", role: .inbox,
+                model.cache[account.id, default: [:]][mailbox, default: [:]][uid] = MailMessage(
+                    accountID: account.id, uid: uid, mailbox: mailbox, role: .inbox,
                     fromName: "Fixture", fromAddr: "fixture@example.test", subject: "Fixture",
                     date: nil, isRead: false, messageID: "<\(uid)@example.test>", preview: "")
             }
         }
         model.rebuild()
         return model
+    }
+
+    func phase0bResetFixtureMailbox(accountID: UUID, mailbox: String) async throws {
+        guard benchmarkIsolation, Self.testingStoreDirectory != nil else {
+            throw MailError("Mailbox reset injection requires an isolated fixture.")
+        }
+        try await invalidateMailboxCopies(accountID: accountID, mailbox: mailbox, messages: cache[accountID]?[mailbox] ?? [:])
+        cache[accountID]?[mailbox] = nil
+        uidValidities[accountID]?[mailbox] = nil
+        committedUIDValidities[accountID]?[mailbox] = nil
+        inboxWatermarks[accountID] = nil
+        pendingInboxWatermarks[accountID] = nil
     }
 
     func phase0bForgetValidity(_ accountID: UUID) {
