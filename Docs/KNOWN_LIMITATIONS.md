@@ -1,4 +1,4 @@
-# Known limitations for 1.0.1
+# Known limitations for 1.0.2
 
 This file records deferred scope and external verification. Tier 1 security or data-loss blockers must be fixed before release.
 
@@ -44,7 +44,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — Ad-hoc builds have no developer identity and use a library-validation exception for their bundled Rust library. Prefer the Apple Development-signed artifact; verify its source/checksum and retain normal certificate validation for mail.
 
-## Tier 2 acceptance not included in 1.0.1
+## Tier 2 acceptance not included in 1.0.2
 
 - Low — Recipient autocomplete improvements were not started. Enter and review recipient addresses manually.
 - Medium — Notification Center delivery/permission/click-through acceptance was not started. Keep AckMail open and use its existing in-app/notch alerts; do not rely on OS notifications for urgent mail.
