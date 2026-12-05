@@ -503,10 +503,20 @@ final class IMAPSession {
         return (MIME.parse(raw), raw)
     }
 
-    static func setRead(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", read: Bool) throws {
+    private func selectForMutation(_ mailbox: String, expectedValidity: UInt64?) throws {
+        let responses = try command("SELECT \(Self.q(mailbox))")
+        guard let expectedValidity else { return }
+        let lines = responses.map(\.head) + [lastCommandCompletion ?? ""]
+        let reported = lines.compactMap { $0.captures(#"(?i)\[UIDVALIDITY (\d+)\]"#).flatMap { UInt64($0[1]) } }
+        guard !reported.isEmpty, reported.allSatisfy({ $0 == expectedValidity }) else {
+            throw MailError("The mailbox identity could not be confirmed. Refresh this mailbox and select the message again.")
+        }
+    }
+
+    static func setRead(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", read: Bool, expectedValidity: UInt64? = nil) throws {
         let s = try IMAPSession(a, pw)
         defer { s.close() }
-        try s.command("SELECT \(q(mailbox))")
+        try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
         try s.command("UID STORE \(uid) \(read ? "+" : "-")FLAGS.SILENT (\\Seen)")
     }
 
@@ -520,11 +530,11 @@ final class IMAPSession {
     private func supportsMove() throws -> Bool { try serverCapabilities().contains("MOVE") }
 
     /// Copies to the destination first; only removes from the source once the copy succeeded.
-    static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String) throws {
+    static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String, expectedValidity: UInt64? = nil) throws {
         let s = try IMAPSession(a, pw)
         // The move result is already confirmed; do not block the UI on LOGOUT.
         defer { s.conn.close() }
-        try s.command("SELECT \(q(mailbox))")
+        try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
         let matches = try s.command("UID SEARCH UID \(uid)")
         guard let search = matches.first(where: { $0.head.uppercased().hasPrefix("* SEARCH") }) else {
             throw MailError("The server could not verify that this message is still in the source folder.")
@@ -566,11 +576,11 @@ final class IMAPSession {
     }
 
     /// Moves batches over one IMAP connection; used for bulk subscription cleanup.
-    static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String)
+    static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String, expectedValidity: UInt64? = nil)
         throws -> (moved: [UInt32], failed: [UInt32]) {
         let s = try IMAPSession(a, pw, deadline: 120)
         defer { s.conn.close() }
-        try s.command("SELECT \(q(mailbox))")
+        try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
         let nativeMove = try s.supportsMove()
         if !nativeMove {
             guard try s.serverCapabilities().contains("UIDPLUS") else {

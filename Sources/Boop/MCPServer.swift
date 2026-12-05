@@ -155,6 +155,7 @@ final class MCPServer {
             guard !message.messageID.isEmpty else {
                 throw MailError("This message has no Message-ID, so its identity cannot be verified. Open it in AckMail to act on it.")
             }
+            let validity = model.mailboxValidity(accountID: account.id, mailbox: message.mailbox)
             let verifiedUID = try await AppModel.background {
                 try IMAPSession.uid(messageID: message.messageID, account: account, password: password, mailbox: message.mailbox)
             }
@@ -170,7 +171,7 @@ final class MCPServer {
             }
             if name == "mark_read" {
                 guard let read = args["read"] as? Bool else { throw MailError("Specify the desired read state.") }
-                try await AppModel.background { try IMAPSession.setRead(account, password, uid: message.uid, mailbox: message.mailbox, read: read) }
+                try await AppModel.background { try IMAPSession.setRead(account, password, uid: message.uid, mailbox: message.mailbox, read: read, expectedValidity: validity) }
                 return "Message marked \(read ? "read" : "unread") on the mail server."
             }
             guard let role = FolderRole(rawValue: string("destination")), [.inbox, .archive, .junk, .trash].contains(role) else {
@@ -181,7 +182,7 @@ final class MCPServer {
                 throw MailError("The destination folder was not found.")
             }
             guard destination != message.mailbox else { return "Message is already in \(role.title)." }
-            try await AppModel.background { try IMAPSession.move(account, password, uid: message.uid, from: message.mailbox, to: destination) }
+            try await AppModel.background { try IMAPSession.move(account, password, uid: message.uid, from: message.mailbox, to: destination, expectedValidity: validity) }
             return "Message moved to \(role.title) on the mail server. Its old ID is now stale."
         default:
             throw MailError("Unknown AckMail MCP tool.")

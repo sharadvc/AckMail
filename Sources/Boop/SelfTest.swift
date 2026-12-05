@@ -763,9 +763,29 @@ enum SelfTest {
         if let index = args.firstIndex(of: "--movetest"), args.count > index + 1, let port = Int(args[index + 1]) {
             var account = Account(preset: .custom, email: "test@example.test", username: "test")
             account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+            if args.contains("--movevaliditytest") {
+                let operations: [() throws -> Void] = [
+                    { try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7) },
+                    { _ = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: 7) },
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true, expectedValidity: 7) },
+                ]
+                for operation in operations {
+                    do {
+                        try operation()
+                        print("A mutation proceeded with an unconfirmed UIDVALIDITY.")
+                        exit(1)
+                    } catch {
+                        guard error.localizedDescription.contains("mailbox identity could not be confirmed") else {
+                            print("Unexpected mutation error: \(error.localizedDescription)")
+                            exit(1)
+                        }
+                    }
+                }
+                return
+            }
             if args.contains("--movemissing") {
                 do {
-                    try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive")
+                    try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7)
                     fatalError("Missing message was reported as moved")
                 } catch {
                     guard error.localizedDescription.contains("no longer") else { fatalError("Unexpected failure: \(error)") }
@@ -774,8 +794,8 @@ enum SelfTest {
                 }
             }
             do {
-                try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive")
-                let result = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive")
+                try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive", expectedValidity: 7)
+                let result = try IMAPSession.moveMany(account, "test", uids: [2, 3], from: "INBOX", to: "Archive", expectedValidity: 7)
                 if args.contains("--movefail") {
                     guard result.moved.isEmpty, result.failed == [2, 3] else { fatalError("Unexpected failure result") }
                 } else {
