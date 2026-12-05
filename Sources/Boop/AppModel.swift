@@ -3547,7 +3547,7 @@ final class AppModel: ObservableObject {
     private var summaryTasks: [String: Task<String, Error>] = [:]
     func aiSummarize(_ m: MailMessage, bodyText: String) async throws -> String {
         let language = AppLanguage.resolved(UserDefaults.standard.string(forKey: "ackmail.appLanguage") ?? "system")
-        let key = m.accountID.uuidString + "|" + m.messageID + "|" + language + "|" + (aiEngine?.rawValue ?? "automatic") + "|" + (aiEngine?.model ?? "default") + "|" + String(bodyText.hashValue)
+        let key = [m.accountID.uuidString, m.messageID, language, aiEngine?.rawValue ?? "automatic", aiEngine?.model ?? "default", String(bodyText.hashValue)].joined(separator: "|")
         if let cached = summaryCache[key] { return cached }
         if let task = summaryTasks[key] { return try await task.value }
         let task = Task { try await self.generateEmailSummary(m, bodyText: bodyText, language: language) }

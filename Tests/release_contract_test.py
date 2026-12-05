@@ -22,3 +22,8 @@ assert "releases/download/v1.0.0/AckMail-1.0.0-arm64.zip" in readme
 assert (root/"Docs/Release_1.0.0.md").is_file()
 assert 'AckMail-Releases' not in readme
 print('Stable release metadata, documentation and CI contract passed')
+
+# Older CI SDKs must not type-check the macOS 26.4 Translation overload.
+translation = (root/"Sources/Boop/MainUI.swift").read_text()
+start = translation.index("private struct EmailTranslationView")
+assert "#if compiler(>=6.3)" in translation[start:translation.index("private var translationContent", start)]

@@ -4546,6 +4546,7 @@ private struct EmailTranslationView: View {
 
     var body: some View {
         Group {
+            #if compiler(>=6.3)
             if #available(macOS 26.4, *) {
                 translationContent
                     .translationTask(
@@ -4561,6 +4562,12 @@ private struct EmailTranslationView: View {
                         await performTranslation(using: session)
                     }
             }
+            #else
+            translationContent
+                .translationTask(source: nil, target: Locale.Language(identifier: targetLanguage.isEmpty ? "en" : targetLanguage)) { session in
+                    await performTranslation(using: session)
+                }
+            #endif
         }
         .onChange(of: targetLanguage) { _, _ in
             translatedHTML = nil
