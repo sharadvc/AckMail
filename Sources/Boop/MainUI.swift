@@ -200,6 +200,10 @@ struct MainView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
+            if let warning = model.storageWarning {
+                Text(warning).font(.caption).foregroundStyle(Theme.warning)
+                    .padding(8).frame(maxWidth: .infinity).background(Theme.sidebar)
+            }
             if model.accounts.contains(where: { $0.insecureTLS }) {
                 Button { model.detail = .settings } label: {
                     Label("Certificate validation is disabled for an account. Review Settings → Accounts.", systemImage: "lock.slash")

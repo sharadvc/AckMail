@@ -319,13 +319,13 @@ enum SelfTest {
             }
             var readerMessage = message
             readerMessage.uid = 101; readerMessage.isRead = true; readerMessage.messageID = "<old-reader@example>"
-            defer { OfflineBodyStore.remove(accountID: account.id) }
-            OfflineBodyStore.write(Data("Message-ID: <old-reader@example>\r\nContent-Type: text/plain\r\n\r\nOld body".utf8), for: readerMessage.id, accountID: account.id)
+            defer { do { try OfflineBodyStore.remove(accountID: account.id) } catch { StorageDiagnostics.record(StorageFailure(.offlineBody, error: error)) } }
+            try OfflineBodyStore.write(Data("Message-ID: <old-reader@example>\r\nContent-Type: text/plain\r\n\r\nOld body".utf8), for: readerMessage.id, accountID: account.id)
             model.open(readerMessage)
             for _ in 0..<100 where model.bodyLoading { try await Task.sleep(nanoseconds: 10_000_000) }
             guard model.body?.text?.contains("Old body") == true else { throw MailError("Offline reader did not open cached text") }
             readerMessage.messageID = "<new-reader@example>"
-            OfflineBodyStore.write(Data("Message-ID: <new-reader@example>\r\nContent-Type: text/plain\r\n\r\nNew body".utf8), for: readerMessage.id, accountID: account.id)
+            try OfflineBodyStore.write(Data("Message-ID: <new-reader@example>\r\nContent-Type: text/plain\r\n\r\nNew body".utf8), for: readerMessage.id, accountID: account.id)
             model.open(readerMessage)
             guard model.body == nil else { throw MailError("Reader reused another message's parsed body") }
             for _ in 0..<100 where model.bodyLoading { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -425,7 +425,7 @@ enum SelfTest {
             AppModel.testingStoreDirectory = directory
             defer {
                 AppModel.testingStoreDirectory = nil
-                OfflineBodyStore.remove(accountID: account.id)
+                do { try OfflineBodyStore.remove(accountID: account.id) } catch { StorageDiagnostics.record(StorageFailure(.offlineBody, error: error)) }
                 try? FileManager.default.removeItem(at: directory)
                 if let previousPrivacy { defaults.set(previousPrivacy, forKey: "assistantReadsBodies") } else { defaults.removeObject(forKey: "assistantReadsBodies") }
             }
@@ -1011,6 +1011,28 @@ enum SelfTest {
                   let data = try? Data(contentsOf: directory.appendingPathComponent("uid-validity.json")),
                   let saved = try? JSONDecoder().decode([UUID: [String: UInt64]].self, from: data),
                   saved[slow.id]?["INBOX"] == 7 else { print("First-use generation not committed"); exit(1) }
+        case "directory-sync-failure":
+            model.phase0bForgetValidity(slow.id)
+            setenv("BOOP_FAULT", "fail-directory-fsync", 1)
+            defer { unsetenv("BOOP_FAULT") }
+            await model.refresh(accountID: slow.id)
+            let pending = directory.appendingPathComponent("sync-snapshot.pending")
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: pending.path) || model.actionError == nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard FileManager.default.fileExists(atPath: pending.path) else { print("Directory sync fault boundary was not reached"); exit(1) }
+            guard model.actionError != nil, model.storageWarning != nil else { print("Directory sync failure was not surfaced"); exit(1) }
+            guard model.newestUID(slow.id, .inbox) == nil,
+                  model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == nil else {
+                print("Directory sync failure advanced an uncommitted generation"); exit(1)
+            }
+            unsetenv("BOOP_FAULT")
+            await model.refresh(accountID: slow.id)
+            for _ in 0..<500 where model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == nil {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == 7,
+                  model.newestUID(slow.id, .inbox) == 101 else { print("Directory sync failure did not recover"); exit(1) }
         case "watermark":
             let cacheFile = directory.appendingPathComponent("cache.bin")
             do { try FileManager.default.createDirectory(at: cacheFile, withIntermediateDirectories: false) }
@@ -1138,6 +1160,27 @@ enum SelfTest {
 
     static func run() {
         let args = CommandLine.arguments
+        if args.contains("--storage-integrity-test") {
+            do {
+                try LocalSearchIndex.storageFailureTest()
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-body-failure-\(UUID().uuidString)")
+                try Data("not a directory".utf8).write(to: root)
+                defer { OfflineBodyStore.testingRootDirectory = nil; try? FileManager.default.removeItem(at: root) }
+                OfflineBodyStore.testingRootDirectory = root
+                let account = UUID()
+                do {
+                    try OfflineBodyStore.write(Data("fixture body".utf8), for: "fixture", accountID: account)
+                    throw MailError("Offline body failure was ignored")
+                } catch let failure as StorageFailure {
+                    guard failure.area == .offlineBody else { throw failure }
+                }
+                guard !OfflineBodyStore.contains("fixture", accountID: account), OfflineBodyStore.lastFailure != nil else {
+                    throw MailError("Failed disk write was falsely reported as cached")
+                }
+                print("Offline body failure is typed and never reported as cached")
+            } catch { print(PrivacySafeDiagnostic.error(error)); exit(1) }
+            return
+        }
         if let index = args.firstIndex(of: "--tls-probe"), args.count > index + 1,
            let port = Int(args[index + 1]), (1024...65535).contains(port) {
             do {

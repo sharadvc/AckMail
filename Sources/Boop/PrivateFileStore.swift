@@ -1,8 +1,47 @@
 import Darwin
 import Foundation
+import os
+
+struct StorageFailure: Error, LocalizedError, Equatable, Sendable {
+    enum Area: String, Sendable { case accountSettings, offlineBody, searchIndex, sendQueue, backupRestore }
+    let area: Area
+    let code: Int
+    init(_ area: Area, code: Int) { self.area = area; self.code = code }
+    init(_ area: Area, error: Error) { self.init(area, code: (error as NSError).code) }
+    var errorDescription: String? {
+        let operation: String
+        switch area {
+        case .accountSettings: operation = "Account settings could not be saved."
+        case .offlineBody: operation = "An offline mail copy could not be saved or maintained."
+        case .searchIndex: operation = "Local search storage needs attention. Cached-header search remains available."
+        case .sendQueue: operation = "The send queue could not be saved. Check its status before retrying."
+        case .backupRestore: operation = "Backup restore could not finish. The recovery copy was preserved."
+        }
+        return "\(operation) Storage error \(code). Check free disk space and permissions, then retry."
+    }
+}
+
+enum StorageDiagnostics {
+    private static let logger = Logger(subsystem: "com.sharad.boop", category: "storage")
+    static func record(_ failure: StorageFailure) {
+        logger.error("Storage failure area=\(failure.area.rawValue, privacy: .private) code=\(failure.code, privacy: .private)")
+    }
+}
 
 /// Writes private app data atomically with owner-only directory and file permissions.
 enum PrivateFileStore {
+    static func syncDirectory(_ directory: URL) throws {
+        // This fault is deliberately after rename so callers cannot mistake a
+        // visible file for a durably committed generation.
+        if let fault = getenv("BOOP_FAULT"), String(cString: fault) == "fail-directory-fsync" {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        }
+        let descriptor = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { Darwin.close(descriptor) }
+        guard Darwin.fsync(descriptor) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+
     static func secureDirectory(_ directory: URL) throws {
         try FileManager.default.createDirectory(
             at: directory,
@@ -37,5 +76,6 @@ enum PrivateFileStore {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        try syncDirectory(directory)
     }
 }

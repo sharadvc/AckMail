@@ -4,7 +4,7 @@ import Foundation
 /// can interrupt or fail individual writes without touching a user's files.
 protocol SyncSnapshotStorage {
     func write(_ data: Data, to url: URL) throws
-    func removeLegacyIfPresent(_ url: URL)
+    func removeLegacyIfPresent(_ url: URL) throws
 }
 
 struct PrivateSyncSnapshotStorage: SyncSnapshotStorage {
@@ -12,21 +12,9 @@ struct PrivateSyncSnapshotStorage: SyncSnapshotStorage {
         try PrivateFileStore.writeAtomically(data, to: url)
     }
 
-    func removeLegacyIfPresent(_ url: URL) {
+    func removeLegacyIfPresent(_ url: URL) throws {
         if FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.removeItem(at: url)
         }
-    }
-}
-
-enum SyncSnapshotPersistence {
-    static func write(cache: Data, validity: Data?, watermark: Data?,
-                      cacheURL: URL, legacyURL: URL, validityURL: URL, watermarkURL: URL,
-                      storage: SyncSnapshotStorage) {
-        if (try? storage.write(cache, to: cacheURL)) != nil {
-            storage.removeLegacyIfPresent(legacyURL)
-        }
-        if let validity { try? storage.write(validity, to: validityURL) }
-        if let watermark { try? storage.write(watermark, to: watermarkURL) }
     }
 }

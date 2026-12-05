@@ -222,6 +222,9 @@ final class AppModel: ObservableObject {
     @Published var sending = false
     @Published var draftError: String?
     @Published var actionError: String?
+    @Published private(set) var storageWarning: String?
+    private var lastReportedIndexFailure: StorageFailure?
+    private var lastReportedBodyFailure: StorageFailure?
     @Published private(set) var actionNotice: String?
     @Published private(set) var workingMessageIDs: Set<String> = []
     @Published private(set) var pendingMoveIDs: Set<String> = []
@@ -759,7 +762,7 @@ final class AppModel: ObservableObject {
             if !benchmarkIsolation {
                 await MainActor.run { [weak self] in
                     guard let self, self.uidValidities == validitySnapshot, self.mailboxInvalidations.isEmpty,
-                          LocalSearchIndex.shared.indexedCount + 50 < allOrganizable.count,
+                          (LocalSearchIndex.shared.lastFailure != nil || LocalSearchIndex.shared.indexedCount + 50 < allOrganizable.count),
                           !LocalSearchIndex.shared.backfillProgress.active else { return }
                     LocalSearchIndex.shared.indexBatch(allOrganizable)
                 }
@@ -1215,6 +1218,14 @@ final class AppModel: ObservableObject {
             confirmedMoveUntil = confirmedMoveUntil.filter { $0.value > now }
         }
         if !scheduled.isEmpty { Task { await sendDue() } }
+        if !benchmarkIsolation, let failure = LocalSearchIndex.shared.lastFailure, failure != lastReportedIndexFailure {
+            lastReportedIndexFailure = failure
+            surfaceStorageFailure(failure)
+        }
+        if let failure = OfflineBodyStore.lastFailure, failure != lastReportedBodyFailure {
+            lastReportedBodyFailure = failure
+            surfaceStorageFailure(failure)
+        }
         guard !cacheLoading else { return }
         if !snoozed.isEmpty { wakeDue() }
         if !followUpReminders.isEmpty { Task { await checkDueFollowUps() } }
@@ -1238,8 +1249,28 @@ final class AppModel: ObservableObject {
     private func save() {
         let snapshot = accounts
         let url = Self.storeURL
-        metadataWriteQueue.async {
-            if let d = try? JSONEncoder().encode(snapshot) { try? PrivateFileStore.writeAtomically(d, to: url) }
+        metadataWriteQueue.async { [weak self] in
+            do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(snapshot), to: url) }
+            catch {
+                let failure = StorageFailure(.accountSettings, error: error)
+                StorageDiagnostics.record(failure)
+                DispatchQueue.main.async { [weak self] in self?.surfaceStorageFailure(failure) }
+            }
+        }
+    }
+
+    private func surfaceStorageFailure(_ failure: StorageFailure) {
+        storageWarning = failure.localizedDescription
+        actionError = failure.localizedDescription
+    }
+
+    private func saveOfflineBody(_ raw: Data, for message: MailMessage) {
+        bodyWriteQueue.async { [weak self] in
+            do { try OfflineBodyStore.write(raw, for: message.id, accountID: message.accountID) }
+            catch {
+                let failure = (error as? StorageFailure) ?? StorageFailure(.offlineBody, error: error)
+                DispatchQueue.main.async { [weak self] in self?.surfaceStorageFailure(failure) }
+            }
         }
     }
 
@@ -1262,7 +1293,7 @@ final class AppModel: ObservableObject {
                     let snapshot = SyncWriteAheadJournal.Snapshot(cache: MailCacheBinaryCodec.encode(cacheSnapshot),
                         validity: try JSONEncoder().encode(validitySnapshot), watermark: try JSONEncoder().encode(watermarkSnapshot))
                     try SyncWriteAheadJournal.commit(snapshot, in: directory, storage: PrivateSyncSnapshotStorage())
-                    PrivateSyncSnapshotStorage().removeLegacyIfPresent(legacyCacheURL)
+                    try PrivateSyncSnapshotStorage().removeLegacyIfPresent(legacyCacheURL)
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         self.committedUIDValidities = validitySnapshot
@@ -1274,9 +1305,9 @@ final class AppModel: ObservableObject {
                         }
                     }
                 } catch {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.actionError = "Could not save mail sync state. Restart after resolving the storage problem."
-                    }
+                    let failure = StorageFailure(.accountSettings, error: error)
+                    StorageDiagnostics.record(failure)
+                    DispatchQueue.main.async { [weak self] in self?.surfaceStorageFailure(failure) }
                 }
             }
         }
@@ -1445,7 +1476,8 @@ final class AppModel: ObservableObject {
     }
 
     func removeAccount(_ a: Account) {
-        OfflineBodyStore.remove(accountID: a.id)
+        do { try OfflineBodyStore.remove(accountID: a.id) }
+        catch { surfaceStorageFailure((error as? StorageFailure) ?? StorageFailure(.offlineBody, error: error)) }
         let accountMessagePrefix = a.id.uuidString + "-"
         let cachedMessageIDs = parsedBodyCache.keys.filter { $0.hasPrefix(accountMessagePrefix) }
         for messageID in cachedMessageIDs { parsedBodyCache[messageID] = nil; parsedBodyMessageIDs[messageID] = nil }
@@ -1545,8 +1577,10 @@ final class AppModel: ObservableObject {
         let index = LocalSearchIndex(dbURL: Self.storeURL.deletingLastPathComponent().appendingPathComponent("probe.sqlite"))
         index.upsertBatchSync([message, archived, cache[other.id]!["INBOX"]![1]!])
         index.updateBodySync(id: message.id, bodyText: "staleepochmarker", hasAttachment: 0, attachmentNames: "", attachmentText: "")
-        OfflineBodyStore.write(Data("old-body".utf8), for: message.id, accountID: account.id)
-        OfflineBodyStore.write(Data("archive-body".utf8), for: archived.id, accountID: account.id)
+        do {
+            try OfflineBodyStore.write(Data("old-body".utf8), for: message.id, accountID: account.id)
+            try OfflineBodyStore.write(Data("archive-body".utf8), for: archived.id, accountID: account.id)
+        } catch { return ["fixture_write_succeeded": false] }
         startBackfill(account)
         for _ in 0..<500 where backfillTasks[account.id] != nil || loading {
             try? await Task.sleep(for: .milliseconds(10))
@@ -1874,7 +1908,7 @@ final class AppModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     guard OfflineBodyStore.matches(result.raw, expectedMessageID: message.messageID) else { continue }
                     self.rememberParsedBody(result.parsed, for: message)
-                    self.bodyWriteQueue.async { OfflineBodyStore.write(result.raw, for: message.id, accountID: message.accountID) }
+                    self.saveOfflineBody(result.raw, for: message)
                 }
             }
         }
@@ -2433,7 +2467,7 @@ final class AppModel: ObservableObject {
         // Fast path: SQLite FTS5 local search (<100ms across 47k+ messages, zero main-thread blocking).
         let fts = await LocalSearchIndex.shared.search(query: query, accountID: scope, limit: 200)
         guard !Task.isCancelled, searchGeneration == generation else { return }
-        if !fts.messageIDs.isEmpty {
+        if LocalSearchIndex.shared.lastFailure == nil, !fts.messageIDs.isEmpty {
             let hits = fts.messageIDs.compactMap { self.message($0) }
             if !hits.isEmpty {
                 searchResults = hits
@@ -2592,7 +2626,7 @@ final class AppModel: ObservableObject {
                         throw MailError("The message identity changed. Refresh this mailbox and open it again.")
                     }
                     guard ticket.isCurrent, readerGeneration == generation, detail == .message(m.id) else { return }
-                    bodyWriteQueue.async { OfflineBodyStore.write(result.raw, for: m.id, accountID: m.accountID) }
+                    saveOfflineBody(result.raw, for: m)
                     rememberParsedBody(result.parsed, for: m)
                     body = result.parsed
                     bodyLoading = false
@@ -3252,7 +3286,12 @@ final class AppModel: ObservableObject {
     }
 
     private func saveScheduled() {
-        if let d = try? JSONEncoder().encode(scheduled) { try? PrivateFileStore.writeAtomically(d, to: Self.scheduleURL) }
+        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(scheduled), to: Self.scheduleURL) }
+        catch {
+            let failure = StorageFailure(.sendQueue, error: error)
+            StorageDiagnostics.record(failure)
+            surfaceStorageFailure(failure)
+        }
     }
 
     private var sendingDue = false
@@ -3803,7 +3842,7 @@ extension AppModel {
         }
         guard uidValidities[account.id]?[message.mailbox] == validity,
               mailboxInvalidations[account.id]?.contains(message.mailbox) != true else { throw MailError("The mailbox changed while fetching this message.") }
-        if result.1 { bodyWriteQueue.async { OfflineBodyStore.write(result.0, for: message.id, accountID: message.accountID) } }
+        if result.1 { saveOfflineBody(result.0, for: message) }
         return result.0
     }
 

@@ -12,3 +12,7 @@ for name in ('App.swift', 'SelfTest.swift', 'LabelDump.swift'):
         if 'print(' in line and 'PrivacySafeDiagnostic.error(' not in line:
             assert not re.search(r'error(?:\.localizedDescription)?[})]|m\.(?:subject|preview|sender|fromAddr)|b\.(?:text|html)', line[line.index('print('):]), (name, line)
 print('Privacy-safe diagnostic sinks passed')
+
+for line in (root/'Sources/Boop/PrivateFileStore.swift').read_text().splitlines():
+    if 'logger.error(' in line:
+        assert 'failure.area.rawValue' in line and 'failure.code' in line and 'privacy: .public' not in line

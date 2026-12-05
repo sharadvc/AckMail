@@ -26,6 +26,10 @@ This file records deferred scope and external verification. Tier 1 security or d
 - Medium — Older backups that copied encrypted assistant history require the original history Keychain key during import. Import on the original Mac and create a new portable export before retiring that Mac. Never delete the original encrypted file/backup when import is refused.
 - Medium — Exported and staged backup archives contain private text without encryption. Store them only on encrypted/protected storage, remove unneeded copies, and do not share them casually. Installed assistant history is encrypted with a local Keychain key.
 
+- Low — Backup exports are limited to 100,000,000 bytes. Reduce local history/drafts or, with AckMail quit, retain a protected copy of the application data directory instead.
+- Medium — Restore recovery archives retain newer local data and are not automatically deleted. They are private but unencrypted archives; verify the restored state before removing them, and keep them on protected storage.
+- Low — Storage warnings remain visible after a recovered write. Resolve the storage issue and restart to clear the retained warning; a successful retry is independently checked before sync state advances.
+
 ## External acceptance requiring a human
 
 - Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.

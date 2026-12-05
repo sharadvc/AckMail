@@ -22,6 +22,7 @@ enum SyncWriteAheadJournal {
         try storage.write(data, to: journal)
         try apply(snapshot, in: directory, storage: storage)
         try FileManager.default.removeItem(at: journal)
+        try PrivateFileStore.syncDirectory(directory)
     }
 
     static func recover(in directory: URL, storage: SyncSnapshotStorage) throws {
@@ -30,6 +31,7 @@ enum SyncWriteAheadJournal {
         let snapshot = try PropertyListDecoder().decode(Snapshot.self, from: Data(contentsOf: journal))
         try apply(snapshot, in: directory, storage: storage)
         try FileManager.default.removeItem(at: journal)
+        try PrivateFileStore.syncDirectory(directory)
     }
 
     private static func apply(_ snapshot: Snapshot, in directory: URL,

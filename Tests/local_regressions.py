@@ -56,7 +56,7 @@ def with_fixture(script, ports, test):
             fixture.wait(timeout=5)
 
 
-for flag in ('--featuretest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase6test', '--phase7test', '--chatcancellationtest'):
+for flag in ('--featuretest', '--ftstest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase6test', '--phase7test', '--chatcancellationtest'):
     run([BINARY, flag])
 run([BINARY, '--acptest', str(Path('Tests/acp_mock.py').resolve())])
 run([BINARY, '--clitest', str(Path('Tests/cli_mock.py').resolve())])
@@ -80,6 +80,8 @@ run([sys.executable, '-B', 'Tests/tls_security_test.py'])
 run([sys.executable, '-B', 'Tests/network_deadlines_test.py'])
 run([sys.executable, '-B', 'Tests/html_corpus_test.py'])
 run([sys.executable, '-B', 'Tests/credential_storage_test.py'])
+run([sys.executable, '-B', 'Tests/storage_integrity_test.py'])
+run([sys.executable, '-B', 'Tests/backup_recovery_test.py'])
 run([sys.executable, 'Tests/oauth_redirect_test.py'])
 run([sys.executable, 'Tests/oauth_refresh_test.py'])
 run([sys.executable, 'Tests/scheduled_mock_test.py'])

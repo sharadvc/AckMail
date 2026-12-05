@@ -15,7 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var restoreError: String?
     override init() {
         do { try BackupRestore.applyPending() }
-        catch { restoreError = error.localizedDescription }
+        catch {
+            let failure = (error as? StorageFailure) ?? StorageFailure(.backupRestore, error: error)
+            StorageDiagnostics.record(failure)
+            restoreError = failure.localizedDescription
+        }
         model = AppModel()
         super.init()
     }

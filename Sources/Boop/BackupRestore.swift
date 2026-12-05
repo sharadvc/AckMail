@@ -36,7 +36,9 @@ import Darwin
         }
         let values = (defaults.persistentDomain(forName: domain) ?? [:]).filter { allowed($0.key) }
         let preferences = try PropertyListSerialization.data(fromPropertyList: values, format: .binary, options: 0)
-        return try JSONEncoder().encode(Archive(version: 1, files: files, preferences: preferences))
+        let archive = try JSONEncoder().encode(Archive(version: 1, files: files, preferences: preferences))
+        guard archive.count <= 100_000_000 else { throw MailError("Backup exceeds the 100 MB import limit. Reduce local drafts/history or copy the app data folder manually.") }
+        return archive
     }
 
     private static func historyPlaintext(_ data: Data) throws -> Data {
@@ -81,6 +83,7 @@ import Darwin
         try handle.synchronize()
         try handle.close()
         guard rename(temp.path, url.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        try PrivateFileStore.syncDirectory(url.deletingLastPathComponent())
     }
 
     /// Called before the model and scheduler start. Restored scheduled mail needs review.
@@ -109,6 +112,14 @@ import Darwin
             let url = directory.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: url.path) { previous[name] = try Data(contentsOf: url) }
         }
+        // Preserve the before-image durably before the first replacement. A
+        // process kill cannot run the in-memory rollback below. Keep this copy
+        // until the user verifies the restore and removes it intentionally.
+        let oldValues = (defaults.persistentDomain(forName: domain) ?? [:]).filter { allowed($0.key) }
+        let oldPreferences = try PropertyListSerialization.data(fromPropertyList: oldValues, format: .binary, options: 0)
+        let beforeImage = Archive(version: 1, files: previous, preferences: oldPreferences)
+        let recovery = directory.appendingPathComponent("restore-recovery-\(UUID().uuidString).json")
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode(beforeImage), to: recovery)
         do {
             for name in names {
                 let url = directory.appendingPathComponent(name)
@@ -118,14 +129,19 @@ import Darwin
         } catch {
             for name in names {
                 let url = directory.appendingPathComponent(name)
-                if let data = previous[name] { try? PrivateFileStore.writeAtomically(data, to: url) }
-                else { try? FileManager.default.removeItem(at: url) }
+                do {
+                    if let data = previous[name] { try PrivateFileStore.writeAtomically(data, to: url) }
+                    else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                } catch { StorageDiagnostics.record(StorageFailure(.backupRestore, error: error)) }
             }
-            throw error
+            let failure = StorageFailure(.backupRestore, error: error)
+            StorageDiagnostics.record(failure)
+            throw failure
         }
         for key in (defaults.persistentDomain(forName: domain) ?? [:]).keys where allowed(key) { defaults.removeObject(forKey: key) }
         for (key, value) in values { defaults.set(value, forKey: key) }
         try FileManager.default.removeItem(at: pending)
+        try PrivateFileStore.syncDirectory(directory)
     }
 
     static func selfTest() throws {

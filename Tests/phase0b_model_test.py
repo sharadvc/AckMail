@@ -133,6 +133,10 @@ class ModelTests(unittest.TestCase):
         with fixture(101, 0) as slow, fixture(100, 0) as fast:
             self.run_scenario('watermark', slow, fast)
 
+    def test_directory_sync_failure_keeps_generation_unverified(self):
+        with fixture(101, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('directory-sync-failure', slow, fast)
+
     def test_missing_fetch_does_not_advance_cursor(self):
         with fixture(101, 0) as slow, fixture(100, 0) as fast:
             slow.omit_headers = True

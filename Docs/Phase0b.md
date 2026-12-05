@@ -128,3 +128,7 @@ The container setup follows Dovecot's [Docker instructions](https://doc.dovecot.
 The final run passed all six cases after using the AppModel reset seam. The release build completed without warnings. The full local regression suite and the first-use plus both UIDVALIDITY model regressions passed. No application failure was found during this live verification. Initial container setup rejected plaintext authentication until the fixture-only auth setting was enabled.
 
 Docker, Colima and Lima command-line tools were installed for this verification. The dedicated Colima profile and all its container data were deleted afterward.
+
+## rc1 storage verification (2026-12-05)
+
+`Tests/storage_integrity_test.py` passed private-file post-rename fsync fault injection, typed offline-write failure without a false cache hit, SQLite read-only and mid-batch rollback/retry, and standalone existing-schema migration backup checks. `ModelTests.test_failed_snapshot_keeps_cursor_and_recovers_on_launch` and `ModelTests.test_directory_sync_failure_keeps_generation_unverified` passed against loopback IMAP fixtures. The latter preserves an unverified first-use generation and unset watermark until a successful durable retry. All seven journal crash/failure tests passed. `Tests/backup_recovery_test.py` SIGKILLs the production restore function after its first replacement and proves the retained owner-only before-image restores newer local settings and an unsent draft. These are local/mock results, not provider certification.

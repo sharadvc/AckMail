@@ -14,7 +14,7 @@ struct FaultStorage: SyncSnapshotStorage {
             kill(getpid(), SIGKILL)
         }
     }
-    func removeLegacyIfPresent(_ url: URL) { base.removeLegacyIfPresent(url) }
+    func removeLegacyIfPresent(_ url: URL) throws { try base.removeLegacyIfPresent(url) }
 }
 
 @main
@@ -32,5 +32,18 @@ struct Driver {
         SyncSnapshotPersistence.write(cache: new, validity: new, watermark: new,
             cacheURL: urls[0], legacyURL: directory.appendingPathComponent("legacy"),
             validityURL: urls[1], watermarkURL: urls[2], storage: FaultStorage())
+    }
+}
+
+// Historical intentionally non-atomic baseline, never compiled into the app.
+enum SyncSnapshotPersistence {
+    static func write(cache: Data, validity: Data?, watermark: Data?,
+                      cacheURL: URL, legacyURL: URL, validityURL: URL, watermarkURL: URL,
+                      storage: SyncSnapshotStorage) {
+        if (try? storage.write(cache, to: cacheURL)) != nil {
+            try? storage.removeLegacyIfPresent(legacyURL)
+        }
+        if let validity { try? storage.write(validity, to: validityURL) }
+        if let watermark { try? storage.write(watermark, to: watermarkURL) }
     }
 }

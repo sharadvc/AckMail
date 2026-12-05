@@ -11,6 +11,16 @@ enum OfflineBodyStore {
         cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
+    private static var _lastFailure: StorageFailure?
+    static var lastFailure: StorageFailure? {
+        writeLock.lock(); defer { writeLock.unlock() }
+        return _lastFailure
+    }
+    private static func recordFailureLocked(_ error: Error) {
+        let failure = StorageFailure(.offlineBody, error: error)
+        _lastFailure = failure
+        StorageDiagnostics.record(failure)
+    }
     private static var removedAccounts = Set<UUID>()
     private static let perMessageLimit = 12 * 1024 * 1024
     private static let totalLimit = 200 * 1024 * 1024
@@ -30,17 +40,17 @@ enum OfflineBodyStore {
     // copies, so discard the unscoped cache once and scope all future data by account.
     private static let removeLegacyUnscopedCache: Void = {
         let root = rootDirectory
-        try? PrivateFileStore.secureDirectory(root)
+        do { try PrivateFileStore.secureDirectory(root) } catch { recordFailureLocked(error) }
         guard let files = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         for file in files where file.lastPathComponent.range(of: #"^[0-9a-f]{64}\.eml$"#, options: .regularExpression) != nil {
-            try? FileManager.default.removeItem(at: file)
+            do { try FileManager.default.removeItem(at: file) } catch { recordFailureLocked(error) }
         }
     }()
 
     private static func directory(for accountID: UUID) -> URL {
         _ = removeLegacyUnscopedCache
         let directory = rootDirectory.appendingPathComponent(accountID.uuidString, isDirectory: true)
-        try? PrivateFileStore.secureDirectory(directory)
+        do { try PrivateFileStore.secureDirectory(directory) } catch { recordFailureLocked(error) }
         return directory
     }
 
@@ -82,11 +92,15 @@ enum OfflineBodyStore {
         return FileManager.default.fileExists(atPath: url(for: messageID, accountID: accountID).path)
     }
 
-    static func remove(accountID: UUID) {
+    static func remove(accountID: UUID) throws {
         writeLock.lock(); defer { writeLock.unlock() }
         removedAccounts.insert(accountID)
         memoryCache.removeAllObjects()
-        try? FileManager.default.removeItem(at: directory(for: accountID))
+        let path = directory(for: accountID)
+        if FileManager.default.fileExists(atPath: path.path) {
+            do { try FileManager.default.removeItem(at: path) }
+            catch { recordFailureLocked(error); throw StorageFailure(.offlineBody, error: error) }
+        }
     }
 
     static func invalidate(messageIDs: Set<String>, accountID: UUID) throws {
@@ -107,31 +121,35 @@ enum OfflineBodyStore {
         return actual.caseInsensitiveCompare(expectedMessageID.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
     }
 
-    static func write(_ data: Data, for messageID: String, accountID: UUID) {
+    static func write(_ data: Data, for messageID: String, accountID: UUID) throws {
         guard !data.isEmpty, data.count <= perMessageLimit else { return }
         writeLock.lock(); defer { writeLock.unlock() }
         guard !removedAccounts.contains(accountID) else { return }
-        memoryCache.setObject(data as NSData, forKey: memoryKey(messageID, accountID: accountID), cost: data.count)
         let file = url(for: messageID, accountID: accountID)
         do {
             try PrivateFileStore.writeAtomically(data, to: file)
-            prune(in: directory(for: accountID), except: file)
-        } catch { }
+            try prune(in: directory(for: accountID), except: file)
+            memoryCache.setObject(data as NSData, forKey: memoryKey(messageID, accountID: accountID), cost: data.count)
+            _lastFailure = nil
+        } catch {
+            recordFailureLocked(error)
+            throw StorageFailure(.offlineBody, error: error)
+        }
     }
 
-    private static func prune(in directory: URL, except newest: URL) {
-        guard let files = try? FileManager.default.contentsOfDirectory(
+    private static func prune(in directory: URL, except newest: URL) throws {
+        let files = try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
-        ) else { return }
-        let records = files.compactMap { file -> (URL, Date, Int)? in
-            guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
-                  let date = values.contentModificationDate, let size = values.fileSize else { return nil }
+        )
+        let records = try files.compactMap { file -> (URL, Date, Int)? in
+            let values = try file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            guard let date = values.contentModificationDate, let size = values.fileSize else { return nil }
             return (file, date, size)
         }
         var total = records.reduce(0) { $0 + $1.2 }
         for record in records.sorted(by: { $0.1 < $1.1 }) where total > totalLimit {
             guard record.0 != newest else { continue }
-            try? FileManager.default.removeItem(at: record.0)
+            try FileManager.default.removeItem(at: record.0)
             total -= record.2
         }
     }
