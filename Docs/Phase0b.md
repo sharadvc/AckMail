@@ -1,4 +1,4 @@
-# Phase 0b evidence (incomplete)
+# Historical Phase 0b baseline and current sync verification
 
 Branch: `wip/pre-sync-overhaul`. The table records the Phase 0b baseline. The user subsequently approved Phase 1. See the verification notes below for later behavior.
 
@@ -34,23 +34,25 @@ Branch: `wip/pre-sync-overhaul`. The table records the Phase 0b baseline. The us
 - `python3 Tests/phase0b_capability_test.py` passed against changing pre/post-auth capability advertisements, with and without ENABLE.
 - `.build/release/AckMail --ftstest` passed repeated UID batch replay through two independently opened SQLite writers; metadata and FTS each retained two rows for two identities.
 
-## Scenario verdicts
+## Historical scenario verdicts
+
+These rows preserve the pre-fix baseline. Phase 0b is closed. Phase 1 is approved. Current release acceptance is tracked in V1_Checklist.md.
 
 | Scenario | Verdict | Executed evidence / limits |
 | --- | --- | --- |
-| a: old flags | FAIL, limited scope | `phase0b_old_flag_test.py`: normal IMAPSession.sync omits old UID 1's changed read flag at 100, 5k, 50k. Other flag types/directions and eventual AppModel reconciliation are unverified. |
-| b: remote expunge/move | FAIL, limited scope | `phase0b_model_test.py::test_empty_mailbox_removes_ghosts`: cached messages survive normal refresh after server mailbox becomes empty. Background backfill convergence and nonempty remote moves remain unverified. |
-| c: UIDVALIDITY across stores | FAIL, limited scope | `phase0b_model_test.py::test_uidvalidity_invalidates_all_stores`: after reset to an empty synthetic mailbox, affected inbox cache was cleared in memory and on disk, but its FTS/index row and offline body remained. The other synthetic account/folder survived. Refetch, duplicate prevention, and crash atomicity remain unverified. |
-| d: crash/write failure | FAIL, limited scope | `phase0b_snapshot_fault_test.py`: actual snapshot writer leaves mixed generations after SIGKILL following cache or validity writes; injected cache/validity failure allows later watermark write. Normal-write control and kill after final write pass. App relaunch/index/offline body convergence unverified. |
+| a: old flags | HISTORICAL FAIL — SUPERSEDED | `phase0b_old_flag_test.py`: normal IMAPSession.sync omits old UID 1's changed read flag at 100, 5k, 50k. Other flag types/directions and eventual AppModel reconciliation are unverified.  Current evidence: phase0b_old_flag_test.py; 0374750. |
+| b: remote expunge/move | HISTORICAL FAIL — SUPERSEDED | `phase0b_model_test.py::test_empty_mailbox_removes_ghosts`: cached messages survive normal refresh after server mailbox becomes empty. Background backfill convergence and nonempty remote moves remain unverified.  Current evidence: test_empty_mailbox_removes_ghosts; 0374750. |
+| c: UIDVALIDITY across stores | HISTORICAL FAIL — SUPERSEDED | `phase0b_model_test.py::test_uidvalidity_invalidates_all_stores`: after reset to an empty synthetic mailbox, affected inbox cache was cleared in memory and on disk, but its FTS/index row and offline body remained. The other synthetic account/folder survived. Refetch, duplicate prevention, and crash atomicity remain unverified.  Current evidence: test_uidvalidity_invalidates_all_stores; 0374750. |
+| d: crash/write failure | HISTORICAL FAIL — SUPERSEDED | `phase0b_snapshot_fault_test.py`: actual snapshot writer leaves mixed generations after SIGKILL following cache or validity writes; injected cache/validity failure allows later watermark write. Normal-write control and kill after final write pass. App relaunch/index/offline body convergence unverified.  Current evidence: phase1_journal_test.py; 0374750. |
 | e: partial literal | PASS, limited scope | `backfill_mid_literal_test.py`: truncated literal rejected; fresh backfill retrieves all 235 fixture messages. App persistence and automatic retry unverified. |
-| f: overlapping refreshes/accounts | FAIL / PASS, limited scope | `test_fast_account_is_not_deferred` fails: global loading gate defers fast account behind slow account. `test_same_folder_refreshes_are_serial` passes: ten overlapping requests produce at most two serialized rounds. Background sync/action overlap remains unverified. |
+| f: overlapping refreshes/accounts | HISTORICAL FAIL / PASS — SUPERSEDED | `test_fast_account_is_not_deferred` fails: global loading gate defers fast account behind slow account. `test_same_folder_refreshes_are_serial` passes: ten overlapping requests produce at most two serialized rounds. Background sync/action overlap remains unverified.  Current evidence: test_fast_account_is_not_deferred; 0374750. |
 | g: silent IDLE death | PASS, limited scope | `test_silent_idle_is_reconnected_within_two_minutes`: loopback server kept the IDLE connection open and silent; a new IDLE began after 75.06 seconds (threshold 120 seconds). The final model status was `Live updates`; status throughout the outage and actual NAT behavior remain unverified. |
-| h: wake/network coalescing | FAIL, limited scope | `test_wake_burst_catches_up_once`: ten calls to the actual model catch-up method produce two refresh rounds, rather than the specified one. NSWorkspace/NWPathMonitor event delivery itself is unverified. |
+| h: wake/network coalescing | HISTORICAL FAIL — SUPERSEDED | `test_wake_burst_catches_up_once`: ten calls to the actual model catch-up method produce two refresh rounds, rather than the specified one. NSWorkspace/NWPathMonitor event delivery itself is unverified.  Current evidence: test_wake_burst_catches_up_once; 0374750. |
 | i: duplicate replay | PASS, limited scope | FTS self-test replays identical batches through two independently opened writer connections and checks row counts plus grouped identity uniqueness. Does not establish correctness across UIDVALIDITY resets or all writer schedules. |
 
 The persistence seam preserves the existing write sequence/error handling in `SyncSnapshotPersistence.swift`; only its isolated test driver responds to BOOP_FAULT. It does not yet isolate index/offline body storage or provide whole-app fault injection.
 
-The AppModel fixture uses benchmark isolation (no live index or background mail), temporary snapshot persistence, synthetic accounts and an injected password. Empty-folder deletion fails because `IMAPSession.sync` returns an empty flag map for zero EXISTS (`IMAP.swift:311`), while `AppModel.apply` only removes missing UIDs when that map has a min/max range (`AppModel.swift:1875`). The cross-account test fails at the global loading gate (`AppModel.swift:1514`). Wake bursts set pendingRefresh, causing an additional unscoped refresh at completion (`AppModel.swift:1610`). These are current line numbers and will shift as code changes.
+The AppModel fixture uses benchmark isolation (no live index or background mail), temporary snapshot persistence, synthetic accounts and an injected password. Empty-folder deletion fails because `IMAPSession.sync` returns an empty flag map for zero EXISTS (`IMAP.swift:311`), while `AppModel.apply` only removes missing UIDs when that map has a min/max range (`AppModel.swift:1875`). The cross-account test fails at the global loading gate (`AppModel.swift:1514`). Wake bursts set pendingRefresh, causing an additional unscoped refresh at completion (`AppModel.swift:1610`). These are historical source references and descriptions, superseded by the tests above.
 
 ## Headless refresh samples
 

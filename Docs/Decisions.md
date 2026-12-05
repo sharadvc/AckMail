@@ -1,0 +1,13 @@
+# Release decisions
+
+## Distribution
+
+AckMail 1.0.0-rc1 build 2 is distributed directly using the local Apple Development signing identity, with ad-hoc fallback when unavailable. The release is intentionally un-notarized. Packaging performs signature integrity checks only.
+
+## Scope and safe failure
+
+Tier 1 is the release scope. Deferred items are listed in KNOWN_LIMITATIONS.md and are not implementation work for this release. An uncertain mutation is refused with a visible error and preserved state. An unavailable external certification is recorded without blocking independent work.
+
+## Existing approvals
+
+Phase 0b is closed and Phase 1 is approved. Architectural changes requiring new dependencies or App Sandbox changes still require the user's decision. Routine implementation choices follow safe refusal, preservation and surfaced errors.

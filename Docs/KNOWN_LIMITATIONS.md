@@ -1,0 +1,31 @@
+# Known limitations for 1.0.0-rc1
+
+This file records deferred scope and external verification. Tier 1 security or data-loss blockers must be fixed before release.
+
+| Deferred item | Severity / visible consequence | Workaround |
+| --- | --- | --- |
+| Durable offline mutation outbox | Medium. Offline move/flag actions are not replayed automatically. | Reconnect, refresh and repeat a refused action after checking current state. |
+| CONDSTORE/QRESYNC delta sync | Medium. Large mailboxes require more synchronization traffic. | Allow initial/background reconciliation to finish. |
+| Per-folder coordinator refactor | Medium. Concurrency remains guarded by existing snapshots and epochs. | Refresh after a refused stale action. |
+| SQLite as UI source of truth | Low. Header snapshots remain in memory. | Use supported mailbox sizes and current search. |
+| UNIQUE constraint migration | Low. Identity relies on deterministic account/mailbox/UID IDs. | Refresh/rebuild the search index if results appear stale. |
+| Cross-store atomic journal | Medium. Search/body caches are disposable and not one transaction with headers. | Refresh the mailbox after interrupted maintenance. |
+| Full HTML allowlist parser | Medium. CSP and corpus-tested filtering are the release controls. | Keep remote images disabled. A demonstrated corpus bypass must be fixed. |
+| Gmail OAuth | Medium. Gmail connection uses an app password. | Enable provider two-factor authentication and create an app password. |
+| Hosted push | Low. Live updates require the app to run. | Keep AckMail open. |
+| App Sandbox / App Store | Medium. Direct app has ordinary user-process access. | Use the signed build from a trusted source and restrict integrations. |
+| Notarization | Medium. macOS can warn on downloaded copies. | Follow Install.md and verify the published checksum/source. |
+| Automatic updater | Low. Updates require manual installation. | Use Check for updates and replace the app manually. |
+| Remappable shortcuts | Low. Built-in shortcuts are fixed. | Use the existing command palette and menu shortcuts. |
+| Instruments-dependent performance work | Medium. Interactive performance targets are not certified. | Use current supported workflows; collect a sample for reproducible stalls. |
+| Full localization polish | Low. Some language/catalog coverage is incomplete. | Select English or a supported completed language. |
+
+## External acceptance requiring a human
+
+- Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.
+- Outlook refresh/revocation. Sign into a dedicated Outlook account, then revoke that account's app consent. The agent will run the scoped token-expiry/revocation regression harness once dedicated credentials exist. No command is currently available that safely selects only a supplied certification account.
+- Real SMTP delivery. Supply a dedicated sender and a controlled recipient, then authorize a synthetic delivery. The agent will run a dedicated sender/recipient certification harness. The local command `python3 -B Tests/scheduled_mock_test.py` covers loopback submission only.
+- Full Xcode/Instruments. Install Xcode, select it with `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`, and accept its license. The agent will run `xcrun xctrace list templates` before selecting the recorded performance workload.
+- VoiceOver. Enable VoiceOver with Command-F5 and traverse accounts, list, reader, composer, Settings and AckAI using the keyboard. Report unlabeled or unreachable controls. The agent will run the local accessibility audit and reproduce reported controls when available.
+
+External certification remains unverified. No personal account is authorized for mutation by this checklist.

@@ -1,6 +1,6 @@
 # Performance investigation (in progress)
 
-Baseline branch: `perf-baseline`, commit `7453260`. Measurements must use `./build.sh` release builds. No performance fixes have been accepted yet.
+Baseline branch: `perf-baseline`, commit `7453260`. Use reproducible release-build measurements at the recorded commit. Compare equivalent fixtures and cache states, and record accepted changes with their validation beside the baseline.
 
 | Metric | Baseline | After |
 |---|---:|---:|

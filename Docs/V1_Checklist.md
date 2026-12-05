@@ -1,0 +1,41 @@
+# AckMail 1.0.0-rc1 release checklist
+
+Target build 2. Phase 0b is closed and Phase 1 is approved. Resume at the next unchecked Tier 1 item. Each implementation slice requires a failing regression, release build, local regressions and a commit. Acceptance means safe refusal and preserved data, honest limitations, green checks and a locally signed artifact. Distribution uses Apple Development or ad-hoc signing.
+
+## Tier 1
+
+- [x] 1 Documentation scope and historical evidence — v1_docs_test.py; release build and local regressions passed
+- [ ] 2a Privacy-safe logging and diagnostics
+- [ ] 2b Explicit insecure TLS consent, persistent indicator and certificate rejection tests
+- [ ] 2c OAuth and AI streaming deadlines and output bounds
+- [ ] 2d HTML attack corpus and fixes
+- [ ] 2e Credential audit, backup warning and FileVault guidance
+- [ ] 3a Surfaced persistence/index errors and directory fsync
+- [ ] 3b Complete mutation guards and visible refusal
+- [ ] 3c Partial COPY/STORE/EXPUNGE safe retry
+- [ ] 3d Capability-stripped Dovecot and ambiguous undo refusal
+- [ ] 3e Answered/deleted/keyword flag reconciliation and empty expunge
+- [ ] 4a Force-unwrap review
+- [ ] 4b Malformed IMAP/literal table and fuzz tests
+- [ ] 5a Wake burst coalescing regression
+- [ ] 5b IDLE backoff, polling suppression and honest status
+- [ ] 6a Clean release compilation with zero warnings
+- [ ] 6b CI build, local regression and Rust workflow
+- [ ] 6c Signed bundle, plist, core and headless checks
+- [ ] 6d Signed ZIP and SHA-256 checksum
+- [ ] 6e Installation documentation
+- [ ] 6f Release/support documentation and privacy-safe diagnostics
+- [ ] 6g Version 1.0.0-rc1 build 2 and releases menu link
+
+## Tier 2
+
+Start only after all Tier 1 items are committed.
+
+- [ ] Recipient autocomplete
+- [ ] Notification Center delivery
+- [ ] Accessibility label pass
+- [ ] Sync empty/loading/error states
+
+## Verification ledger
+
+Each checked item must name its regression or commit below. Outstanding external certification is collected in KNOWN_LIMITATIONS.md and does not block independent implementation.
