@@ -33,6 +33,8 @@ class Handler(socketserver.StreamRequestHandler):
             elif command.startswith('UID MOVE 1 '):
                 if self.server.copyuid:
                     reply = 'OK [COPYUID 9 1 42] moved'
+            elif command.startswith('UID STORE 1 '):
+                pass
             elif command.startswith('UID MOVE 42 '):
                 pass
             elif command.startswith('LOGIN '):
@@ -66,6 +68,23 @@ class IdentityTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(sum(c.startswith('UID MOVE 42 ') for c in server.commands), 0 if reset else 1, server.commands)
                 self.assertEqual(sum(c.startswith('UID SEARCH HEADER ') for c in server.commands), 0 if copyuid else 1)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_queued_actions_expire_after_local_reset(self):
+        with Server(('127.0.0.1', 0), Handler) as server:
+            server.copyuid, server.reset = True, False
+            server.archive_selects = 0
+            server.commands, server.lock = [], threading.Lock()
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = subprocess.run(['.build/release/AckMail', '--selftest', '--movetest',
+                    str(server.server_address[1]), '--epochidentitytest'], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(sum(c.startswith('UID STORE ') for c in server.commands), 1, server.commands)
+                self.assertFalse(any(c.startswith(('UID MOVE ', 'UID COPY ', 'UID EXPUNGE ')) for c in server.commands))
             finally:
                 server.shutdown()
                 thread.join()

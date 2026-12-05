@@ -23,7 +23,7 @@ Branch: `wip/pre-sync-overhaul`. The table records the Phase 0b baseline. The us
 - Normal incremental refresh still reads flags across the full mailbox. QRESYNC and CONDSTORE appear in capability diagnostics only. Durable per-folder mod-sequence checkpoints and the durable mutation outbox are pending.
 - The index replay fixture passes because message IDs encode account, mailbox and UID, and metadata upserts conflict on that ID. A second database constraint and a migration test on a large database are pending.
 - Fixture tests cover refresh coalescing and a silent IDLE reconnect. Production sleep/wake and network event delivery, user actions overlapping background refresh, and crash boundaries spanning the index and offline bodies remain unverified.
-- `Tests/move_mock_test.py` reproduced a stale single and bulk move after a mailbox generation change. After the fix, the release tests passed: `move`, `moveMany`, and `setRead` emitted no mutation commands when a mailbox with saved UIDVALIDITY reported a changed or missing generation. Native MOVE and UIDPLUS fallback still passed for matching generations. Mailboxes without saved UIDVALIDITY, archive undo's separate lookup, and actions retained across a completed local mailbox reset still need identity coverage.
+- The three mailbox identity gaps are covered by the first-use model regression, undo identity fixtures, and queued-action epoch fixture. Mutation requires a committed generation. Undo holds the actual destination mailbox, generation, and UID. Local reset expires queued mutation tickets.
 - The two `Conn` buffer unwraps operate on nonempty storage. The read buffer has a fixed 65,536 bytes and the write loop only accesses a slice while bytes remain.
 - Interactive timing and energy measurements need a controlled desktop run. The selected Command Line Tools installation has no `xctrace`. Direct distribution needs a Developer ID Application identity and a notarization profile.
 
@@ -82,3 +82,11 @@ Gmail additionally advertised LITERAL-; iCloud advertised XAPPLELITERAL. Neither
 First-use identity regression passed. A missing saved generation forces header refetch and discards unverified folder copies. Mutations reject missing generations and use a generation only after the cache journal commit. The model fixture verifies the committed generation on disk.
 
 Undo identity fixtures passed for COPYUID without a Message-ID, Message-ID fallback, and a destination reset after either identity was captured. Undo verifies the recorded destination generation and UID on the connection that performs the restore.
+
+## Requested identity follow-up verification
+
+- First use passed in `ModelTests.test_first_use_persists_generation_after_refetch`. The model discards unverified cached UIDs, refetches current headers, and exposes a mutation generation only after its snapshot journal commits.
+- Five `Tests/identity_mock_test.py` scenarios passed. They cover COPYUID without Message-ID, fallback lookup, destination resets after either identity capture, and three queued mutations dropped after a local reset while a fresh action succeeds.
+- The reset model probes also assert that an earlier action ticket expires while unrelated account and folder data survive.
+- The final Swift release build completed without warnings. The full local regression suite, all 13 model scenarios, seven journal recovery tests, three Rust core tests, old-flag and capability fixtures, and both incomplete-FETCH fixtures passed. Live provider mutation is unverified.
+- Existing uncommitted audit work was checkpointed in `0374750` before the three identity commits so their changes could be reviewed independently.

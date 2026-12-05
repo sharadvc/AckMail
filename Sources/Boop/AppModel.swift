@@ -169,6 +169,7 @@ private struct AgentMoveGroup {
     let uids: [UInt32]
     let unreadUIDs: Set<UInt32>
     let expectedValidity: UInt64?
+    let actionTicket: MailboxActionTicket
 }
 
 private struct AgentMovePlan {
@@ -318,6 +319,7 @@ final class AppModel: ObservableObject {
     private var idleTasks: [UUID: Task<Void, Never>] = [:]
     private var idleUnsupported: Set<UUID> = []
     private var backfillLastAttempt: [UUID: Date] = [:]
+    private let mailboxActionEpochs = MailboxActionEpochs()
     private var committedUIDValidities: [UUID: [String: UInt64]] = [:]
     private var uidValidities: [UUID: [String: UInt64]] = [:]
     /// Highest inbox UID observed by a successful inbox sync, independent of backfill and search.
@@ -1507,6 +1509,7 @@ final class AppModel: ObservableObject {
     func phase0bStartIdle(_ account: Account) { startIdle(account) }
 
     func phase0bResetProbe(_ account: Account, reusesUID: Bool = false) async -> [String: Bool] {
+        let queuedAction = mailboxActionTicket(accountID: account.id, mailbox: "INBOX")
         let other = accounts.first { $0.id != account.id }!
         let message = cache[account.id]!["INBOX"]![1]!
         var archived = message; archived.mailbox = "Archive"; archived.role = .archive
@@ -1529,7 +1532,7 @@ final class AppModel: ObservableObject {
         let persisted = disk.cache[account.id]?["INBOX"] ?? [:]
         let expectedCount = reusesUID ? 1 : 0
         let expectedID = reusesUID ? "<replacement@example.test>" : nil
-        return ["memory_invalidated": memory.count == expectedCount && memory[1]?.messageID == expectedID,
+        return ["queued_action_expired": !queuedAction.isCurrent, "memory_invalidated": memory.count == expectedCount && memory[1]?.messageID == expectedID,
                 "disk_invalidated": persisted.count == expectedCount && persisted[1]?.messageID == expectedID,
                 "index_invalidated": !ids.contains(message.id) && index.searchSync(query: "staleepochmarker").messageIDs.isEmpty,
                 "body_invalidated": !OfflineBodyStore.contains(message.id, accountID: account.id),
@@ -1581,6 +1584,10 @@ final class AppModel: ObservableObject {
             return Synced(account: a, folders: nil, results: [:], error: error.localizedDescription, role: role,
                           mailboxIdentityChanged: error is IMAPSession.MailboxIdentityChanged)
         }
+    }
+
+    func mailboxActionTicket(accountID: UUID, mailbox: String) -> MailboxActionTicket {
+        mailboxActionEpochs.ticket(accountID: accountID, mailbox: mailbox)
     }
 
     func mailboxValidity(accountID: UUID, mailbox: String) -> UInt64? {
@@ -1762,6 +1769,7 @@ final class AppModel: ObservableObject {
         for message in arrivals where message.role == .inbox {
             guard let account = account(message.accountID) else { continue }
             let validity = mailboxValidity(accountID: account.id, mailbox: message.mailbox)
+            let ticket = mailboxActionTicket(accountID: account.id, mailbox: message.mailbox)
             var action: MailRuleAction?
             if blocked.contains(message.fromAddr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
                 action = .junk
@@ -1789,7 +1797,8 @@ final class AppModel: ObservableObject {
             do {
                 if action == .markRead {
                     guard !message.isRead else { continue }
-                    try await Self.background { try IMAPSession.setRead(account, password, uid: message.uid, mailbox: message.mailbox, read: true, expectedValidity: validity) }
+                    try await Self.background { try IMAPSession.setRead(account, password, uid: message.uid, mailbox: message.mailbox, read: true, expectedValidity: validity, actionTicket: ticket) }
+                    guard ticket.isCurrent else { continue }
                     setLocalRead(message, true, updateUI: false)
                     changed = true
                 } else {
@@ -1797,7 +1806,8 @@ final class AppModel: ObservableObject {
                     guard let destination = folders[account.id]?.first(where: { $0.role == destinationRole })?.name
                             ?? (destinationRole == .trash ? account.trashFolder : nil),
                           destination != message.mailbox else { continue }
-                    try await Self.background { try IMAPSession.move(account, password, uid: message.uid, from: message.mailbox, to: destination, expectedValidity: validity) }
+                    _ = try await Self.background { try IMAPSession.move(account, password, uid: message.uid, from: message.mailbox, to: destination, expectedValidity: validity, actionTicket: ticket) }
+                    guard ticket.isCurrent else { continue }
                     confirmedMoveUntil[message.id] = Date().addingTimeInterval(180)
                     removeLocal(message, updateUI: false)
                     changed = true
@@ -2014,6 +2024,7 @@ final class AppModel: ObservableObject {
     private var mailboxInvalidations: [UUID: Set<String>] = [:]
 
     private func invalidateMailboxCopies(accountID: UUID, mailbox: String, messages: [UInt32: MailMessage]) async throws {
+        mailboxActionEpochs.invalidate(accountID: accountID, mailbox: mailbox)
         mailboxInvalidations[accountID, default: []].insert(mailbox)
         bodyPrefetchTask?.cancel()
         defer {
@@ -2523,6 +2534,7 @@ final class AppModel: ObservableObject {
         if bodyLoading != shouldLoad { bodyLoading = shouldLoad }
         if actionError != nil { actionError = nil }
         let validity = mailboxValidity(accountID: m.accountID, mailbox: m.mailbox)
+        let ticket = mailboxActionTicket(accountID: m.accountID, mailbox: m.mailbox)
         let generation = UUID()
         readerGeneration = generation
         Task {
@@ -2534,7 +2546,7 @@ final class AppModel: ObservableObject {
                     return MIME.parse(raw)
                 }
             }
-            guard readerGeneration == generation, detail == .message(m.id) else { return }
+            guard ticket.isCurrent, readerGeneration == generation, detail == .message(m.id) else { return }
             if let cached {
                 rememberParsedBody(cached, for: m)
                 body = cached; bodyLoading = false
@@ -2552,7 +2564,7 @@ final class AppModel: ObservableObject {
                     guard OfflineBodyStore.matches(result.raw, expectedMessageID: m.messageID) else {
                         throw MailError("The message identity changed. Refresh this mailbox and open it again.")
                     }
-                    guard readerGeneration == generation, detail == .message(m.id) else { return }
+                    guard ticket.isCurrent, readerGeneration == generation, detail == .message(m.id) else { return }
                     bodyWriteQueue.async { OfflineBodyStore.write(result.raw, for: m.id, accountID: m.accountID) }
                     rememberParsedBody(result.parsed, for: m)
                     body = result.parsed
@@ -2563,9 +2575,9 @@ final class AppModel: ObservableObject {
                         setLocalRead(m, true)
                         Task {
                             do {
-                                try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: true, expectedValidity: validity) }
+                                try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: true, expectedValidity: validity, actionTicket: ticket) }
                             } catch {
-                                if readerGeneration == generation, detail == .message(m.id) {
+                                if ticket.isCurrent, readerGeneration == generation, detail == .message(m.id) {
                                     setLocalRead(m, false)
                                     actionError = "Message loaded, but its read status could not be updated: \(error.localizedDescription)"
                                 }
@@ -2577,9 +2589,9 @@ final class AppModel: ObservableObject {
                     setLocalRead(m, true)
                     Task {
                         do {
-                            try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: true, expectedValidity: validity) }
+                            try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: true, expectedValidity: validity, actionTicket: ticket) }
                         } catch {
-                            if readerGeneration == generation, detail == .message(m.id) {
+                            if ticket.isCurrent, readerGeneration == generation, detail == .message(m.id) {
                                 setLocalRead(m, false)
                                 actionError = "Message loaded, but its read status could not be updated: \(error.localizedDescription)"
                             }
@@ -2587,7 +2599,7 @@ final class AppModel: ObservableObject {
                     }
                 }
             } catch {
-                if readerGeneration == generation, detail == .message(m.id) {
+                if ticket.isCurrent, readerGeneration == generation, detail == .message(m.id) {
                     if body == nil { bodyError = error.localizedDescription }
                     bodyLoading = false
                 }
@@ -2645,12 +2657,15 @@ final class AppModel: ObservableObject {
         var failed = 0
         let grouped = Dictionary(grouping: items, by: \.mailbox)
         let validities = committedUIDValidities[a.id]
+        let tickets = mailboxActionEpochs.snapshot()
         for (mailbox, messages) in grouped {
+            let ticket = mailboxActionEpochs.ticket(accountID: a.id, mailbox: mailbox, snapshot: tickets)
             let password = pw(a)
             do {
                 let result = try await Self.background {
-                    try IMAPSession.moveMany(a, password, uids: messages.map(\.uid), from: mailbox, to: destination, expectedValidity: validities?[mailbox], messageIDs: Dictionary(messages.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { first, _ in first }))
+                    try IMAPSession.moveMany(a, password, uids: messages.map(\.uid), from: mailbox, to: destination, expectedValidity: validities?[mailbox], messageIDs: Dictionary(messages.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { first, _ in first }), actionTicket: ticket)
                 }
+                guard ticket.isCurrent else { failed += messages.count; continue }
                 rememberUndo(messages, identities: result.identities)
                 let movedUIDs = Set(result.moved)
                 let moved = messages.filter { movedUIDs.contains($0.uid) }
@@ -2676,7 +2691,8 @@ final class AppModel: ObservableObject {
     private func rememberUndo(_ messages: [MailMessage], identities: [UInt32: MailboxUIDIdentity]) {
         for message in messages {
             if let destination = identities[message.uid] {
-                archiveUndoRecords[message.id] = ArchiveUndoRecord(message: message, destination: destination)
+                archiveUndoRecords[message.id] = ArchiveUndoRecord(message: message, destination: destination,
+                    actionTicket: mailboxActionTicket(accountID: message.accountID, mailbox: destination.mailbox))
             } else {
                 archiveUndoRecords[message.id] = nil
             }
@@ -2766,6 +2782,7 @@ final class AppModel: ObservableObject {
         guard !workingMessageIDs.contains(m.id) else { return }
         guard let a = account(m.accountID) else { actionError = "This account is no longer connected."; return }
         let validity = mailboxValidity(accountID: a.id, mailbox: m.mailbox)
+        let ticket = mailboxActionTicket(accountID: a.id, mailbox: m.mailbox)
         let target = !m.isRead
         actionError = nil
         workingMessageIDs.insert(m.id)
@@ -2774,11 +2791,12 @@ final class AppModel: ObservableObject {
         Task {
             defer { workingMessageIDs.remove(m.id) }
             do {
-                try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: target, expectedValidity: validity) }
+                try await Self.background { try IMAPSession.setRead(a, p, uid: m.uid, mailbox: m.mailbox, read: target, expectedValidity: validity, actionTicket: ticket) }
+                guard ticket.isCurrent else { return }
                 showActionNotice(target ? "Marked as read" : "Marked as unread")
             }
             catch {
-                if mailboxValidity(accountID: a.id, mailbox: m.mailbox) == validity { setLocalRead(m, !target) }
+                if ticket.isCurrent, mailboxValidity(accountID: a.id, mailbox: m.mailbox) == validity { setLocalRead(m, !target) }
                 actionError = error.localizedDescription
             }
         }
@@ -2791,6 +2809,7 @@ final class AppModel: ObservableObject {
         bulkWorking = true
         actionError = nil
         defer { bulkWorking = false }
+        let epochs = mailboxActionEpochs.snapshot()
         let validities = committedUIDValidities
         var failures = 0
         var movedForUndo: [MailMessage] = []
@@ -2803,11 +2822,13 @@ final class AppModel: ObservableObject {
                 guard let a = account(key.accountID),
                       let dest = folders[a.id]?.first(where: { $0.role == role })?.name ?? (role == .trash ? a.trashFolder : nil),
                       dest != key.mailbox else { failures += group.count; continue }
+                let ticket = mailboxActionEpochs.ticket(accountID: a.id, mailbox: key.mailbox, snapshot: epochs)
                 let password = pw(a)
                 do {
                     let result = try await Self.background {
-                        try IMAPSession.moveMany(a, password, uids: group.map(\.uid), from: key.mailbox, to: dest, expectedValidity: validities[a.id]?[key.mailbox], messageIDs: Dictionary(group.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { first, _ in first }))
+                        try IMAPSession.moveMany(a, password, uids: group.map(\.uid), from: key.mailbox, to: dest, expectedValidity: validities[a.id]?[key.mailbox], messageIDs: Dictionary(group.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { first, _ in first }), actionTicket: ticket)
                     }
+                    guard ticket.isCurrent else { failures += group.count; continue }
                     rememberUndo(group, identities: result.identities)
                     let moved = Set(result.moved)
                     for m in group where moved.contains(m.uid) {
@@ -2820,19 +2841,22 @@ final class AppModel: ObservableObject {
             }
         } else { for m in items {
             guard let a = account(m.accountID) else { failures += 1; continue }
+            let ticket = mailboxActionEpochs.ticket(accountID: a.id, mailbox: m.mailbox, snapshot: epochs)
             let password = pw(a)
             do {
                 switch action {
                 case .read:
                     if !m.isRead {
-                        try await Self.background { try IMAPSession.setRead(a, password, uid: m.uid, mailbox: m.mailbox, read: true, expectedValidity: validities[a.id]?[m.mailbox]) }
+                        try await Self.background { try IMAPSession.setRead(a, password, uid: m.uid, mailbox: m.mailbox, read: true, expectedValidity: validities[a.id]?[m.mailbox], actionTicket: ticket) }
+                        guard ticket.isCurrent else { failures += 1; continue }
                         setLocalRead(m, true, updateUI: false)
                     }
                 case .archive, .trash:
                     let role: FolderRole = action == .archive ? .archive : .trash
                     guard let dest = folders[a.id]?.first(where: { $0.role == role })?.name ?? (role == .trash ? a.trashFolder : nil),
                           dest != m.mailbox else { failures += 1; continue }
-                    try await Self.background { try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validities[a.id]?[m.mailbox]) }
+                    _ = try await Self.background { try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validities[a.id]?[m.mailbox], actionTicket: ticket) }
+                    guard ticket.isCurrent else { failures += 1; continue }
                     removeLocal(m, updateUI: false)
                     movedCount += 1
                     if archiveUndoRecords[m.id] != nil { movedForUndo.append(m) }
@@ -2864,6 +2888,7 @@ final class AppModel: ObservableObject {
         }
         if dest == m.mailbox { showActionNotice("Already in \(role.title)"); return }
         let validity = mailboxValidity(accountID: a.id, mailbox: m.mailbox)
+        let ticket = mailboxActionTicket(accountID: a.id, mailbox: m.mailbox)
         let destinationWatermark = newestUID(a.id, role)
         let knownFolders = folders[a.id] ?? []
         actionError = nil
@@ -2876,8 +2901,13 @@ final class AppModel: ObservableObject {
             do {
                 let (password, receipt) = try await Self.background {
                     let password = Keychain.get(a.id.uuidString) ?? ""
-                    let receipt = try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity, messageID: m.messageID)
+                    let receipt = try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity, messageID: m.messageID, actionTicket: ticket)
                     return (password, receipt)
+                }
+                guard ticket.isCurrent else {
+                    workingMessageIDs.remove(m.id)
+                    pendingMoveIDs.remove(m.id)
+                    return
                 }
                 rememberUndo([m], identities: receipt.map { [m.uid: $0] } ?? [:])
                 // A refresh or backfill started before the move can finish later with a stale copy.
@@ -2921,7 +2951,7 @@ final class AppModel: ObservableObject {
                 workingMessageIDs.remove(m.id)
                 pendingMoveIDs.remove(m.id)
                 // The source remains cached while pending. Republish in case a concurrent sync hid it.
-                if cache[m.accountID]?[m.mailbox]?[m.uid] == nil, account(m.accountID) != nil {
+                if ticket.isCurrent, cache[m.accountID]?[m.mailbox]?[m.uid] == nil, account(m.accountID) != nil {
                     cache[m.accountID, default: [:]][m.mailbox, default: [:]][m.uid] = m
                 }
                 publishLoadedFolder(m.role)
@@ -4289,6 +4319,7 @@ extension AppModel {
             guard let destination, [.inbox, .archive, .junk, .trash].contains(destination) else {
                 return "Choose destination inbox, archive, junk, or trash."
             }
+            let epochs = mailboxActionEpochs.snapshot()
             let validities = committedUIDValidities
             let result = await agentSearch(query: q, account: str("account"), folder: str("folder"), progress: progress)
             guard result.failures.isEmpty else {
@@ -4331,7 +4362,8 @@ extension AppModel {
             let groups = grouped.values.map {
                 AgentMoveGroup(accountID: $0.accountID, mailbox: $0.mailbox, role: $0.role,
                                destination: $0.destination, uids: $0.uids.sorted(), unreadUIDs: $0.unread,
-                               expectedValidity: validities[$0.accountID]?[$0.mailbox])
+                               expectedValidity: validities[$0.accountID]?[$0.mailbox],
+                               actionTicket: mailboxActionEpochs.ticket(accountID: $0.accountID, mailbox: $0.mailbox, snapshot: epochs))
             }
             let count = groups.reduce(0) { $0 + $1.uids.count }
             guard count > 0 else { return "No matching messages were found in folders that can be moved to \(destination.title). No plan was created." }
@@ -4375,8 +4407,9 @@ extension AppModel {
                         let batch = Array(valid[start..<min(start + 1000, valid.count)])
                         do {
                             let outcome = try await Self.background {
-                                try IMAPSession.moveMany(account, password, uids: batch, from: group.mailbox, to: group.destination, expectedValidity: group.expectedValidity, messageIDs: Dictionary(batch.compactMap { uid in undoByID["\(account.id.uuidString)-\(group.mailbox)-\(uid)"].map { (uid, $0.messageID) } }, uniquingKeysWith: { first, _ in first }))
+                                try IMAPSession.moveMany(account, password, uids: batch, from: group.mailbox, to: group.destination, expectedValidity: group.expectedValidity, messageIDs: Dictionary(batch.compactMap { uid in undoByID["\(account.id.uuidString)-\(group.mailbox)-\(uid)"].map { (uid, $0.messageID) } }, uniquingKeysWith: { first, _ in first }), actionTicket: group.actionTicket)
                             }
+                            guard group.actionTicket.isCurrent else { failed += batch.count; break }
                             rememberUndo(batch.compactMap { undoByID["\(account.id.uuidString)-\(group.mailbox)-\($0)"] }, identities: outcome.identities)
                             moved += outcome.moved.count
                             failed += outcome.failed.count
@@ -4563,9 +4596,11 @@ extension AppModel {
             }
             guard dest != m.mailbox else { return "Message is already in \(role.title)." }
             do {
+                let ticket = mailboxActionTicket(accountID: a.id, mailbox: m.mailbox)
                 let validity = mailboxValidity(accountID: a.id, mailbox: m.mailbox)
                 let password = pw(a)
-                try await Self.background { try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity) }
+                _ = try await Self.background { try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity, actionTicket: ticket) }
+                guard ticket.isCurrent else { return "The mailbox was reset. Select the message again." }
                 removeLocal(m)
                 return "Moved the message to \(role.title)."
             } catch { return "Move failed: \(error.localizedDescription)" }
@@ -4575,9 +4610,11 @@ extension AppModel {
             guard m.isRead != read else { return "Already \(read ? "read" : "unread")." }
             guard let a = account(m.accountID) else { return "That account is no longer connected." }
             do {
+                let ticket = mailboxActionTicket(accountID: a.id, mailbox: m.mailbox)
                 let validity = mailboxValidity(accountID: a.id, mailbox: m.mailbox)
                 let password = pw(a)
-                try await Self.background { try IMAPSession.setRead(a, password, uid: m.uid, mailbox: m.mailbox, read: read, expectedValidity: validity) }
+                try await Self.background { try IMAPSession.setRead(a, password, uid: m.uid, mailbox: m.mailbox, read: read, expectedValidity: validity, actionTicket: ticket) }
+                guard ticket.isCurrent else { return "The mailbox was reset. Select the message again." }
                 setLocalRead(m, read)
                 return "Marked as \(read ? "read" : "unread")."
             } catch { return "Could not change read state: \(error.localizedDescription)" }

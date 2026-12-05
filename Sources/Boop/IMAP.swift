@@ -681,10 +681,12 @@ final class IMAPSession {
         }
     }
 
-    static func setRead(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", read: Bool, expectedValidity: UInt64? = nil) throws {
+    static func setRead(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX", read: Bool, expectedValidity: UInt64? = nil, actionTicket: MailboxActionTicket? = nil) throws {
+        try actionTicket?.validate()
         let s = try IMAPSession(a, pw)
         defer { s.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
+        try actionTicket?.validate()
         try s.command("UID STORE \(uid) \(read ? "+" : "-")FLAGS.SILENT (\\Seen)")
     }
 
@@ -700,7 +702,8 @@ final class IMAPSession {
     /// Copies to the destination first; only removes from the source once the copy succeeded.
     @discardableResult
     static func move(_ a: Account, _ pw: String, uid: UInt32, from mailbox: String, to dest: String,
-                     expectedValidity: UInt64? = nil, messageID: String = "") throws -> MailboxUIDIdentity? {
+                     expectedValidity: UInt64? = nil, messageID: String = "", actionTicket: MailboxActionTicket? = nil) throws -> MailboxUIDIdentity? {
+        try actionTicket?.validate()
         let s = try IMAPSession(a, pw)
         defer { s.conn.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
@@ -709,19 +712,21 @@ final class IMAPSession {
               search.head.split(separator: " ").dropFirst(2).contains(where: { UInt32($0) == uid }) else {
             throw MailError("This message is no longer in the source folder. Refresh and try again.")
         }
-        let identities = try s.moveSelected(uids: [uid], to: dest)
+        let identities = try s.moveSelected(uids: [uid], to: dest, actionTicket: actionTicket)
         return identities[uid] ?? (try? resolveIdentity(messageID: messageID, account: a, password: pw, mailbox: dest))
     }
 
-    private func moveSelected(uids: [UInt32], to destination: String) throws -> [UInt32: MailboxUIDIdentity] {
+    private func moveSelected(uids: [UInt32], to destination: String, actionTicket: MailboxActionTicket? = nil) throws -> [UInt32: MailboxUIDIdentity] {
         let set = uids.map(String.init).joined(separator: ",")
         let responses: [Resp]
         if try supportsMove() {
+            try actionTicket?.validate()
             responses = try command("UID MOVE \(set) \(Self.q(destination))")
         } else {
             guard try serverCapabilities().contains("UIDPLUS") else {
                 throw MailError("The server does not support a safe move for this mailbox.")
             }
+            try actionTicket?.validate()
             responses = try command("UID COPY \(set) \(Self.q(destination))")
         }
         let copyCompletion = lastCommandCompletion
@@ -739,7 +744,9 @@ final class IMAPSession {
             }
         }
         if !(try supportsMove()) {
+            try actionTicket?.validate()
             try command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
+            try actionTicket?.validate()
             try command("UID EXPUNGE \(set)")
         }
         return identities
@@ -750,7 +757,7 @@ final class IMAPSession {
         for item in value.split(separator: ",") {
             let bounds = item.split(separator: ":")
             guard (1...2).contains(bounds.count), let start = UInt32(bounds[0]), start > 0,
-                  let end = UInt32(bounds.last!), end > 0 else { return nil }
+                  let endValue = bounds.last, let end = UInt32(endValue), end > 0 else { return nil }
             let count = UInt64(max(start, end)) - UInt64(min(start, end)) + 1
             guard count <= UInt64(max(0, limit - result.count)) else { return nil }
             var uid = start
@@ -780,6 +787,7 @@ final class IMAPSession {
     }
 
     static func undoMove(_ record: ArchiveUndoRecord, account: Account, password: String) throws {
+        try record.actionTicket?.validate()
         let s = try IMAPSession(account, password)
         defer { s.conn.close() }
         try s.selectForMutation(record.destination.mailbox, expectedValidity: record.destination.validity)
@@ -788,7 +796,7 @@ final class IMAPSession {
         guard let matches = searchUIDs(in: responses), matches == [uid] else {
             throw MailError("The moved message is no longer in its destination folder.")
         }
-        _ = try s.moveSelected(uids: [uid], to: record.message.mailbox)
+        _ = try s.moveSelected(uids: [uid], to: record.message.mailbox, actionTicket: record.actionTicket)
     }
 
     /// Revalidates a prepared UID set after user approval, before any copies/deletes are attempted.
@@ -813,8 +821,9 @@ final class IMAPSession {
 
     /// Moves batches over one IMAP connection; used for bulk subscription cleanup.
     static func moveMany(_ a: Account, _ pw: String, uids: [UInt32], from mailbox: String, to dest: String,
-                         expectedValidity: UInt64? = nil, messageIDs: [UInt32: String] = [:])
+                         expectedValidity: UInt64? = nil, messageIDs: [UInt32: String] = [:], actionTicket: MailboxActionTicket? = nil)
         throws -> (moved: [UInt32], failed: [UInt32], identities: [UInt32: MailboxUIDIdentity]) {
+        try actionTicket?.validate()
         let s = try IMAPSession(a, pw, deadline: 120)
         defer { s.conn.close() }
         try s.selectForMutation(mailbox, expectedValidity: expectedValidity)
@@ -824,7 +833,7 @@ final class IMAPSession {
         for start in stride(from: 0, to: unique.count, by: 100) {
             let batch = Array(unique[start..<min(start + 100, unique.count)])
             do {
-                let receipt = try s.moveSelected(uids: batch, to: dest)
+                let receipt = try s.moveSelected(uids: batch, to: dest, actionTicket: actionTicket)
                 identities.merge(receipt) { _, new in new }
                 moved.append(contentsOf: batch)
             } catch {

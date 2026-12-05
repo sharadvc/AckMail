@@ -1188,6 +1188,42 @@ enum SelfTest {
         if let index = args.firstIndex(of: "--movetest"), args.count > index + 1, let port = Int(args[index + 1]) {
             var account = Account(preset: .custom, email: "test@example.test", username: "test")
             account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+            if args.contains("--epochidentitytest") {
+                let epochs = MailboxActionEpochs()
+                let ticket = epochs.ticket(accountID: account.id, mailbox: "INBOX")
+                let unaffected = epochs.ticket(accountID: account.id, mailbox: "Archive")
+                let queue = DispatchQueue(label: "ackmail.fixture.queued-actions")
+                let work = DispatchGroup()
+                queue.suspend()
+                let actions: [() throws -> Void] = [
+                    { try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true,
+                        expectedValidity: 7, actionTicket: ticket) },
+                    { _ = try IMAPSession.move(account, "test", uid: 1, from: "INBOX", to: "Archive",
+                        expectedValidity: 7, actionTicket: ticket) },
+                    { _ = try IMAPSession.moveMany(account, "test", uids: [1], from: "INBOX", to: "Archive",
+                        expectedValidity: 7, actionTicket: ticket) },
+                ]
+                for action in actions {
+                    work.enter()
+                    queue.async {
+                        defer { work.leave() }
+                        do {
+                            try action()
+                            print("Queued action survived local reset"); exit(1)
+                        } catch {
+                            guard error.localizedDescription.contains("action expired") else { exit(1) }
+                        }
+                    }
+                }
+                epochs.invalidate(accountID: account.id, mailbox: "INBOX")
+                queue.resume()
+                guard work.wait(timeout: .now() + 10) == .success, unaffected.isCurrent else { exit(1) }
+                do {
+                    try IMAPSession.setRead(account, "test", uid: 1, mailbox: "INBOX", read: true,
+                        expectedValidity: 7, actionTicket: epochs.ticket(accountID: account.id, mailbox: "INBOX"))
+                } catch { print("Fresh action failed"); exit(1) }
+                return
+            }
             if args.contains("--undoidentitytest") {
                 var message = MailMessage(accountID: account.id, uid: 1, mailbox: "INBOX", role: .inbox,
                     fromName: "Fixture", fromAddr: "fixture@example.test", subject: "", date: nil,
