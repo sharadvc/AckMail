@@ -10,7 +10,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 | SQLite as UI source of truth | Low. Header snapshots remain in memory. | Use supported mailbox sizes and current search. |
 | UNIQUE constraint migration | Low. Identity relies on deterministic account/mailbox/UID IDs. | Refresh/rebuild the search index if results appear stale. |
 | Cross-store atomic journal | Medium. Search/body caches are disposable and not one transaction with headers. | Refresh the mailbox after interrupted maintenance. |
-| Full HTML allowlist parser | Medium. CSP and corpus-tested filtering are the release controls. | Keep remote images disabled. A demonstrated corpus bypass must be fixed. |
+| Full HTML5/CSS reader fidelity | Medium. A demonstrated srcset bypass activated the permitted display-markup allowlist. Sender CSS is removed; foreign/template mail renders as inert text. A broader HTML5/CSS parser remains deferred. | Use the text view or provider webmail for complex layouts; keep remote images disabled to limit tracking. |
 | Gmail OAuth | Medium. Gmail connection uses an app password. | Enable provider two-factor authentication and create an app password. |
 | Hosted push | Low. Live updates require the app to run. | Keep AckMail open. |
 | App Sandbox / App Store | Medium. Direct app has ordinary user-process access. | Use the signed build from a trusted source and restrict integrations. |

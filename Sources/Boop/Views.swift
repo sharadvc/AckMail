@@ -226,9 +226,10 @@ enum MailLinkPrivacy {
     }
 
     static func removingTrackingPixels(from html: String) -> String {
-        sanitizationRegexes.reduce(html) { result, regex in
+        let stripped = sanitizationRegexes.reduce(html) { result, regex in
             regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
         }
+        return MailHTMLSanitizer.sanitize(stripped)
     }
 }
 

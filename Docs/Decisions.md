@@ -23,3 +23,7 @@ Certificate validation remains on by default for every preset. An exception requ
 ## Network turn bounds
 
 OAuth listener startup and each accepted callback receive have 10-second deadlines; the overall sign-in retains its 240-second deadline. AI HTTP transfers use a per-turn resource deadline capped at 150 seconds, a 4 MiB wire limit, a 64 KiB event-line limit and a 1 MiB UTF-8 output limit. Completion events terminate the transfer, and redirects refuse credential forwarding. Quota requests use the same bounded reader with a 2 MiB cap and 15-second total deadline. Tests use loopback trickle, oversized and redirect fixtures; no provider keys are involved.
+
+## HTML corpus exception
+
+`Tests/html_corpus_test.py` reproduced a real WebKit request through `srcset` with remote images enabled. This activates the user-approved exception to the deferred allowlist work. Mail markup is now rebuilt through the platform HTML parser using a display-tag/attribute allowlist, with external entities disabled. Sender CSS, scripts, event handlers, forms, srcset and active/foreign containers are excluded. The native HTML4 parser can reparent foreign descendants, so SVG/MathML/template mail uses inert text instead of promoting hidden images. The app-owned CSP, JavaScript-off configuration and navigation guard remain independent controls. No dependency was added. Ordinary photo loading is tested as a positive control only after explicit remote-image permission.
