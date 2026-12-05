@@ -1991,7 +1991,7 @@ struct ChatView: View {
     ]
 
     private static let workflows: [Suggestion] = [
-        Suggestion(title: "Morning Executive Brief", detail: "Unread mail + today’s calendar + action plan", prompt: "Give me a concise morning brief: review my recent unread mail, check my Apple Calendar for today, and list what needs a reply or has a deadline.", symbol: "sun.max.fill"),
+        Suggestion(title: "Daily mail brief", detail: "Unread mail, invitations and next steps", prompt: "Give me a concise daily mail brief using only my selected email accounts. Review recent unread mail, check meeting invitations found in my email for today, and list replies, deadlines and follow-ups needing attention. Cite the relevant messages. Do not access system calendars, send mail or schedule anything.", symbol: "sun.max.fill"),
         Suggestion(title: "Waiting-on-Reply Chaser", detail: "Find unanswered threads & draft nudges", prompt: "Check my recent mail and follow-up reminders for conversations waiting on a reply, and summarize who I should chase.", symbol: "clock.badge.exclamationmark"),
         Suggestion(title: "Invoice & Expense Table", detail: "Receipts & bills as a Markdown table", prompt: "Search my mail for invoices, receipts, and bills from the last 30 days and put them into a clean Markdown table with Vendor, Date, Amount, and Status.", symbol: "tablecells"),
         Suggestion(title: "Inbox Zero Triage", detail: "Group clutter, newsletters & archive plan", prompt: "Review my unread inbox, separate what needs my attention from newsletters/promotions, and propose a safe archive/unsubscribe plan.", symbol: "tray.and.arrow.down.fill"),
@@ -2737,7 +2737,7 @@ struct ChatView: View {
             chips.append(("Draft a reply", "Draft a concise reply in my voice for the most urgent message above."))
         }
         if lower.contains("meeting") || lower.contains("calendar") || lower.contains("schedule") || lower.contains("invite") {
-            chips.append(("Check availability", "Check my Apple Calendar free/busy slots for today and tomorrow."))
+            chips.append(("Upcoming invitations", "Show upcoming meeting invitations found in mail from my selected email accounts for today and tomorrow. Cite the source emails. Do not infer free/busy availability or access system calendars."))
         }
         if lower.contains("newsletter") || lower.contains("invoice") || lower.contains("receipt") || lower.contains("rule") {
             chips.append(("Create a rule", "Create a local mail rule to automatically organize future emails like these."))

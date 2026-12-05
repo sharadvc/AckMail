@@ -17,14 +17,16 @@ enum AssistantCapabilities {
     ]
     static let all = readOnly.union(critical).union(["prepare_schedule"])
     static let toolGuide = """
-    Additional native tools (all respect the selected account scope):
+    Additional native tools (mail tools respect the selected account scope):
+    AckMail's Calendar shows meeting invitations found in email. For daily plans, briefs and calendar questions, use mail and list_calendar_events by default. Invitations are not a complete availability calendar: do not infer free/busy availability or claim access to all of the user's events. macOS system-calendar integration is separate, requires permission, and is used only when the user explicitly asks for system-calendar access. Never silently substitute it for AckMail's mail invitation calendar.
+    - list_calendar_events {}: lists invitations found in mail within the selected account scope; this is AckMail's Calendar.
     - search_local {"query":"...", "account":"optional email", "folder":"inbox|all|sent|...", "smart_label":"aiNews|finance|travel|updates", "category":"primary|updates|promotions", "unread_only":false, "limit":30}: DEFAULT fast (<100ms) local SQLite FTS5 search across cached headers, bodies, and attachment filenames/text. Supports from:, to:, subject:, body:, after:YYYY-MM-DD, before:YYYY-MM-DD, has:attachment, smart_label:, category:. Prefer search_local first; use search_messages only when older unindexed server history is needed.
     - read_thread {"id":"message id", "limit":10}: reads the entire email thread containing this message in chronological order (headers + bodies). Prefer this over multiple read_message calls when understanding a back-and-forth conversation.
     - review_mail {"query":"optional search or after:YYYY-MM-DD", "hours":48, "days":7, "unread_only":true, "smart_label":"optional", "folder":"inbox", "account":"optional email", "limit":30}: searches AND reads up to 40 matching messages in parallel batches, returns verified content excerpts, explicit coverage/failures and app activity. Use this for reviews/briefings/summaries/deadlines/unread checks; a search result is not a completed review. Read further pages when the excerpt is insufficient.
     - list_mail_activity {"account":"optional email"}: actual scheduled sends, follow-up reminders, snoozed mail, local unsent draft and sync status. These features ARE available; inspect this tool before claiming otherwise.
     - list_scheduled {}, list_follow_up_reminders {}, list_snoozed {}, list_drafts {}, get_sync_status {}: narrower activity listings. Provider drafts use list_messages folder:drafts.
-    - list_apple_calendar {"days":14}: lists events from the user's macOS Apple Calendar for the next N days.
-    - check_free_busy {"date":"optional YYYY-MM-DD"}: checks busy slots on Apple Calendar for a date (defaults to today).
+    - list_apple_calendar {"days":14}: optional macOS system-calendar integration, requiring permission and an explicit user request; lists events for the next N days.
+    - check_free_busy {"date":"optional YYYY-MM-DD"}: optional macOS system-calendar integration, requiring permission and an explicit user request; checks busy slots for a date (defaults to today).
     - lookup_contact {"query":"name or email"}: looks up a person in Apple Contacts and AckMail's local contact relationship memory.
     - list_user_rules {}: lists the user's local mail automation rules (including rule IDs).
     - get_message_details {"id":"message id"}: labels, category, importance and message metadata.

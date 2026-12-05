@@ -1812,5 +1812,11 @@ in einer Minute bereit.</string>
 	<string>Wird nicht als gelesen markiert</string>
 	<key>Open in AckMail</key>
 	<string>In AckMail öffnen</string>
+	<key>Daily mail brief</key>
+	<string>Täglicher E-Mail-Überblick</string>
+	<key>Unread mail, invitations and next steps</key>
+	<string>Ungelesene E-Mails, Einladungen und nächste Schritte</string>
+	<key>Upcoming invitations</key>
+	<string>Anstehende Einladungen</string>
 </dict>
 </plist>
