@@ -5,6 +5,10 @@ import UniformTypeIdentifiers
 
 final class NotchPanel: NSPanel {
     var replyAcceptsKeyboard = false
+    var onPreviewFocusLost: (() -> Void)?
+    var onEscape: (() -> Void)?
+    override func resignKey() { super.resignKey(); onPreviewFocusLost?() }
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
     override var canBecomeKey: Bool { replyAcceptsKeyboard }
     override var canBecomeMain: Bool { false }
 }
@@ -15,6 +19,10 @@ final class NotchState: ObservableObject {
     @Published var notification: NotchNotification?
     @Published var replying = false
     @Published var sending = false
+    @Published var previewing = false
+    @Published var previewLoading = false
+    @Published var previewContent: MailPreviewContent?
+    @Published var previewError: String?
 }
 
 struct NotchNotification {
@@ -55,6 +63,8 @@ final class NotchController {
     private var hovered = false
     private var notificationDismiss: DispatchWorkItem?
     private var queuedNotification: NotchNotification?
+    private var previewTask: Task<Void, Never>?
+    private var previewGeneration: UUID?
     /// Keep the notch drop-down and menu-bar popover from occupying the same screen area.
     var onExpand: (() -> Void)?
 
@@ -72,8 +82,15 @@ final class NotchController {
         }.store(in: &bag)
         model.$peek.compactMap { $0 }.sink { [weak self] message in self?.showNotification(for: message) }.store(in: &bag)
         model.$unseen.sink { [weak self] _ in DispatchQueue.main.async { self?.layoutCollapsed() } }.store(in: &bag)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.dismissPeek() }.store(in: &bag)
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.layoutCollapsed() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.state.previewing { self.panel?.setFrame(self.frame(for: self.previewSize), display: true) }
+                else { self.layoutCollapsed() }
+            }
         }
     }
 
@@ -122,6 +139,14 @@ final class NotchController {
         p.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         p.isMovable = false
+        p.onPreviewFocusLost = { [weak self] in
+            guard let self, self.state.previewing else { return }
+            self.dismissNotification()
+        }
+        p.onEscape = { [weak self] in
+            guard let self, self.state.previewing else { return }
+            self.dismissNotification()
+        }
         let host = NSHostingView(rootView: NotchView(model: model, state: state, controller: self))
         host.autoresizingMask = [.width, .height]
         p.contentView = host
@@ -131,6 +156,7 @@ final class NotchController {
     }
 
     func hide() {
+        clearPreview()
         notificationDismiss?.cancel(); notificationDismiss = nil
         timer?.invalidate(); timer = nil
         panel?.orderOut(nil); panel = nil
@@ -175,7 +201,7 @@ final class NotchController {
     }
 
     func expand() {
-        guard !state.replying, !state.sending else { return }
+        guard !state.replying, !state.sending, !state.previewing else { return }
         guard let p = panel, !state.expanded else { return }
         notificationDismiss?.cancel(); notificationDismiss = nil
         state.notification = nil
@@ -218,6 +244,7 @@ final class NotchController {
 
     /// Toggle the panel without disabling future new-mail notifications.
     func toggleFromKeyboard() {
+        if state.previewing { dismissNotification(); return }
         if model.notchEnabled && state.expanded {
             collapse()
             return
@@ -238,11 +265,11 @@ final class NotchController {
     private func showNotification(_ notification: NotchNotification) {
         guard model.notchEnabled else { return }
         let event = AckMailBridgeEvent(version: 1, id: UUID().uuidString, sender: String(notification.sender.prefix(160)), subject: String(notification.subject.prefix(240)), created: .now)
-        if !state.replying, !state.sending, let data = try? JSONEncoder().encode(event), AckMailBridgeProtocol.send(data) {
+        if !state.replying, !state.sending, !state.previewing, let data = try? JSONEncoder().encode(event), AckMailBridgeProtocol.send(data) {
             dismissPeek()
             return
         }
-        if state.replying || state.sending {
+        if state.replying || state.sending || state.previewing {
             queuedNotification = notification
             return
         }
@@ -263,6 +290,7 @@ final class NotchController {
 
     private func dismissNotification() {
         guard !state.sending else { return }
+        clearPreview()
         notificationDismiss?.cancel(); notificationDismiss = nil
         state.notification = nil
         state.replying = false
@@ -278,8 +306,72 @@ final class NotchController {
         layoutCollapsed()
     }
 
+    private var previewSize: CGSize {
+        CGSize(width: min(480, screen.visibleFrame.width - 16),
+               height: min(460 + (notchRect == nil ? 0 : notchHeight), screen.visibleFrame.height - 24))
+    }
+
+    private func clearPreview() {
+        previewGeneration = nil
+        previewTask?.cancel(); previewTask = nil
+        state.previewing = false
+        state.previewLoading = false
+        state.previewContent = nil
+        state.previewError = nil
+    }
+
+    /// Reading is deliberate; no hover-open, app activation, or read-flag mutation.
+    func beginNotificationPreview() {
+        guard let message = state.notification?.message, !state.replying, !state.sending, let panel else { return }
+        notificationDismiss?.cancel(); notificationDismiss = nil
+        clearPreview()
+        let generation = UUID()
+        previewGeneration = generation
+        state.previewing = true
+        state.previewLoading = true
+        panel.replyAcceptsKeyboard = true
+        panel.setFrame(frame(for: previewSize), display: true, animate: true)
+        panel.makeKeyAndOrderFront(nil)
+        previewTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let content = try await model.notificationPreview(for: message)
+                guard !Task.isCancelled, previewGeneration == generation,
+                      state.previewing, state.notification?.message?.id == message.id else { return }
+                state.previewContent = content
+                state.previewLoading = false
+            } catch {
+                guard !Task.isCancelled, previewGeneration == generation, state.previewing else { return }
+                state.previewError = error.localizedDescription
+                state.previewLoading = false
+            }
+        }
+    }
+
+    func previewMessage(_ message: MailMessage) {
+        guard !state.replying, !state.sending, !state.previewing else { return }
+        if panel == nil { show() }
+        notificationDismiss?.cancel(); notificationDismiss = nil
+        state.expanded = false
+        state.notification = NotchNotification(message: message, sender: message.sender, subject: message.subject, code: nil)
+        beginNotificationPreview()
+    }
+
+    func backToNotification() {
+        guard state.previewing else { return }
+        clearPreview()
+        panel?.resignKey()
+        panel?.replyAcceptsKeyboard = false
+        let height: CGFloat = (notchRect == nil ? 0 : notchHeight) + 78
+        panel?.setFrame(frame(for: CGSize(width: 380, height: height)), display: true, animate: true)
+        let work = DispatchWorkItem { [weak self] in self?.dismissNotification() }
+        notificationDismiss = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.notificationDuration, execute: work)
+    }
+
     func beginNotificationReply() {
         guard state.notification?.message != nil, let panel else { return }
+        clearPreview()
         notificationDismiss?.cancel(); notificationDismiss = nil
         state.replying = true
         panel.replyAcceptsKeyboard = true
@@ -409,6 +501,20 @@ struct NotchView: View {
             }
             .buttonStyle(.plain)
             .help(notification.message == nil ? "Open AckMail" : "Open this email")
+            if notification.message != nil, !state.replying {
+                Button {
+                    if state.previewing { controller.backToNotification() }
+                    else { controller.beginNotificationPreview() }
+                } label: {
+                    Image(systemName: state.previewing ? "chevron.up" : "eye")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 30)
+                        .background(Color.white.opacity(state.previewing ? 0.2 : 0.1), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help(state.previewing ? "Back to notification" : "Preview mail without marking it read")
+                .accessibilityLabel(state.previewing ? "Back to notification" : "Preview mail without marking it read")
+            }
             if let code = notification.code {
                 NotchCodeButton(code: code) {
                     if autoArchiveVerificationCodes, let message = notification.message {
@@ -448,6 +554,9 @@ struct NotchView: View {
             }
         }
         .frame(height: 60)
+        if state.previewing, let message = notification.message {
+            mailPreview(message)
+        }
         if state.replying, let message = notification.message {
             if replySent {
                 Label("Reply sent", systemImage: "checkmark.circle.fill")
@@ -498,6 +607,62 @@ struct NotchView: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func mailPreview(_ message: MailMessage) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider().overlay(Color.white.opacity(0.1))
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: message.subject.isEmpty ? "(No subject)" : message.subject)
+                        .font(.system(size: 15, weight: .semibold)).lineLimit(3)
+                        .textSelection(.enabled)
+                    Text(verbatim: message.fromAddr)
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 8)
+                Button { controller.dismissPeek() } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                }.buttonStyle(.plain).help("Close preview").accessibilityLabel("Close preview")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if state.previewLoading {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading message…").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }.padding(.vertical, 16)
+                    } else if let error = state.previewError {
+                        Text(verbatim: error).font(.system(size: 12)).foregroundStyle(.orange)
+                        Button("Try again") { controller.beginNotificationPreview() }.font(.system(size: 12))
+                    } else if let content = state.previewContent {
+                        Text(verbatim: content.text.isEmpty ? AppLanguage.text("This message has no readable text.") : content.text)
+                            .font(.system(size: 12.5)).lineSpacing(4)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if content.truncated {
+                            Text("Long message: open in AckMail to read the rest.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        if content.attachmentCount > 0 {
+                            Label("Attachments available in AckMail", systemImage: "paperclip")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            Divider().overlay(Color.white.opacity(0.1))
+            HStack {
+                Text("Doesn’t mark as read").font(.system(size: 10)).foregroundStyle(.secondary)
+                Spacer()
+                Button("Open in AckMail") { controller.openMain(message) }
+                    .font(.system(size: 11, weight: .semibold))
+            }
+        }.padding(.bottom, 4)
     }
 
     // MARK: notch bar (the row that sits in the menu bar)
@@ -589,7 +754,8 @@ struct NotchView: View {
     private func row(_ m: MailMessage) -> some View {
         let hovered = hoveredID == m.id
         let account = model.account(m.accountID)
-        return Button { controller.openMain(m) } label: {
+        return HStack(spacing: 0) {
+        Button { controller.openMain(m) } label: {
             HStack(alignment: .top, spacing: 10) {
                 Avatar(name: m.sender)
                 VStack(alignment: .leading, spacing: 3) {
@@ -621,6 +787,14 @@ struct NotchView: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        Button { controller.previewMessage(m) } label: {
+            Image(systemName: "eye").font(.system(size: 12))
+                .foregroundStyle(.secondary).frame(width: 28, height: 32)
+        }
+        .buttonStyle(.plain)
+        .help("Preview mail without marking it read")
+        .accessibilityLabel("Preview email from \(m.sender)")
+        }
         .onHover { inside in
             if inside { hoveredID = m.id } else if hoveredID == m.id { hoveredID = nil }
         }

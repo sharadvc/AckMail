@@ -1038,6 +1038,43 @@ enum SelfTest {
         let slow = account(slowPort), fast = account(fastPort)
         let model = AppModel.phase0bFixture(accounts: [slow, fast], messageCount: 100)
         switch args[0] {
+        case let scenario where scenario.hasPrefix("notch-preview-"):
+            let mode = String(scenario.dropFirst("notch-preview-".count))
+            guard let message = model.sourceMessage("\(slow.id.uuidString)-INBOX-1") else { exit(1) }
+            model.detail = .settings
+            if mode == "cached" {
+                let raw = Data("Message-ID: <1@example.test>\r\nContent-Type: text/plain\r\n\r\nFull original body\r\nSecond paragraph".utf8)
+                do { try OfflineBodyStore.write(raw, for: message.id, accountID: slow.id) }
+                catch { print("Preview fixture write failed"); exit(1) }
+            }
+            let loading = Task { try await model.notificationPreview(for: message) }
+            if mode == "reset" || mode == "cancel" {
+                let started = directory.appendingPathComponent("fetch-started")
+                for _ in 0..<1000 where !FileManager.default.fileExists(atPath: started.path) {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                guard FileManager.default.fileExists(atPath: started.path) else { print("Preview fetch never started"); exit(1) }
+                do {
+                    if mode == "reset" { try await model.phase0bResetFixtureMailbox(accountID: slow.id, mailbox: "INBOX") }
+                    else { loading.cancel() }
+                    try Data().write(to: directory.appendingPathComponent("release-fetch"))
+                } catch { print("Preview invalidation fixture failed"); exit(1) }
+            }
+            let expectSuccess = ["plain", "html", "cached"].contains(mode)
+            do {
+                let content = try await loading.value
+                guard expectSuccess, content.text.contains("Full original body"), content.text.contains("Second paragraph"),
+                      !content.text.contains("<img"), !content.truncated else { print("Preview content or guard failed"); exit(1) }
+            } catch {
+                guard !expectSuccess else { print("Preview unexpectedly refused: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
+            }
+            guard model.detail == .settings, model.body == nil,
+                  model.sourceMessage(message.id)?.isRead != true else { print("Preview changed reader or read status"); exit(1) }
+            let bounded = MailPreviewContent(MIME.Parsed(text: String(repeating: "x", count: MailPreviewContent.displayLimit + 1), html: nil))
+            guard bounded.truncated, bounded.text.count == MailPreviewContent.displayLimit else { print("Preview text bound failed"); exit(1) }
+            let inert = MailPreviewContent(MIME.Parsed(text: nil, html: "<script>never execute</script><p>Visible</p><img src='https://invalid.test/tracker'>"))
+            guard inert.text == "Visible" else { print("Preview HTML did not become inert text"); exit(1) }
+            print("Notch preview model isolation and guards OK")
         case "all-flags":
             let id = "\(slow.id.uuidString)-INBOX-1"
             await model.refresh(accountID: slow.id)

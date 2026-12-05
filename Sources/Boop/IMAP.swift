@@ -655,6 +655,31 @@ final class IMAPSession {
         return out
     }
 
+    /// A deliberate notification preview never selects read-write or updates flags.
+    static func previewBody(_ account: Account, _ password: String, message: MailMessage,
+                            expectedValidity: UInt64, ticket: MailboxActionTicket) throws -> MIME.Parsed {
+        try ticket.validate(accountID: account.id, mailbox: message.mailbox)
+        let session = try IMAPSession(account, password, deadline: 15)
+        defer { session.close() }
+        let selected = try session.command("EXAMINE \(q(message.mailbox))")
+        let lines = selected.map(\.head) + [session.lastCommandCompletion ?? ""]
+        let generations = lines.compactMap { $0.captures(#"(?i)\[UIDVALIDITY (\d+)\]"#).flatMap { UInt64($0[1]) } }
+        guard expectedValidity > 0, !generations.isEmpty, generations.allSatisfy({ $0 == expectedValidity }) else {
+            throw MailError("This mailbox changed. Refresh it before previewing this message.")
+        }
+        try ticket.validate(accountID: account.id, mailbox: message.mailbox)
+        let responses = try session.command("UID FETCH \(message.uid) (BODY.PEEK[])")
+        let bodies = responses.filter { !$0.lits.isEmpty }
+        guard bodies.count == 1, let response = bodies.first, response.lits.count == 1,
+              let uid = response.head.captures(#"(?i)\bUID (\d+)\b"#).flatMap({ UInt32($0[1]) }), uid == message.uid,
+              let raw = response.lits.first else { throw MailError("This message is no longer available. Refresh the mailbox.") }
+        guard !message.messageID.isEmpty, OfflineBodyStore.matches(raw, expectedMessageID: message.messageID) else {
+            throw MailError("The message identity could not be confirmed. Refresh the mailbox.")
+        }
+        try ticket.validate(accountID: account.id, mailbox: message.mailbox)
+        return MIME.parse(raw)
+    }
+
     static func fetchRawBody(_ a: Account, _ pw: String, uid: UInt32, mailbox: String = "INBOX") throws -> Data {
         let s = try IMAPSession(a, pw, deadline: 60)
         defer { s.close() }

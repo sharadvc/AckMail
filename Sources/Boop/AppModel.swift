@@ -2917,6 +2917,36 @@ final class AppModel: ObservableObject {
         await refresh()
     }
 
+    /// Notification reading is isolated from the main reader, read flags and AI.
+    func notificationPreview(for message: MailMessage) async throws -> MailPreviewContent {
+        try Task.checkCancellation()
+        guard let originalAccount = account(message.accountID),
+              mailboxInvalidations[message.accountID]?.contains(message.mailbox) != true else {
+            throw MailError("This account or mailbox is unavailable. Refresh it before previewing.")
+        }
+        let ticket = mailboxActionTicket(accountID: message.accountID, mailbox: message.mailbox)
+        let validity = mailboxValidity(accountID: message.accountID, mailbox: message.mailbox)
+        let password = pw(originalAccount)
+        let content = try await Self.background {
+            try ticket.validate(accountID: message.accountID, mailbox: message.mailbox)
+            if !message.messageID.isEmpty,
+               let raw = OfflineBodyStore.read(message.id, accountID: message.accountID),
+               OfflineBodyStore.matches(raw, expectedMessageID: message.messageID) {
+                return MailPreviewContent(MIME.parse(raw))
+            }
+            guard let validity else { throw MailError("Sync this mailbox before previewing this message.") }
+            let parsed = try IMAPSession.previewBody(originalAccount, password, message: message,
+                                                      expectedValidity: validity, ticket: ticket)
+            return MailPreviewContent(parsed)
+        }
+        try Task.checkCancellation()
+        try ticket.validate(accountID: message.accountID, mailbox: message.mailbox)
+        guard account(message.accountID) == originalAccount else {
+            throw MailError("This account changed. Try previewing the message again.")
+        }
+        return content
+    }
+
     /// Loads message text for an AI reply without changing the selected message or marking it read.
     func replyBodyText(for m: MailMessage) async throws -> String {
         if detail == .message(m.id), let body {
