@@ -186,7 +186,7 @@ private struct AgentMovePlan {
 
 @MainActor
 final class AppModel: ObservableObject {
-    enum Detail: Equatable { case empty, message(String), compose, addAccount, settings, scheduled, snoozed, subscriptions, calendar, followUpReminders, important, otherMail, waitingReplies, chat, home }
+    enum Detail: Equatable { case empty, message(String), compose, addAccount, settings, scheduled, snoozed, subscriptions, calendar, followUpReminders, important, otherMail, waitingReplies, chat }
 
     @Published var accounts: [Account] = []
     @Published private(set) var mailOrganization: MailOrganization = {

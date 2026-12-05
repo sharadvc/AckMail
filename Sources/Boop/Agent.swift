@@ -1982,8 +1982,10 @@ struct ChatView: View {
     }
 
     private static let suggestions: [Suggestion] = [
-        Suggestion(title: "Morning Executive Brief", detail: "Urgent mail, deadlines & today’s calendar", prompt: "Give me a concise morning brief: review my recent unread mail, check my Apple Calendar for today, and list what needs a reply or has a deadline.", symbol: "sun.max.fill"),
-        Suggestion(title: "What needs a reply", detail: "Find threads waiting on you", prompt: "What needs a reply today? Read the relevant threads and list them with the sender and suggested next step.", symbol: "arrowshape.turn.up.left.fill"),
+        Suggestion(title: "Plan my day", detail: "Decisions, deadlines and follow-ups", prompt: "Review my mail for today and give me a short action plan. Identify only: decisions I need to make, deadlines with dates, emails that need a reply, and scheduled sends or follow-ups that need attention. Read the relevant emails before answering, cite each item with its source, and say when there is nothing actionable. Do not send or schedule anything.", symbol: "sparkles"),
+        Suggestion(title: "Summarize unread", detail: "Important mail from the last 48 hours", prompt: "Summarize my most important unread emails from the last 48 hours with clear bullets and sender names.", symbol: "text.alignleft"),
+        Suggestion(title: "Find deadlines", detail: "Bills, meetings and response dates", prompt: "Check my recent emails for upcoming deadlines, bills due, meetings, or response dates and list them chronologically.", symbol: "calendar.badge.clock"),
+        Suggestion(title: "Needs a reply", detail: "Conversations waiting on you", prompt: "Which recent emails are waiting for my reply? List them by urgency with sender and a one-line reason.", symbol: "arrowshape.turn.up.left"),
         Suggestion(title: "Invoice & Expense Table", detail: "Extract bills into a clean table", prompt: "Search my mail for recent invoices, receipts, and bills and summarize them in a Markdown table with Vendor, Date, Amount, and Status.", symbol: "tablecells"),
         Suggestion(title: "Draft a follow-up", detail: "Write a short, polite nudge in my voice", prompt: "Draft a short, polite follow-up to the last message I opened, matching my writing style.", symbol: "square.and.pencil"),
     ]

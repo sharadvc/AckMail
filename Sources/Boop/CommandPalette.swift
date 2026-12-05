@@ -29,7 +29,6 @@ struct CommandPalette: View {
             ]
         } else { mailActions = [] }
         return mailActions + [
-            Command(title: "Home", symbol: "house") { model.detail = .home },
             Command(title: "Inbox", symbol: "tray") { model.show(.inbox) },
             Command(title: "Drafts", symbol: "doc") { model.show(.drafts) },
             Command(title: "Sent", symbol: "paperplane") { model.show(.sent) },

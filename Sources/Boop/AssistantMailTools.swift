@@ -67,14 +67,14 @@ extension AppModel {
             return await agentRun("get_sync_status", args)
         case "navigate":
             switch str("section") {
-            case "home": detail = .home
+            case "home": show(.inbox)
             case "calendar": detail = .calendar
             case "scheduled": detail = .scheduled
             case "snoozed": detail = .snoozed
             case "follow_up_reminders": detail = .followUpReminders
             case "subscriptions": detail = .subscriptions
             default:
-                guard let role = FolderRole(rawValue: str("section")) else { return "Choose home, inbox, drafts, sent, archive, junk, trash, calendar, scheduled, snoozed, subscriptions or follow_up_reminders." }
+                guard let role = FolderRole(rawValue: str("section")) else { return "Choose inbox, drafts, sent, archive, junk, trash, calendar, scheduled, snoozed, subscriptions or follow_up_reminders." }
                 show(role)
             }
             return "Opened \(str("section"))."

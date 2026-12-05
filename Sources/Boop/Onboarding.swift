@@ -234,7 +234,7 @@ struct OnboardingView: View {
     private func finish() {
         cancelTest()
         onboardingCompleted = true
-        model.detail = .home
+        model.show(.inbox)
         isPresented = false
     }
 }

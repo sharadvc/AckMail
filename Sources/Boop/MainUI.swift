@@ -135,10 +135,7 @@ struct MainView: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: mailSidebarExpanded)
                 .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline.opacity(0.65)).frame(width: 1) }
             Group {
-            if model.detail == .home {
-                HomeView(model: model)
-                    .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.detail == .settings {
+            if model.detail == .settings {
                 // Settings takes the middle and right areas: sections in the list column, the pane beside them.
                 SettingsView(model: model)
                     .frame(minWidth: 560, idealWidth: 900, maxWidth: .infinity, maxHeight: .infinity)
@@ -324,7 +321,6 @@ struct ReferenceRail: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if expanded { railSectionLabel("MENU") }
                     VStack(spacing: 4) {
-                        rail("house", "Home", selected: model.detail == .home) { model.detail = .home }
                         rail("calendar", "Calendar", selected: model.detail == .calendar) { model.detail = .calendar }
                         rail("sparkles", "AckAI", selected: model.detail == .chat) { model.detail = .chat }
                     }
@@ -543,7 +539,6 @@ struct SidebarView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     inboxRow
                     ackAIRow
-                    homeRow
                     navRow("Sent", "paperplane", selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .sent, count: 0) {
                         query = ""
                         model.show(.sent)
@@ -759,7 +754,6 @@ struct SidebarView: View {
             }
 
             Menu {
-                Button("Home", systemImage: "house") { model.activeSmartLabel = nil; model.detail = .home }
                 Button("Calendar", systemImage: "calendar") { model.activeSmartLabel = nil; model.detail = .calendar }
                 Button("Subscriptions", systemImage: "envelope.badge") { model.activeSmartLabel = nil; model.detail = .subscriptions }
                 Button("Waiting for Reply", systemImage: "clock.arrow.circlepath") { model.filter = account.id; model.openWaitingReplies() }
@@ -802,26 +796,6 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var homeRow: some View {
-        let selected = model.detail == .home
-        return rowChrome(selected: selected, action: {
-            query = ""
-            model.activeSmartLabel = nil
-            model.detail = .home
-        }) {
-            Image(systemName: selected ? "house.fill" : "house")
-                .font(.system(size: 14.5, weight: .regular))
-                .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.68))
-                .frame(width: 20)
-            Text(LocalizedStringKey("Home"))
-                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                .foregroundStyle(Color.primary.opacity(selected ? 1 : 0.88))
-                .lineLimit(1)
-            Spacer(minLength: 4)
-        }
-        .help("Home dashboard")
     }
 
     private var inboxRow: some View {
@@ -940,7 +914,6 @@ struct SidebarView: View {
 
     private var bottomNav: some View {
         HStack(spacing: 2) {
-            compactIcon("Home", "house", selected: model.detail == .home) { model.detail = .home }
             compactIcon("Calendar", "calendar", selected: model.detail == .calendar) { model.detail = .calendar }
             compactIcon("Settings", "gearshape", selected: model.detail == .settings) { model.detail = .settings }
             Spacer(minLength: 0)
@@ -1014,11 +987,6 @@ struct SidebarView: View {
                     compactRow("AckAI", "sparkles", selected: model.detail == .chat) {
                         model.activeSmartLabel = nil
                         model.detail = .chat
-                    }
-                    compactRow("Home", model.detail == .home ? "house.fill" : "house", selected: model.detail == .home) {
-                        query = ""
-                        model.activeSmartLabel = nil
-                        model.detail = .home
                     }
                     compactRow("Inbox", (browsingMailbox && model.activeSmartLabel == nil && model.folder == .inbox) ? "tray.fill" : "tray",
                                selected: browsingMailbox && model.activeSmartLabel == nil && model.folder == .inbox,
@@ -1606,7 +1574,7 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(LocalizedStringKey(!model.errors.isEmpty ? "Sync problem" : (!model.backfilling.isEmpty ? "Loading all mail…" : (!model.backfillErrors.isEmpty ? "Background sync retrying" : (model.loading ? "Syncing…" : "Up to date")))))
                     .font(.system(size: 12, weight: .medium))
-                Text(model.errors.values.first ?? model.backfillStatus.values.first.map { "Loading \($0)" } ?? (!model.backfillErrors.isEmpty ? "Retrying automatically · details in Home" : nil) ?? model.updated.map { AppLanguage.format("Updated %@", $0.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: appLanguage)))) } ?? "Not synced yet")
+                Text(model.errors.values.first ?? model.backfillStatus.values.first.map { "Loading \($0)" } ?? (!model.backfillErrors.isEmpty ? "Retrying automatically · check account settings" : nil) ?? model.updated.map { AppLanguage.format("Updated %@", $0.formatted(.relative(presentation: .named).locale(AppLanguage.locale(for: appLanguage)))) } ?? "Not synced yet")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
@@ -3020,8 +2988,6 @@ struct DetailColumn: View {
                 ComposeView(model: model)
             case .addAccount:
                 AddAccountView(model: model).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            case .home:
-                emptyDetail
             case .scheduled:
                 ScheduledView(model: model)
             case .snoozed:
