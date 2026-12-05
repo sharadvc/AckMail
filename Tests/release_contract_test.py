@@ -1,8 +1,8 @@
 """Stable release contract; artifact checks run separately after build.sh."""
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
-assert (root/'VERSION').read_text().strip() == '1.0.2'
-assert (root/'BUILD_NUMBER').read_text().strip() == '5'
+assert (root/'VERSION').read_text().strip() == '1.0.3'
+assert (root/'BUILD_NUMBER').read_text().strip() == '6'
 for name in ('Install.md', 'Support.md', 'Release_Checklist.md', 'KNOWN_LIMITATIONS.md', 'Decisions.md'):
     assert (root/'Docs'/name).is_file(), name
 for name in ('build.sh', 'release.sh'):
@@ -18,8 +18,8 @@ assert 'Docs/Install.md' in (root/'README.md').read_text()
 
 readme = (root/"README.md").read_text()
 assert "\u2014" not in readme, "README must not contain em dashes"
-assert "releases/download/v1.0.2/AckMail-1.0.2-arm64.zip" in readme
-assert (root/"Docs/Release_1.0.2.md").is_file()
+assert "releases/download/v1.0.3/AckMail-1.0.3-arm64.zip" in readme
+assert (root/"Docs/Release_1.0.3.md").is_file()
 assert 'AckMail-Releases' not in readme
 print('Stable release metadata, documentation and CI contract passed')
 

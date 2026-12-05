@@ -1,8 +1,8 @@
-# Install AckMail 1.0.2 (build 5)
+# Install AckMail 1.0.3 (build 6)
 
 This is a directly used, locally signed, intentionally un-notarized release. The provided artifact is built for the build Mac's architecture (the downloadable artifact is arm64), targeting macOS 14 or later. Intel users must build on Intel; this is not a universal binary. Graphical operation on every supported macOS version is unverified.
 
-1. Obtain the ZIP and `.sha256` file from a trusted source. In their directory, run `shasum -a 256 -c AckMail-1.0.2-arm64.zip.sha256`. A checksum detects a changed download; it does not authenticate an untrusted source.
+1. Obtain the ZIP and `.sha256` file from a trusted source. In their directory, run `shasum -a 256 -c AckMail-1.0.3-arm64.zip.sha256`. A checksum detects a changed download; it does not authenticate an untrusted source.
 2. Unzip, quit any older AckMail (including MCP helpers), and drag `AckMail.app` to `/Applications` or `~/Applications`. Updating the app bundle does not replace `~/Library/Application Support/Boop` or Keychain items. Keep a backup before upgrading.
 3. Right-click the app and choose **Open**, then confirm if macOS offers that choice. Some macOS versions require **System Settings → Privacy & Security → Open Anyway** after an initial blocked launch.
 4. For a copy you have independently trusted, the explicit alternative is:

@@ -1,4 +1,4 @@
-# Known limitations for 1.0.2
+# Known limitations for 1.0.3
 
 This file records deferred scope and external verification. Tier 1 security or data-loss blockers must be fixed before release.
 
@@ -44,7 +44,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — Ad-hoc builds have no developer identity and use a library-validation exception for their bundled Rust library. Prefer the Apple Development-signed artifact; verify its source/checksum and retain normal certificate validation for mail.
 
-## Tier 2 acceptance not included in 1.0.2
+## Tier 2 acceptance not included in 1.0.3
 
 - Low — Recipient autocomplete improvements were not started. Enter and review recipient addresses manually.
 - Medium — Notification Center delivery/permission/click-through acceptance was not started. Keep AckMail open and use its existing in-app/notch alerts; do not rely on OS notifications for urgent mail.
@@ -54,3 +54,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 ## External acceptance requiring a human
 
 Real-provider certification (including Outlook token refresh/revocation and SMTP delivery), full Xcode/Instruments measurements and a human VoiceOver pass remain **unverified**. Exact human steps and follow-up commands are in [Support.md](Support.md#external-acceptance-requiring-a-human). They do not block the release artifact. Current automated mutations are authorized only against disposable Dovecot; no personal mailbox is authorized.
+
+## Native notch preview
+
+The preview displays original plain text (including text extracted from HTML), not sender HTML layout. It shows at most 200,000 characters with an explicit notice for longer mail. Open attachments in AckMail. The separate NotchKit relay remains metadata-only. Pointer/focus behavior and VoiceOver acceptance of the new popup need a manual Mac check; preview read/identity/reset/cancellation behavior is covered by Tests/notch_preview_test.py.

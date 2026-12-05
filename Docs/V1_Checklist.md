@@ -1,6 +1,6 @@
-# AckMail 1.0.2 release checklist
+# AckMail 1.0.3 release checklist
 
-Target build 5. Phase 0b is closed and Phase 1 is approved. Resume at the next unchecked Tier 1 item. Each implementation slice requires a failing regression, release build, local regressions and a commit. Acceptance means safe refusal and preserved data, honest limitations, green checks and a locally signed artifact. Distribution uses Apple Development or ad-hoc signing.
+Target build 6. Phase 0b is closed and Phase 1 is approved. Resume at the next unchecked Tier 1 item. Each implementation slice requires a failing regression, release build, local regressions and a commit. Acceptance means safe refusal and preserved data, honest limitations, green checks and a locally signed artifact. Distribution uses Apple Development or ad-hoc signing.
 
 ## Tier 1
 
@@ -25,7 +25,7 @@ Target build 5. Phase 0b is closed and Phase 1 is approved. Resume at the next u
 - [x] 6d Signed ZIP and SHA-256 checksum — actual local release.sh archives, extracted signatures and shasum checks pass; existing outputs are refused
 - [x] 6e Installation documentation — Install.md documents opening the intentionally un-notarized app, signature/checksum scope and security trade-offs; linked from README
 - [x] 6f Release/support documentation and privacy-safe diagnostics — Release_Checklist.md/Support.md; diagnostic_privacy_test.py canaries, permissions and overwrite refusal pass
-- [x] 6g Version 1.0.2 build 5 and releases menu link — artifact plist assertions and bundled core release-link assertion pass; no updater dependency
+- [x] 6g Version 1.0.3 build 6 and releases menu link — artifact plist assertions and bundled core release-link assertion pass; no updater dependency
 
 ## Tier 2
 

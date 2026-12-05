@@ -5,16 +5,16 @@
 
 Email for macOS, built with SwiftUI, AppKit and Rust.
 
-[Download 1.0.2](https://github.com/sharadvc/AckMail/releases/download/v1.0.2/AckMail-1.0.2-arm64.zip) · [All releases](https://github.com/sharadvc/AckMail/releases)
+[Download 1.0.3](https://github.com/sharadvc/AckMail/releases/download/v1.0.3/AckMail-1.0.3-arm64.zip) · [All releases](https://github.com/sharadvc/AckMail/releases)
 
 </div>
 
 ## Download and install
 
-**AckMail 1.0.2, build 5** is the stable release. The download requires **Apple Silicon and macOS 14 or later**. Intel users need to build from source on an Intel Mac. Intel builds and graphical testing on macOS 14 remain unverified.
+**AckMail 1.0.3, build 6** is the stable release. The download requires **Apple Silicon and macOS 14 or later**. Intel users need to build from source on an Intel Mac. Intel builds and graphical testing on macOS 14 remain unverified.
 
-1. Download the ZIP and its `.sha256` file from [GitHub Releases](https://github.com/sharadvc/AckMail/releases/tag/v1.0.2).
-2. In the download folder, run `shasum -a 256 -c AckMail-1.0.2-arm64.zip.sha256`.
+1. Download the ZIP and its `.sha256` file from [GitHub Releases](https://github.com/sharadvc/AckMail/releases/tag/v1.0.3).
+2. In the download folder, run `shasum -a 256 -c AckMail-1.0.3-arm64.zip.sha256`.
 3. Unzip it and drag `AckMail.app` to `/Applications`.
 4. Open the app and add an account in **Settings → Accounts**.
 
@@ -27,13 +27,13 @@ The app is signed with a local Apple Development identity and is **not notarized
 - Local and server search, read/star flags, archive, move, spam and trash actions.
 - Local labels, categories, rules, snooze and follow-up reminders.
 - AckAI for searching mail, summaries and drafts, with selectable account access and configured AI providers.
-- Keyboard shortcuts, a command palette, dark mode and optional notch alerts.
+- Keyboard shortcuts, a command palette, dark mode and optional notch alerts with read-only mail previews.
 
 All mail providers use IMAP and SMTP. Gmail, iCloud, Yahoo, AOL, Fastmail and Zoho use provider app passwords. Outlook uses OAuth2. Proton requires Bridge; custom IMAP/SMTP servers can be configured manually. Real-provider certification, including Outlook refresh/revocation and SMTP delivery, remains unverified for this release.
 
 New-mail updates use IMAP IDLE with polling fallback and catch-up after sleep or network changes. Local labels and category corrections do not sync to the provider. Offline mutations are refused rather than queued for replay. Servers without both MOVE and UIDPLUS cannot safely move messages; use provider webmail for those actions.
 
-Read the full [known limitations](Docs/KNOWN_LIMITATIONS.md) before relying on the app for important mail. Local automated tests and disposable Dovecot checks have passed; full VoiceOver and Instruments acceptance remain unverified. The 1.0.2 label does not imply provider certification.
+Read the full [known limitations](Docs/KNOWN_LIMITATIONS.md) before relying on the app for important mail. Local automated tests and disposable Dovecot checks have passed; full VoiceOver and Instruments acceptance remain unverified. The 1.0.3 label does not imply provider certification.
 
 ## Privacy and backups
 
@@ -50,7 +50,7 @@ Enable **FileVault** in macOS System Settings → Privacy & Security to protect 
 - [Installation](Docs/Install.md)
 - [Backup, restore and privacy-safe diagnostics](Docs/Support.md)
 - [Known limitations](Docs/KNOWN_LIMITATIONS.md)
-- [1.0.2 release notes](Docs/Release_1.0.2.md)
+- [1.0.3 release notes](Docs/Release_1.0.3.md)
 
 Choose **AckMail → Check for updates** to open the public releases page. Updates are installed manually. Quit AckMail before replacing the app; replacing the bundle preserves application data and Keychain items. Back up before upgrading.
 
@@ -75,8 +75,8 @@ swift build -c release
 python3 -B Tests/local_regressions.py
 cargo test --locked --manifest-path rust/boop-core/Cargo.toml
 mkdir -p dist
-ackmail_output=$(mktemp -d "$PWD/dist/1.0.2.XXXXXX")
-bash release.sh "$ackmail_output/AckMail-1.0.2-arm64.zip"
+ackmail_output=$(mktemp -d "$PWD/dist/1.0.3.XXXXXX")
+bash release.sh "$ackmail_output/AckMail-1.0.3-arm64.zip"
 ```
 
 See [release checks](Docs/Release_Checklist.md) and [engineering decisions](Docs/Decisions.md).
