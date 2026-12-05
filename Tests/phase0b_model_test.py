@@ -55,7 +55,8 @@ class Handler(socketserver.StreamRequestHandler):
                     start, end = map(int, upper.split()[1].split(':'))
                     for sequence in range(start, end + 1):
                         uid = sequence + self.server.uid_offset
-                        send(f'* {sequence} FETCH (UID {uid} FLAGS ())\r\n')
+                        flags = (r'\Seen \Flagged \Answered \Deleted custom-keyword' if self.server.selects == 1 and uid in (1, 101) else '') if getattr(self.server, 'all_flags', False) else ''
+                        send(f'* {sequence} FETCH (UID {uid} FLAGS ({flags}))\r\n')
                     with self.server.lock:
                         self.server.fetch_completed.append(time.monotonic())
                         self.server.active -= 1
@@ -66,7 +67,8 @@ class Handler(socketserver.StreamRequestHandler):
                         for uid in map(int, upper.split()[2].split(',')):
                             message_id = 'replacement' if self.server.reuses_uid else str(uid)
                             header = f'From: fixture@example.test\r\nSubject: Fixture\r\nMessage-ID: <{message_id}@example.test>\r\n\r\n'
-                            send(f'* {uid} FETCH (UID {uid} FLAGS () BODY[HEADER.FIELDS ()] {{{len(header)}}}\r\n{header})\r\n')
+                            flags = r'\seen \flagged \answered \deleted custom-keyword' if getattr(self.server, 'all_flags', False) and self.server.selects == 1 else ''
+                            send(f'* {uid} FETCH (UID {uid} FLAGS ({flags}) BODY[HEADER.FIELDS ()] {{{len(header)}}}\r\n{header})\r\n')
                     send(f'{tag} OK fetch\r\n')
                 elif upper.startswith('UID STORE '):
                     self.server.mutations += 1
@@ -122,6 +124,11 @@ class ModelTests(unittest.TestCase):
     def test_first_use_persists_generation_after_refetch(self):
         with fixture(100, 0) as slow, fixture(100, 0) as fast:
             self.run_scenario('tofu', slow, fast)
+
+    def test_all_flags_reach_model_and_disk(self):
+        with fixture(101, 0) as slow, fixture(100, 0) as fast:
+            slow.all_flags = True
+            self.run_scenario('all-flags', slow, fast)
 
     def test_empty_mailbox_removes_ghosts(self):
         with fixture(0, 0) as slow, fixture(100, 0) as fast:

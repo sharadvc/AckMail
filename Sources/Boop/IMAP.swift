@@ -283,6 +283,7 @@ final class IMAPSession {
         var read: [UInt32: Bool]       // read state of every message in the synced window (newest `limit`)
         var unseen: Int
         var flagged: [UInt32: Bool] = [:]
+        var allFlags: [UInt32: Set<String>] = [:]
         var mailboxIsEmpty = false
         var uidValidity: UInt64? = nil
         var reconcilesWholeMailbox = false
@@ -330,6 +331,7 @@ final class IMAPSession {
         let start = verifiedKnown == nil ? max(1, exists - limit + 1) : 1
         var read = [UInt32: Bool]()
         var flagged = [UInt32: Bool]()
+        var allFlags = [UInt32: Set<String>]()
         var previousUID: UInt32 = 0
         // Flag-only replies are small. Stay below the command parser's line cap
         // while avoiding a network round trip for every 2,000 messages.
@@ -356,13 +358,14 @@ final class IMAPSession {
                 }
                 previousUID = uid
                 let tokens = flags.uppercased().split(separator: " ")
+                allFlags[uid] = Set(tokens.map { $0.lowercased() })
                 flagged[uid] = tokens.contains("\\FLAGGED")
                 read[uid] = tokens.contains("\\SEEN")
             }
         }
         let wanted = RustCore.newUIDs(Array(read.keys), known: verifiedKnown)
         guard !wanted.isEmpty else {
-            return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged, uidValidity: validity, reconcilesWholeMailbox: start == 1)
+            return SyncResult(fetched: [], read: read, unseen: unseen, flagged: flagged, allFlags: allFlags, uidValidity: validity, reconcilesWholeMailbox: start == 1)
         }
         let ordered = wanted.sorted()
         var fetched: [MailMessage] = []
@@ -374,7 +377,7 @@ final class IMAPSession {
         guard Set(fetched.map(\.uid)) == wanted else {
             throw MailError("Some messages changed or could not be loaded in \(mailbox). Please retry.")
         }
-        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged, uidValidity: validity, reconcilesWholeMailbox: start == 1)
+        return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged, allFlags: allFlags, uidValidity: validity, reconcilesWholeMailbox: start == 1)
     }
 
     /// Fetches only list identity and unsubscribe headers for every message in a mailbox.
@@ -612,7 +615,8 @@ final class IMAPSession {
         out.reserveCapacity(resps.count)
         for r in resps where r.head.contains(" FETCH ") {
             guard let uid = extractUID(from: r.head) else { continue }
-            let isRead = r.head.contains("\\Seen")
+            let flags = Set((r.head.captures(#"(?i)FLAGS \(([^)]*)\)"#)?[1] ?? "").lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init))
+            let isRead = flags.contains("\\seen")
             let headerRaw = literalData(in: r, matching: "HEADER.FIELDS")
             let textRaw = literalData(in: r, matching: "TEXT]")
             var combined = headerRaw
@@ -629,7 +633,7 @@ final class IMAPSession {
                                    references: h["references"], inReplyTo: h["in-reply-to"], threadMetadataVersion: 2,
                                    listUnsubscribe: h["list-unsubscribe"], listUnsubscribePost: h["list-unsubscribe-post"],
                                    listID: h["list-id"], autoSubmitted: h["auto-submitted"], precedence: h["precedence"],
-                                   providerFlagged: (r.head.captures(#"FLAGS \(([^)]*)\)"#)?[1] ?? "").contains("\\Flagged")))
+                                   providerFlagged: flags.contains("\\flagged"), providerFlags: flags))
         }
         return out
     }

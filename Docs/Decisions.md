@@ -59,3 +59,9 @@ A server that completed COPY but lost its acknowledgement is resolved only above
 ## Capability fallback and undo identity
 
 Real disposable Dovecot exposed a stale read-only destination view after COPY. Reopening EXAMINE after saving COPYUID both discovers new UIDs and reconfirms its generation before any source removal. A protocol regression reproduces the stale-view failure. Native MOVE without COPYUID may complete but offers undo only after one exact Message-ID header match; substring search is not sufficient. Zero/multiple matches refuse undo without pretending the original move failed. Servers lacking both MOVE and UIDPLUS refuse moves before any COPY; read/flag operations remain available. The capability-stripped matrix and proxy-omitted COPYUID evidence are in Phase0b.md.
+
+## Full IMAP flag snapshots
+
+Normal verified-generation refresh retains the entire case-normalized server flag set, including answered, deleted and custom keywords, with explicit empty sets for removals. Existing read/star projections remain available; local read changes update the stored Seen token too. Deleted is metadata, not permission to expunge: refresh never automatically deletes such messages. Concurrent local flag changes protect the newer cached snapshot from an older refresh result.
+
+Binary cache v2 adds optional full flags; the reader continues to accept v1 and legacy JSON. Before the first v2 write, an exact private `cache-v1-backup-<UUID>.bin` before-image is directory-synced; failure aborts the cache save without acknowledging its watermark. This is a disposable cache format extension, not a SQLite migration. For downgrade, quit AckMail and retain a protected copy of the whole current data directory. Restore a complete pre-upgrade directory if available, or reset/refetch the disposable mailbox cache. The cache-only before-image must not be paired manually with newer UIDVALIDITY/watermark files. Never remove local drafts or pending move evidence.

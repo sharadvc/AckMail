@@ -1296,6 +1296,7 @@ final class AppModel: ObservableObject {
                 let interval = PerfTelemetry.shared.beginInterval("CacheEncodeWrite")
                 defer { PerfTelemetry.shared.endInterval("CacheEncodeWrite", interval) }
                 do {
+                    try MailCacheBinaryCodec.prepareUpgrade(in: directory)
                     let snapshot = SyncWriteAheadJournal.Snapshot(cache: MailCacheBinaryCodec.encode(cacheSnapshot),
                         validity: try JSONEncoder().encode(validitySnapshot), watermark: try JSONEncoder().encode(watermarkSnapshot))
                     try SyncWriteAheadJournal.commit(snapshot, in: directory, storage: PrivateSyncSnapshotStorage())
@@ -2180,10 +2181,11 @@ final class AppModel: ObservableObject {
         }
         for (uid, read) in r.read {
             if let before = cachedAtStart[mailbox]?[uid], let current = byUID[uid],
-               before.isRead != current.isRead || before.providerFlagged != current.providerFlagged { continue }
-            if var existing = byUID[uid], existing.isRead != read || (r.flagged[uid] != nil && existing.providerFlagged != r.flagged[uid]) {
+               before.isRead != current.isRead || before.providerFlagged != current.providerFlagged || before.providerFlags != current.providerFlags { continue }
+            if var existing = byUID[uid], existing.isRead != read || (r.flagged[uid] != nil && existing.providerFlagged != r.flagged[uid]) || (r.allFlags[uid] != nil && existing.providerFlags != r.allFlags[uid]) {
                 existing.isRead = read
                 if let flagged = r.flagged[uid] { existing.providerFlagged = flagged }
+                if let flags = r.allFlags[uid] { existing.providerFlags = flags }
                 byUID[uid] = existing
                 changed = true
             }

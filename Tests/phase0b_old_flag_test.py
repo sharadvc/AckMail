@@ -1,8 +1,4 @@
-"""Normal refresh should report a changed read flag outside its newest window.
-
-This tests IMAPSession.sync alone; background full-folder reconciliation is
-not exercised. Failures are expected until normal refresh reconciles old flags.
-"""
+"""Old flag additions/removals across 100, 5k and 50k mailboxes."""
 import socketserver
 import subprocess
 import threading
@@ -29,11 +25,15 @@ class Handler(socketserver.StreamRequestHandler):
             elif upper.startswith('STATUS '):
                 send(f'* STATUS INBOX (UNSEEN {self.server.count - 1})\r\n{tag} OK status\r\n')
             elif upper.startswith('SELECT '):
+                self.server.round = getattr(self.server, 'round', 0) + 1
                 send(f'* {self.server.count} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK selected\r\n')
             elif upper.startswith('FETCH '):
                 start, end = map(int, upper.split()[1].split(':'))
                 for uid in range(start, end + 1):
                     flags = r'\Seen \Flagged' if uid == 1 else ''
+                    if getattr(self.server, 'all_flags', False):
+                        flagged_uid = 1 if self.server.round == 1 else 2
+                        flags = r'\Seen \Flagged \Answered \Deleted custom-keyword' if uid == flagged_uid else ''
                     send(f'* {uid} FETCH (UID {uid} FLAGS ({flags}))\r\n')
                 send(f'{tag} OK fetch\r\n')
             elif upper == 'LOGOUT':
@@ -52,11 +52,12 @@ class OldFlagTests(unittest.TestCase):
         for count in (100, 5_000, 50_000):
             with self.subTest(messages=count), Server(('127.0.0.1', 0), Handler) as server:
                 server.count = count
+                server.all_flags = True
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
                     result = subprocess.run(
-                        ['./.build/release/AckMail', '--phase0b-old-flag', str(server.server_address[1]), str(count)],
+                        ['./.build/release/AckMail', '--phase0b-old-flag', str(server.server_address[1]), str(count), '--all-flags'],
                         capture_output=True, text=True, timeout=30,
                     )
                     self.assertNotEqual(result.returncode, 2, result.stdout + result.stderr)

@@ -966,6 +966,43 @@ enum SelfTest {
                 print("FAIL: normal refresh omitted changed read or starred flags on old UIDs")
                 exit(1)
             }
+            if CommandLine.arguments.contains("--all-flags") {
+                let expected: Set<String> = ["\\seen", "\\flagged", "\\answered", "\\deleted", "custom-keyword"]
+                func allFlags(_ value: IMAPSession.SyncResult) -> [UInt32: Set<String>]? {
+                    Mirror(reflecting: value).children.first { $0.label == "allFlags" }?.value as? [UInt32: Set<String>]
+                }
+                guard let flags = allFlags(result), flags[1] == expected, flags[2] == [] else {
+                    print("FAIL: old answered/deleted/custom flags were omitted"); exit(1)
+                }
+                let cleared = try IMAPSession.sync(account, "fixture", mailbox: "INBOX", role: .inbox, known: count, expectedValidity: 7)
+                guard let flags = allFlags(cleared), flags[1] == [], flags[2] == expected,
+                      cleared.read[1] == false, cleared.flagged[1] == false,
+                      cleared.read[2] == true, cleared.flagged[2] == true else {
+                    print("FAIL: old flag removal or addition did not converge"); exit(1)
+                }
+            }
+            if CommandLine.arguments.contains("--all-flags") {
+                let message = MailMessage(accountID: account.id, uid: 1, mailbox: "INBOX", role: .inbox,
+                    fromName: "Fixture", fromAddr: "fixture@example.test", subject: "", date: nil,
+                    isRead: false, messageID: "<fixture@example.test>", preview: "")
+                var legacy = MailCacheBinaryCodec.encode([account.id: ["INBOX": [1: message]]])
+                legacy[4] = 1
+                guard MailCacheBinaryCodec.decode(legacy)?[account.id]?["INBOX"]?[1] == message else { exit(1) }
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-flag-codec-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: folder) }
+                try PrivateFileStore.writeAtomically(legacy, to: folder.appendingPathComponent("cache.bin"))
+                try MailCacheBinaryCodec.prepareUpgrade(in: folder)
+                let backups = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("cache-v1-backup-") }
+                guard backups.count == 1, try Data(contentsOf: backups[0]) == legacy else { exit(1) }
+                var flagged = message
+                flagged.providerFlags = ["\\answered", "\\deleted", "custom-keyword"]
+                flagged.isRead = true
+                guard flagged.providerFlags?.contains("\\seen") == true else { exit(1) }
+                let encoded = MailCacheBinaryCodec.encode([account.id: ["INBOX": [1: flagged]]])
+                guard MailCacheBinaryCodec.decode(encoded)?[account.id]?["INBOX"]?[1] == flagged,
+                      try JSONDecoder().decode(MailMessage.self, from: JSONEncoder().encode(flagged)) == flagged else { exit(1) }
+                for length in 0..<encoded.count where MailCacheBinaryCodec.decode(encoded.prefix(length)) != nil { exit(1) }
+            }
             print("PASS: normal refresh returned the changed old flags")
         } catch {
             print("ERROR: fixture failed: \(PrivacySafeDiagnostic.error(error))")
@@ -999,6 +1036,28 @@ enum SelfTest {
         let slow = account(slowPort), fast = account(fastPort)
         let model = AppModel.phase0bFixture(accounts: [slow, fast], messageCount: 100)
         switch args[0] {
+        case "all-flags":
+            let id = "\(slow.id.uuidString)-INBOX-1"
+            await model.refresh(accountID: slow.id)
+            guard model.sourceMessage(id)?.providerFlags == ["\\seen", "\\flagged", "\\answered", "\\deleted", "custom-keyword"] else {
+                print("Full flags did not reach the model"); exit(1)
+            }
+            let newID = "\(slow.id.uuidString)-INBOX-101"
+            guard model.sourceMessage(newID)?.providerFlags?.contains("\\answered") == true,
+                  model.sourceMessage(newID)?.isRead == true else { print("New header flags were not parsed"); exit(1) }
+            for _ in 0..<200 where model.message(id)?.providerFlags == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            guard model.message(id)?.providerFlags?.contains("\\answered") == true else { exit(1) }
+            await model.refresh(accountID: slow.id)
+            guard model.sourceMessage(id)?.providerFlags == [], model.sourceMessage(id)?.isRead == false,
+                  model.sourceMessage(newID)?.providerFlags == [], model.sourceMessage(newID)?.isRead == false else {
+                print("Flag removal did not reach the model"); exit(1)
+            }
+            let file = directory.appendingPathComponent("cache.bin")
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: file.path) { try? await Task.sleep(for: .milliseconds(10)) }
+            guard let data = try? Data(contentsOf: file),
+                  MailCacheBinaryCodec.decode(data)?[slow.id]?["INBOX"]?[1]?.providerFlags == [] else {
+                print("Full flags did not survive persistence"); exit(1)
+            }
         case "tofu":
             model.phase0bForgetValidity(slow.id)
             guard model.mailboxValidity(accountID: slow.id, mailbox: "INBOX") == nil else { exit(1) }

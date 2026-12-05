@@ -371,7 +371,14 @@ struct MailMessage: Identifiable, Hashable, Codable {
     var fromAddr: String
     var subject: String
     var date: Date?
-    var isRead: Bool
+    var isRead: Bool {
+        didSet {
+            if providerFlags != nil {
+                if isRead { providerFlags?.insert("\\seen") }
+                else { providerFlags?.remove("\\seen") }
+            }
+        }
+    }
     var messageID: String
     var preview: String
     var toAddresses: String? = nil
@@ -384,6 +391,7 @@ struct MailMessage: Identifiable, Hashable, Codable {
     var autoSubmitted: String? = nil
     var precedence: String? = nil
     var providerFlagged: Bool? = nil
+    var providerFlags: Set<String>? = nil
     var sender: String { fromName.isEmpty ? fromAddr : fromName }
     /// Fast local tab classification. It uses message headers and text already
     /// downloaded to this Mac; it never changes server labels or folder state.
@@ -621,7 +629,19 @@ struct ScheduledMail: Identifiable, Codable, Hashable {
 /// ~15-20x faster than JSONEncoder/JSONDecoder on 50,000+ cached messages, slashing launch and save times.
 enum MailCacheBinaryCodec {
     private static let magic: [UInt8] = [0x41, 0x4D, 0x43, 0x42] // "AMCB"
-    private static let version: UInt32 = 1
+    private static let version: UInt32 = 2
+
+    /// Preserve an exact v1 before-image before the first v2 write. v1 remains
+    /// readable; this backup also supports returning to a previous app build.
+    static func prepareUpgrade(in directory: URL) throws {
+        let original = directory.appendingPathComponent("cache.bin")
+        guard FileManager.default.fileExists(atPath: original.path) else { return }
+        guard try original.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return }
+        let data = try Data(contentsOf: original, options: .mappedIfSafe)
+        guard data.count >= 8, Array(data.prefix(8)) == magic + [1, 0, 0, 0] else { return }
+        let backup = directory.appendingPathComponent("cache-v1-backup-\(UUID().uuidString).bin")
+        try PrivateFileStore.writeAtomically(data, to: backup)
+    }
 
     static func encode(_ cache: [UUID: [String: [UInt32: MailMessage]]]) -> Data {
         var totalMessages = 0
@@ -660,6 +680,7 @@ enum MailCacheBinaryCodec {
                     if m.listID != nil { optFlags |= 1 << 2 }
                     if m.autoSubmitted != nil { optFlags |= 1 << 3 }
                     if m.precedence != nil { optFlags |= 1 << 4 }
+                    if m.providerFlags != nil { optFlags |= 1 << 5 }
                     buf.append(optFlags)
 
                     if let date = m.date { appendDouble(&buf, date.timeIntervalSinceReferenceDate) }
@@ -677,6 +698,7 @@ enum MailCacheBinaryCodec {
                     if let s = m.listID { appendString(&buf, s) }
                     if let s = m.autoSubmitted { appendString(&buf, s) }
                     if let s = m.precedence { appendString(&buf, s) }
+                    if let flags = m.providerFlags { appendString(&buf, flags.sorted().joined(separator: " ")) }
                 }
             }
         }
@@ -689,7 +711,7 @@ enum MailCacheBinaryCodec {
             let ptr = raw.bindMemory(to: UInt8.self)
             guard ptr[0] == magic[0], ptr[1] == magic[1], ptr[2] == magic[2], ptr[3] == magic[3] else { return nil }
             var off = 4
-            guard let ver = readUInt32(ptr, &off), ver == version else { return nil }
+            guard let ver = readUInt32(ptr, &off), (ver == 1 || ver == version) else { return nil }
             guard let accountCount = readUInt32(ptr, &off), accountCount <= 1000 else { return nil }
             var result: [UUID: [String: [UInt32: MailMessage]]] = [:]
             result.reserveCapacity(Int(accountCount))
@@ -738,6 +760,11 @@ enum MailCacheBinaryCodec {
                         let listID: String? = (optFlags & (1 << 2)) != 0 ? readString(ptr, &off) : nil
                         let autoSubmitted: String? = (optFlags & (1 << 3)) != 0 ? readString(ptr, &off) : nil
                         let precedence: String? = (optFlags & (1 << 4)) != 0 ? readString(ptr, &off) : nil
+                        var providerFlags: Set<String>?
+                        if ver >= 2, (optFlags & (1 << 5)) != 0 {
+                            guard let value = readString(ptr, &off) else { return nil }
+                            providerFlags = Set(value.split(separator: " ").map(String.init))
+                        }
 
                         if keepAccount {
                             byUID[uid] = MailMessage(
@@ -748,7 +775,7 @@ enum MailCacheBinaryCodec {
                                 threadMetadataVersion: threadVer, listUnsubscribe: listUnsubscribe,
                                 listUnsubscribePost: listUnsubscribePost, listID: listID,
                                 autoSubmitted: autoSubmitted, precedence: precedence,
-                                providerFlagged: providerFlagged
+                                providerFlagged: providerFlagged, providerFlags: providerFlags
                             )
                         }
                     }
