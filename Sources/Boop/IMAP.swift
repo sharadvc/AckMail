@@ -86,7 +86,15 @@ final class IMAPSession {
             }
             if head.hasPrefix("+") { try conn.write("\r\n"); continue }   // SASL error continuation: ask server to finish with a tagged NO
             var lits = [Data]()
-            while head.hasSuffix("}"), let open = head.lastIndex(of: "{"), let n = Int(head[head.index(after: open)..<head.index(before: head.endIndex)]) {
+            let status = head.uppercased().split(separator: " ", maxSplits: 2)
+            let statusLine = head.hasPrefix(t + " ") || (status.first == "*" && status.count > 1 && ["OK", "NO", "BAD", "BYE", "PREAUTH"].contains(String(status[1])))
+            // Braces in tagged/untagged human-readable status text are not literals.
+            while !statusLine, head.hasSuffix("}") {
+                guard let open = head.lastIndex(of: "{") else { throw MailError("Malformed mail server literal.") }
+                let digits = head[head.index(after: open)..<head.index(before: head.endIndex)]
+                guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(digits) else {
+                    throw MailError("Malformed mail server literal.")
+                }
                 guard n >= 0, n <= 128 * 1024 * 1024 - responseBytes else {
                     throw MailError("The mail server response exceeded AckMail's safety limit.")
                 }
@@ -103,7 +111,7 @@ final class IMAPSession {
             recordCapabilities(head)
             if head.hasPrefix(t + " ") {
                 let rest = head.dropFirst(t.count + 1)
-                if rest.hasPrefix("OK") {
+                if rest.split(separator: " ", maxSplits: 1).first?.uppercased() == "OK" {
                     lastCommandCompletion = String(rest)
                     return resps
                 }
@@ -342,13 +350,13 @@ final class IMAPSession {
             guard !responses.contains(where: { $0.head.hasSuffix(" EXPUNGE") }) else {
                 throw MailError("The mailbox changed during refresh. Please retry.")
             }
-            var bySequence: [Int: (uid: UInt32, flags: String)] = [:]
+            var bySequence: [Int: (uid: UInt32, flags: Set<String>)] = [:]
             bySequence.reserveCapacity(last - first + 1)
             for r in responses {
                 guard let sequence = r.head.captures(#"^\* (\d+) FETCH "#).flatMap({ Int($0[1]) }),
                       (first...last).contains(sequence),
-                      let uid = r.head.captures(#"\bUID (\d+)"#).flatMap({ UInt32($0[1]) }),
-                      let flags = r.head.captures(#"\bFLAGS \(([^)]*)\)"#)?[1] else { continue }
+                      let uid = extractUID(from: r.head) else { continue }
+                let flags = try parseFlags(r.head)
                 // An unsolicited FETCH can repeat a sequence. Use its latest flags.
                 bySequence[sequence] = (uid, flags)
             }
@@ -357,10 +365,9 @@ final class IMAPSession {
                     throw MailError("The mailbox changed during refresh. Please retry.")
                 }
                 previousUID = uid
-                let tokens = flags.uppercased().split(separator: " ")
-                allFlags[uid] = Set(tokens.map { $0.lowercased() })
-                flagged[uid] = tokens.contains("\\FLAGGED")
-                read[uid] = tokens.contains("\\SEEN")
+                allFlags[uid] = flags
+                flagged[uid] = flags.contains("\\flagged")
+                read[uid] = flags.contains("\\seen")
             }
         }
         let wanted = RustCore.newUIDs(Array(read.keys), known: verifiedKnown)
@@ -372,9 +379,9 @@ final class IMAPSession {
         for first in stride(from: 0, to: ordered.count, by: historyBatchSize) {
             let set = ordered[first..<min(first + historyBatchSize, ordered.count)].map(String.init).joined(separator: ",")
             let resps = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
-            fetched.append(contentsOf: parse(resps, a, mailbox: mailbox, role: role).filter { wanted.contains($0.uid) })
+            fetched.append(contentsOf: try parse(resps, a, mailbox: mailbox, role: role).filter { wanted.contains($0.uid) })
         }
-        guard Set(fetched.map(\.uid)) == wanted else {
+        guard fetched.count == wanted.count, Set(fetched.map(\.uid)) == wanted else {
             throw MailError("Some messages changed or could not be loaded in \(mailbox). Please retry.")
         }
         return SyncResult(fetched: fetched, read: read, unseen: unseen, flagged: flagged, allFlags: allFlags, uidValidity: validity, reconcilesWholeMailbox: start == 1)
@@ -398,7 +405,7 @@ final class IMAPSession {
             let responses = try s.command(
                 "UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)])"
             )
-            found += parse(responses, a, mailbox: mailbox, role: .inbox)
+            found += try parse(responses, a, mailbox: mailbox, role: .inbox)
         }
         return found
     }
@@ -442,7 +449,7 @@ final class IMAPSession {
         guard !batch.isEmpty else { return BackfillResult(messages: [], remaining: 0, serverUIDs: Set(ids), uidValidity: uidValidity, unreadUIDs: unread) }
         let set = batch.map(String.init).joined(separator: ",")
         let responses2 = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
-        let found = parse(responses2, a, mailbox: mailbox, role: role)
+        let found = try parse(responses2, a, mailbox: mailbox, role: role)
         guard Set(found.map(\.uid)) == Set(batch) else {
             throw MailError("Some older messages changed or could not be loaded in \(mailbox). Please retry.")
         }
@@ -509,7 +516,7 @@ final class IMAPSession {
             let batch = Array(pendingUIDs[offset..<end])
             let set = batch.map(String.init).joined(separator: ",")
             let responses = try session.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
-            let found = IMAPSession.parse(responses, account, mailbox: mailbox, role: role)
+            let found = try IMAPSession.parse(responses, account, mailbox: mailbox, role: role)
             guard Set(found.map(\.uid)) == Set(batch) else {
                 throw MailError("Some older messages changed or could not be loaded in \(mailbox). Please retry.")
             }
@@ -557,7 +564,7 @@ final class IMAPSession {
             let batch = selected[start..<min(start + size, selected.count)]
             let set = batch.map(String.init).joined(separator: ",")
             let fetched = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
-            let parsed = parse(fetched, a, mailbox: mailbox, role: role)
+            let parsed = try parse(fetched, a, mailbox: mailbox, role: role)
             guard Set(parsed.map(\.uid)) == Set(batch) else {
                 throw MailError("Some search results changed or could not be loaded in \(mailbox). Please retry.")
             }
@@ -580,45 +587,55 @@ final class IMAPSession {
         guard !ids.isEmpty else { return SearchPage(messages: [], nextBefore: nil) }
         let set = ids.map(String.init).joined(separator: ",")
         let messages = try s.command("UID FETCH \(set) (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST AUTO-SUBMITTED PRECEDENCE)] BODY.PEEK[TEXT]<0.400>)")
-        return SearchPage(messages: parse(messages, a, mailbox: mailbox, role: role),
+        return SearchPage(messages: try parse(messages, a, mailbox: mailbox, role: role),
                           nextBefore: all.count > ids.count ? ids.first : nil)
     }
 
-    private static func extractUID(from head: String) -> UInt32? {
-        guard let range = head.range(of: "UID ") else { return nil }
-        let substr = head[range.upperBound...]
-        var num: UInt32 = 0
-        var found = false
-        for b in substr.utf8 {
-            if b >= 48 && b <= 57 {
-                num = num * 10 + UInt32(b - 48)
-                found = true
-            } else if found {
-                break
-            }
+    private static func parseFlags(_ head: String) throws -> Set<String> {
+        guard let raw = head.captures(#"(?i)\bFLAGS \(([^)]*)\)"#)?[1], raw.utf8.count <= 32_768 else {
+            throw MailError("The server returned missing or oversized message flags.")
         }
-        return found ? num : nil
+        let flags = raw.split(whereSeparator: { $0.isWhitespace })
+        guard flags.count <= 128, flags.allSatisfy({ $0.utf8.count <= 256 }) else {
+            throw MailError("The server returned oversized message flags.")
+        }
+        return Set(flags.map { $0.lowercased() })
     }
 
-    private static func literalData(in r: Resp, matching marker: String) -> Data {
-        guard let range = r.head.range(of: marker) else { return Data() }
+    private static func extractUID(from head: String) -> UInt32? {
+        guard let range = head.range(of: "UID ", options: .caseInsensitive) else { return nil }
+        let remainder = head[range.upperBound...]
+        let token = remainder.prefix { !$0.isWhitespace && $0 != ")" }
+        guard !token.isEmpty, token.utf8.allSatisfy({ (48...57).contains($0) }),
+              let uid = UInt32(token), uid > 0 else { return nil }
+        // Multiple UID fields in one response are not an identity.
+        guard remainder.dropFirst(token.count).range(of: "UID ", options: .caseInsensitive) == nil else { return nil }
+        return uid
+    }
+
+    private static func literalData(in r: Resp, matching marker: String) -> Data? {
+        guard let range = r.head.range(of: marker) else { return nil }
         let substr = r.head[range.upperBound...]
         guard let start = substr.firstIndex(of: "\u{1}"),
-              let end = substr[substr.index(after: start)...].firstIndex(of: "\u{1}") else { return Data() }
+              let end = substr[substr.index(after: start)...].firstIndex(of: "\u{1}") else { return nil }
         let idxStr = substr[substr.index(after: start)..<end]
-        guard let idx = Int(idxStr), r.lits.indices.contains(idx) else { return Data() }
+        guard let idx = Int(idxStr), r.lits.indices.contains(idx) else { return nil }
         return r.lits[idx]
     }
 
-    private static func parse(_ resps: [Resp], _ a: Account, mailbox: String, role: FolderRole) -> [MailMessage] {
+    private static func parse(_ resps: [Resp], _ a: Account, mailbox: String, role: FolderRole) throws -> [MailMessage] {
         var out = [MailMessage]()
         out.reserveCapacity(resps.count)
+        var seen = Set<UInt32>()
         for r in resps where r.head.contains(" FETCH ") {
-            guard let uid = extractUID(from: r.head) else { continue }
-            let flags = Set((r.head.captures(#"(?i)FLAGS \(([^)]*)\)"#)?[1] ?? "").lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init))
+            // Unsolicited flag/text replies are not complete message headers.
+            guard let headerRaw = literalData(in: r, matching: "HEADER.FIELDS"), !headerRaw.isEmpty else { continue }
+            guard r.head.hasSuffix(")"), let uid = extractUID(from: r.head), seen.insert(uid).inserted else {
+                throw MailError("The server returned malformed or duplicate message headers. Refresh was not applied.")
+            }
+            let flags = try parseFlags(r.head)
             let isRead = flags.contains("\\seen")
-            let headerRaw = literalData(in: r, matching: "HEADER.FIELDS")
-            let textRaw = literalData(in: r, matching: "TEXT]")
+            let textRaw = literalData(in: r, matching: "TEXT]") ?? Data()
             var combined = headerRaw
             combined.append(Data("\r\n".utf8))
             combined.append(textRaw)
@@ -788,12 +805,11 @@ final class IMAPSession {
         let requested = Set(uids)
         for response in responses {
             guard let raw = response.lits.first else { continue }
-            guard let id = response.head.captures(#"(?i)\bUID (\d+)"#).flatMap({ UInt32($0[1]) }), requested.contains(id),
-                  let flags = response.head.captures(#"(?i)\bFLAGS \(([^)]*)\)"#)?[1] else {
+            guard let id = Self.extractUID(from: response.head), requested.contains(id) else {
                 throw MailError("The message copy identity could not be checked. Nothing was removed.")
             }
             let messageID = MIME.headers(MIME.split(raw).head)["message-id"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let tokens = Set(flags.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init))
+            let tokens = try Self.parseFlags(response.head)
             guard messageID.utf8.count <= 4096, tokens.count <= 128,
                   tokens.allSatisfy({ $0.utf8.count <= 256 }), result[id] == nil else {
                 throw MailError("The message copy metadata is invalid. Nothing was removed.")

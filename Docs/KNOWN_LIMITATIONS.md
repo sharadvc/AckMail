@@ -34,6 +34,8 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — Servers advertising neither MOVE nor UIDPLUS cannot perform a safe targeted move. AckMail refuses archive/trash/spam/move operations on them; use provider webmail. If a completed native MOVE has no COPYUID and its Message-ID match is absent/ambiguous, undo is unavailable; move it back manually after checking the destination.
 
+- Medium — Individual fetched message sections are limited to 64 MiB; IMAP command responses to 128 MiB, protocol lines to 1 MiB, and full flag sets to 128 tokens of at most 256 UTF-8 bytes. Oversized or malformed responses refuse without acknowledging a sync watermark. Open unusually large messages/attachments in provider webmail.
+
 ## External acceptance requiring a human
 
 - Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.
