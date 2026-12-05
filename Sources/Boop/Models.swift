@@ -820,10 +820,10 @@ enum MailCacheBinaryCodec {
         buf.append(contentsOf: utf8)
     }
     @inline(__always) private static func readUInt32(_ ptr: UnsafeBufferPointer<UInt8>, _ off: inout Int) -> UInt32? {
-        guard off + 4 <= ptr.count else { return nil }
+        guard off >= 0, off <= ptr.count - 4, let base = ptr.baseAddress else { return nil }
         var v: UInt32 = 0
         withUnsafeMutableBytes(of: &v) { dst in
-            dst.copyBytes(from: UnsafeBufferPointer(start: ptr.baseAddress! + off, count: 4))
+            dst.copyBytes(from: UnsafeBufferPointer(start: base + off, count: 4))
         }
         off += 4
         return UInt32(littleEndian: v)
@@ -832,19 +832,19 @@ enum MailCacheBinaryCodec {
         readUInt32(ptr, &off).map { Int32(bitPattern: $0) }
     }
     @inline(__always) private static func readDouble(_ ptr: UnsafeBufferPointer<UInt8>, _ off: inout Int) -> Double? {
-        guard off + 8 <= ptr.count else { return nil }
+        guard off >= 0, off <= ptr.count - 8, let base = ptr.baseAddress else { return nil }
         var bits: UInt64 = 0
         withUnsafeMutableBytes(of: &bits) { dst in
-            dst.copyBytes(from: UnsafeBufferPointer(start: ptr.baseAddress! + off, count: 8))
+            dst.copyBytes(from: UnsafeBufferPointer(start: base + off, count: 8))
         }
         off += 8
         return Double(bitPattern: UInt64(littleEndian: bits))
     }
     @inline(__always) private static func readUUID(_ ptr: UnsafeBufferPointer<UInt8>, _ off: inout Int) -> UUID? {
-        guard off + 16 <= ptr.count else { return nil }
+        guard off >= 0, off <= ptr.count - 16, let base = ptr.baseAddress else { return nil }
         var bytes: uuid_t = (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
         withUnsafeMutableBytes(of: &bytes) { dst in
-            dst.copyBytes(from: UnsafeBufferPointer(start: ptr.baseAddress! + off, count: 16))
+            dst.copyBytes(from: UnsafeBufferPointer(start: base + off, count: 16))
         }
         off += 16
         return UUID(uuid: bytes)
@@ -852,9 +852,10 @@ enum MailCacheBinaryCodec {
     @inline(__always) private static func readString(_ ptr: UnsafeBufferPointer<UInt8>, _ off: inout Int) -> String? {
         guard let len = readUInt32(ptr, &off) else { return nil }
         let n = Int(len)
-        guard off + n <= ptr.count else { return nil }
+        guard off >= 0, n <= ptr.count - off else { return nil }
         if n == 0 { return "" }
-        let slice = UnsafeBufferPointer(start: ptr.baseAddress! + off, count: n)
+        guard let base = ptr.baseAddress else { return nil }
+        let slice = UnsafeBufferPointer(start: base + off, count: n)
         off += n
         return String(decoding: slice, as: UTF8.self)
     }

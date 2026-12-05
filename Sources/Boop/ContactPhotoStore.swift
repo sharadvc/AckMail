@@ -166,7 +166,13 @@ final class ContactPhotoStore {
         gravatarInflight[hash] = [completion]
         lock.unlock()
 
-        let url = URL(string: "https://www.gravatar.com/avatar/\(hash)?s=80&d=404")!
+        guard let url = URL(string: "https://www.gravatar.com/avatar/\(hash)?s=80&d=404") else {
+            lock.lock()
+            let callbacks = gravatarInflight.removeValue(forKey: hash) ?? []
+            lock.unlock()
+            DispatchQueue.main.async { callbacks.forEach { $0(nil) } }
+            return
+        }
         let task = gravatarSession.dataTask(with: url) { [weak self] data, response, _ in
             guard let self else { return }
             let http = response as? HTTPURLResponse

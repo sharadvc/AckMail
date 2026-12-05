@@ -197,15 +197,16 @@ enum CalendarKitBridge {
                 let start = Calendar.current.startOfDay(for: Date())
                 let end = start.addingTimeInterval(Double(max(1, min(60, daysAhead))) * 86_400)
                 let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
-                let events = store.events(matching: predicate).sorted { $0.startDate < $1.startDate }
+                let events = store.events(matching: predicate).sorted { ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast) }
                 if events.isEmpty {
                     cont.resume(returning: "No Apple Calendar events found in the next \(daysAhead) days.")
                     return
                 }
                 let lines = events.prefix(40).map { ev -> String in
-                    let when = "\(ev.startDate.formatted(date: .abbreviated, time: .shortened)) – \(ev.endDate.formatted(date: .omitted, time: .shortened))"
-                    let loc = (ev.location ?? "").isEmpty ? "" : " @ \(ev.location!)"
-                    return "• \(when): \(ev.title ?? "(Untitled)")\(loc) [\(ev.calendar.title)]"
+                    let when = ev.startDate.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Time unavailable"
+                    let end = ev.endDate.map { " – " + $0.formatted(date: .omitted, time: .shortened) } ?? ""
+                    let loc = ev.location.flatMap { $0.isEmpty ? nil : " @ " + $0 } ?? ""
+                    return "• \(when)\(end): \(ev.title ?? "(Untitled)")\(loc) [\(ev.calendar?.title ?? "Calendar unavailable")]"
                 }
                 cont.resume(returning: "Apple Calendar events (next \(daysAhead) days):\n" + lines.joined(separator: "\n"))
             }

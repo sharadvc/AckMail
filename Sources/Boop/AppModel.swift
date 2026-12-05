@@ -956,7 +956,7 @@ final class AppModel: ObservableObject {
         let binMtime = (try? fm.attributesOfItem(atPath: binaryURL.path)[.modificationDate] as? Date)
         let jsonMtime = (try? fm.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date)
         var loadedFromBinary = false
-        if let binMtime, jsonMtime == nil || binMtime >= jsonMtime!,
+        if let binMtime, jsonMtime.map({ binMtime >= $0 }) ?? true,
            let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
            let decoded = MailCacheBinaryCodec.decode(data, allowedAccounts: accountIDs) {
             cache = decoded

@@ -656,7 +656,7 @@ struct ComposeView: View {
         guard (!instruction.isEmpty || allowEmptyInstruction), !aiBusy else { return }
         guard Assistant.canRun(model.aiEngine) else {
             aiError = model.aiEngine?.isAPI == true
-                ? "Add an API key for \(model.aiEngine!.title) in Settings → AI Assistant, or pick another model."
+                ? "Add an API key for \((model.aiEngine?.title ?? "selected provider")) in Settings → AI Assistant, or pick another model."
                 : "No AI engine ready. Pick a model above or configure one in Settings → AI Assistant."
             return
         }
@@ -856,7 +856,7 @@ struct AddAccountView: View {
                 Text("Bridge normally requires a paid Proton plan. If its local certificate isn't trusted, you can explicitly allow it in Server settings after verifying the host is 127.0.0.1.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Open Proton Bridge setup guide") {
-                    NSWorkspace.shared.open(URL(string: "https://proton.me/support/protonmail-bridge-install")!)
+                    if let url = URL(string: "https://proton.me/support/protonmail-bridge-install") { NSWorkspace.shared.open(url) }
                 }
             }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         default:
@@ -873,7 +873,7 @@ struct AddAccountView: View {
     }
     @ViewBuilder var appPasswordButton: some View {
         if let u = preset.appPasswordURL {
-            Button("Open \(preset.title) app password page") { NSWorkspace.shared.open(URL(string: u)!) }
+            Button("Open \(preset.title) app password page") { if let url = URL(string: u) { NSWorkspace.shared.open(url) } }
         }
     }
     var stepsCard: some View {

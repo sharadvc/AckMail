@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model = AppModel()
         super.init()
     }
-    var item: NSStatusItem!
+    var item: NSStatusItem?
     var window: NSWindow?
     var notch: NotchController?
     private var menuPanel: MenuBarPanel?
@@ -57,9 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.publisher(for: AppLanguage.didChange)
             .sink { [weak self] _ in self?.installMainMenu() }.store(in: &bag)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.target = self
-        item.button?.action = #selector(toggle)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item?.button?.target = self
+        item?.button?.action = #selector(toggle)
+        item?.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 
         // A normal resizable window, so every section can be made bigger or smaller.
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onOpenMain = { [weak self] in self?.show() }
         let n = NotchController(model: model)
         model.onTestNotch = { [weak n] in n?.testNotification() }
-        n.anchor = { [weak self] in self?.item.button?.window?.frame }
+        n.anchor = { [weak self] in self?.item?.button?.window?.frame }
         n.onExpand = { [weak self] in self?.closeMenuPopover() }
         notch = n
         // ⌥⌘N: show or hide the notch from anywhere.
@@ -187,12 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.dockTile.badgeLabel = n > 0 ? n.formatted() : nil
         let img = NSImage(systemSymbolName: n > 0 ? "envelope.badge.fill" : "envelope", accessibilityDescription: "AckMail")
         img?.isTemplate = true
-        item.button?.image = img
-        item.button?.title = n > 0 ? " \(n)" : ""
+        item?.button?.image = img
+        item?.button?.title = n > 0 ? " \(n)" : ""
     }
 
     @objc func toggle() {
-        guard let button = item.button else { return }
+        guard let button = item?.button else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
             showStatusMenu(from: button)
             return
@@ -278,7 +278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func dismissMenuPopoverIfClickedOutside(at point: NSPoint) {
         guard let panel = menuPanel, panel.isVisible, !panel.frame.contains(point) else { return }
-        if let button = item.button, let window = button.window {
+        if let button = item?.button, let window = button.window {
             let buttonRect = button.convert(button.bounds, to: nil)
             if window.convertToScreen(buttonRect).contains(point) { return }
         }
@@ -296,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func resizeMenuPopover(composerExpanded: Bool) {
-        guard let panel = menuPanel, let button = item.button else { return }
+        guard let panel = menuPanel, let button = item?.button else { return }
         let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens[0]
         let size = CGSize(width: 340, height: MenuPopover.preferredHeight(
             model: model, screenHeight: screen.visibleFrame.height, composerExpanded: composerExpanded

@@ -15,7 +15,7 @@ Target build 2. Phase 0b is closed and Phase 1 is approved. Resume at the next u
 - [x] 3c Partial COPY/STORE/EXPUNGE safe retry — partial_copy_test.py: six tests pass after eight baseline assertion failures; release build and full local suite passed
 - [x] 3d Capability-stripped Dovecot and ambiguous undo refusal — dovecot_live_test.py: default/no-move/neither/no-copyuid (26 scenarios); substring/stale-view regressions failed before fixes; release build and full local suite passed
 - [x] 3e Answered/deleted/keyword flag reconciliation and empty expunge — old_flag tests failed at 100/5k/50k before fix; model/disk/empty-expunge tests, release build and full local suite passed
-- [ ] 4a Force-unwrap review
+- [x] 4a Force-unwrap review — Force_Unwrap_Audit.md and force_unwrap_test.py (red before guards); release build, full local suite and both actual-model UIDVALIDITY reset tests passed
 - [ ] 4b Malformed IMAP/literal table and fuzz tests
 - [ ] 5a Wake burst coalescing regression
 - [ ] 5b IDLE backoff, polling suppression and honest status

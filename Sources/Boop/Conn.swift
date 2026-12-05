@@ -102,8 +102,9 @@ final class Conn {
     }
 
     private func fill() throws {
-        let n = readTmp.withUnsafeMutableBufferPointer { ptr in
-            inp.read(ptr.baseAddress!, maxLength: ptr.count)
+        let n = try readTmp.withUnsafeMutableBufferPointer { ptr in
+            guard let address = ptr.baseAddress, !ptr.isEmpty else { throw MailError("The receive buffer is unavailable.") }
+            return inp.read(address, maxLength: ptr.count)
         }
         if n <= 0 { throw fail("Connection closed by the server.") }
         buf.append(contentsOf: readTmp[0..<n])
@@ -163,7 +164,10 @@ final class Conn {
         let bytes = [UInt8](d)
         var off = 0
         while off < bytes.count {
-            let n = bytes[off...].withUnsafeBufferPointer { out.write($0.baseAddress!, maxLength: $0.count) }
+            let n = try bytes[off...].withUnsafeBufferPointer { ptr in
+                guard let address = ptr.baseAddress, !ptr.isEmpty else { throw MailError("The send buffer is unavailable.") }
+                return out.write(address, maxLength: ptr.count)
+            }
             if n <= 0 { throw fail("Could not send data to the server.") }
             off += n
         }

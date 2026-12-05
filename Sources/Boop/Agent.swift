@@ -559,7 +559,7 @@ final class ChatModel: ObservableObject {
         }
         guard Assistant.canRun(model.aiEngine) else {
             lines.append(Line(role: .system, text: model.aiEngine?.isAPI == true
-                ? "Add an API key for \(model.aiEngine!.title) in Settings → AI Assistant."
+                ? "Add an API key for \((model.aiEngine?.title ?? "selected provider")) in Settings → AI Assistant."
                 : "No AI provider is configured. Set up a local tool or add an API key in Settings → AI Assistant."))
             return
         }

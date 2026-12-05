@@ -413,7 +413,8 @@ final class GeminiACPClient: @unchecked Sendable {
                 return nil
             }
             let n = tmp.withUnsafeMutableBytes { ptr in
-                Darwin.read(fd, ptr.baseAddress!, ptr.count)
+                guard let address = ptr.baseAddress, !ptr.isEmpty else { return -1 }
+                return Darwin.read(fd, address, ptr.count)
             }
             if n <= 0 { return nil }
             readBuffer.append(tmp, count: n)

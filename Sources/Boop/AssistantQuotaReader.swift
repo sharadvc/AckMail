@@ -68,13 +68,15 @@ enum AssistantQuotaReader {
     static func fetch(_ engine: Assistant.Engine) async -> Reading {
         guard engine == .codex || engine == .claude else { return Reading(windows: [], message: "This provider does not expose a supported account-quota source here.", retryAfter: nil) }
         guard let credentials = await Task.detached(priority: .utility, operation: { credential(engine) }).value else { return Reading(windows: [], message: "Keychain sign-in is unavailable for quota display. AckAI can still use your provider’s CLI. Plaintext credential files are never read; protected Keychain entries are not prompted for in the background.", retryAfter: nil) }
-        let url = URL(string: engine == .codex ? "https://chatgpt.com/backend-api/wham/usage" : "https://api.anthropic.com/api/oauth/usage")!
+        guard let url = URL(string: engine == .codex ? "https://chatgpt.com/backend-api/wham/usage" : "https://api.anthropic.com/api/oauth/usage"), let host = url.host else {
+            return Reading(windows: [], message: "Quota endpoint is unavailable.", retryAfter: nil)
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("Bearer " + credentials.0, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let account = credentials.1 { request.setValue(account, forHTTPHeaderField: "ChatGPT-Account-Id") }
         if engine == .claude { request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta") }
-        let audit = ConnectionAudit.begin(host: url.host!, port: 443, purpose: "AckAI quota · " + engine.title)
+        let audit = ConnectionAudit.begin(host: host, port: 443, purpose: "AckAI quota · " + engine.title)
         do {
             let (data, response) = try await BoundedHTTPTransfer.read(request, timeout: 15, maximumBytes: 2_097_152)
             let http = response as? HTTPURLResponse

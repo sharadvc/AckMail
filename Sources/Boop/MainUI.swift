@@ -2918,7 +2918,7 @@ struct MailAvatar: View {
     ]
 
     private var avatarPalette: (bg: Color, fg: Color) {
-        let key = (email?.isEmpty == false ? email! : name).lowercased()
+        let key = (email.flatMap { $0.isEmpty ? nil : $0 } ?? name).lowercased()
         let hash = key.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         let idx = Int(UInt(bitPattern: hash) % UInt(Self.palettes.count))
         let pair = Self.palettes[idx]
@@ -3592,7 +3592,7 @@ struct ReaderPane: View {
         guard hasBodyText else { replyError = AppLanguage.text("The message is still loading."); return }
         guard Assistant.canRun(model.aiEngine) else {
             replyError = model.aiEngine?.isAPI == true
-                ? "Add an API key for \(model.aiEngine!.title) in Settings → AI Assistant, or pick another model."
+                ? "Add an API key for \((model.aiEngine?.title ?? "selected provider")) in Settings → AI Assistant, or pick another model."
                 : "No AI engine ready. Pick a model below or configure one in Settings → AI Assistant."
             return
         }
@@ -4612,7 +4612,7 @@ private struct EmailTranslationView: View {
         guard !targetLanguage.isEmpty else { isTranslating = false; return }
         let language = targetLanguage
         translationError = nil
-        let source = (html?.isEmpty == false ? "html-v3|" + html! : "plain-v3|" + text)
+        let source = (html.flatMap { $0.isEmpty ? nil : "html-v3|" + $0 } ?? "plain-v3|" + text)
         let key = TranslationMemory.key(source: source, target: language, glossary: translationTerms)
         if let cached = TranslationMemory.value(for: key), !Task.isCancelled {
             if html?.isEmpty == false { translatedHTML = cached } else { translatedText = cached }

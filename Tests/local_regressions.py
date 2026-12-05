@@ -8,6 +8,7 @@ import time
 
 BINARY = '.build/release/AckMail'
 subprocess.run([sys.executable, '-B', 'Tests/log_privacy_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/force_unwrap_test.py'], check=True)
 
 
 def run(args):
