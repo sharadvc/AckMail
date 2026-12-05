@@ -5,7 +5,7 @@ Target build 2. Phase 0b is closed and Phase 1 is approved. Resume at the next u
 ## Tier 1
 
 - [x] 1 Documentation scope and historical evidence — v1_docs_test.py; release build and local regressions passed
-- [ ] 2a Privacy-safe logging and diagnostics
+- [x] 2a Privacy-safe logging and diagnostics — log_privacy_test.py; release build and local regressions passed
 - [ ] 2b Explicit insecure TLS consent, persistent indicator and certificate rejection tests
 - [ ] 2c OAuth and AI streaming deadlines and output bounds
 - [ ] 2d HTML attack corpus and fixes

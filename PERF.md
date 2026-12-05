@@ -15,7 +15,7 @@ Baseline branch: `perf-baseline`, commit `7453260`. Use reproducible release-bui
 | search while indexing / idle | Not yet measured | — |
 | Existing cache.json bytes | 43,529,089 | — |
 
-`xcrun xctrace` is unavailable with the active developer tools. Signpost subsystem: `com.sharad.boop.perf`; `AM_PERF=1` enables a 16 ms main-run-loop timer. Its log reports delayed timer callbacks beyond 16 ms; these are scheduling-delay estimates, not definitive frame hitches, and active section is currently unknown. Logs are in `~/Library/Application Support/Boop/perf-debug.log`. No scroll/backfill benchmark or time profile has yet been run.
+`xcrun xctrace` is unavailable with the active developer tools. Signpost subsystem: `com.sharad.boop.perf`; `AM_PERF=1` enables a 16 ms main-run-loop timer. Its log reports delayed timer callbacks beyond 16 ms; these are scheduling-delay estimates, not definitive frame hitches, and active section is currently unknown. Logs are in `~/Library/Application Support/Boop/perf-metrics-v1.log`. No scroll/backfill benchmark or time profile has yet been run.
 
 ## Diagnosis from source (not yet established as the cause of the observed session)
 

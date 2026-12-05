@@ -142,7 +142,9 @@ final class AIUsageTracker {
 
         PerfTelemetry.shared.log(
             category: "ai_call",
-            message: "engine=\(call.engine) model=\(call.model) purpose=\(call.purpose) ttft_ms=\(Int(call.ttftMs)) total_ms=\(Int(call.totalMs)) in=\(call.tokensIn) out=\(call.tokensOut) tools=\(call.toolCalls) cost=\(String(format: "%.5f", call.estimatedCostUSD)) ok=\(call.succeeded)"
+            metrics: ["ttft_ms": call.ttftMs, "total_ms": call.totalMs, "in": Double(call.tokensIn),
+                      "out": Double(call.tokensOut), "tools": Double(call.toolCalls),
+                      "cost": call.estimatedCostUSD, "ok": call.succeeded ? 1 : 0]
         )
 
         persistQueue.async { [fileURL] in
@@ -240,7 +242,7 @@ final class PerfTelemetry: @unchecked Sendable {
             let now = ProcessInfo.processInfo.systemUptime
             if let previous = self.previousTick {
                 let delay = (now - previous - 0.016) * 1000
-                if delay > 16 { self.log(category: "hitch", message: "runloop_delay_ms=\(Int(delay)) section=unknown") }
+                if delay > 16 { self.log(category: "hitch", metrics: ["runloop_delay_ms": delay]) }
             }
             self.previousTick = now
         }
@@ -252,7 +254,7 @@ final class PerfTelemetry: @unchecked Sendable {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Boop")
         try? PrivateFileStore.secureDirectory(dir)
-        self.logURL = dir.appendingPathComponent("perf-debug.log")
+        self.logURL = dir.appendingPathComponent("perf-metrics-v1.log")
     }
 
     func beginInterval(_ name: StaticString) -> OSSignpostIntervalState {
@@ -271,7 +273,7 @@ final class PerfTelemetry: @unchecked Sendable {
         metrics["cold_launch_first_inbox_ms"] = ms
         lock.unlock()
         signposter.emitEvent("FirstInboxRendered")
-        log(category: "launch", message: "cold_launch_first_inbox_ms=\(Int(ms)) messages=\(messageCount)")
+        log(category: "launch", metrics: ["cold_launch_first_inbox_ms": ms, "messages": Double(messageCount)])
     }
 
     func recordNewMailLatency(ms: Double, account: String) {
@@ -279,21 +281,21 @@ final class PerfTelemetry: @unchecked Sendable {
         metrics["last_new_mail_latency_ms"] = ms
         lock.unlock()
         signposter.emitEvent("NewMailArrived")
-        log(category: "idle", message: "new_mail_latency_ms=\(Int(ms)) account=\(account)")
+        log(category: "idle", metrics: ["new_mail_latency_ms": ms])
     }
 
     func recordSync(ms: Double, accounts: Int) {
         lock.lock()
         metrics["last_sync_ms"] = ms
         lock.unlock()
-        log(category: "sync", message: "sync_ms=\(Int(ms)) accounts=\(accounts)")
+        log(category: "sync", metrics: ["sync_ms": ms, "accounts": Double(accounts)])
     }
 
     func recordSearch(kind: String, ms: Double, hits: Int, queryLength: Int) {
         lock.lock()
         metrics["last_\(kind)_search_ms"] = ms
         lock.unlock()
-        log(category: "search", message: "kind=\(kind) ms=\(String(format: "%.1f", ms)) hits=\(hits) qlen=\(queryLength)")
+        log(category: "search", metrics: ["ms": ms, "hits": Double(hits), "qlen": Double(queryLength)])
     }
 
     func snapshotMetrics() -> [String: Double] {
@@ -302,8 +304,16 @@ final class PerfTelemetry: @unchecked Sendable {
         return metrics
     }
 
-    func log(category: String, message: String) {
-        logger.debug("[\(category, privacy: .public)] \(message, privacy: .public)")
+    func log(category: StaticString, metrics: [String: Double]) {
+        let permitted: Set<String> = ["runloop_delay_ms", "cold_launch_first_inbox_ms", "messages",
+            "new_mail_latency_ms", "sync_ms", "accounts", "ms", "hits", "qlen",
+            "ttft_ms", "total_ms", "in", "out", "tools", "cost", "ok"]
+        let message = metrics.keys.sorted().compactMap { key -> String? in
+            guard permitted.contains(key), let value = metrics[key], value.isFinite else { return nil }
+            return "\(key)=\(value)"
+        }.joined(separator: " ")
+        let category = String(describing: category)
+        logger.debug("[\(category, privacy: .private)] \(message, privacy: .private)")
         lock.lock()
         let ts = isoFormatter.string(from: Date())
         lock.unlock()

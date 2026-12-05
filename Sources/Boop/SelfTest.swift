@@ -37,7 +37,7 @@ enum SelfTest {
                 print("Invalid chat history was not preserved"); exit(1)
             }
             print("Chat history persistence, conversation switching and recovery OK")
-        } catch { print("Chat history test failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("Chat history test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     static func acpTest(executable: String) async throws {
@@ -132,7 +132,7 @@ enum SelfTest {
                                                environment: closedInputEnvironment)
         } catch {
             rejectedIncompleteInput = error.localizedDescription.contains("complete prompt")
-            if !rejectedIncompleteInput { print("CLI closed-input fixture error: \(error.localizedDescription)") }
+            if !rejectedIncompleteInput { print("CLI closed-input fixture error: \(PrivacySafeDiagnostic.error(error))") }
         }
         guard rejectedIncompleteInput else { throw MailError("CLI accepted an incomplete prompt") }
         let pending = Task { try await Assistant.cliTestRun("slow", executable: executable, environment: environment) }
@@ -202,7 +202,7 @@ enum SelfTest {
                 guard !SummaryBudget.isContextFailure(error.localizedDescription) else { print("Raw context error leaked"); exit(1) }
             }
             print("Summary Unicode chunking, context retries and failure handling OK")
-        } catch { print("Summary test failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("Summary test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     @MainActor
@@ -410,7 +410,7 @@ enum SelfTest {
             try await Task.sleep(nanoseconds: 1_000_000_000)
             guard model.actionNotice == nil else { print("Notice did not dismiss"); exit(1) }
             print("Cache migration, inbox navigation, snooze, reminders, queue restoration and notice timing OK")
-        } catch { print("Model test failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("Model test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     @MainActor
@@ -446,7 +446,7 @@ enum SelfTest {
                 guard denied.hasPrefix("Approval required") else { throw MailError("Missing execution approval gate for \(tool)") }
             }
             print("Combined mail review reads verified bodies, lists activity, respects privacy and gates every critical tool OK")
-        } catch { print("Review test failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("Review test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     static func featureTest() {
@@ -839,7 +839,7 @@ enum SelfTest {
                                     references: "<root@example>", threadMetadataVersion: 1)
             guard root.threadKey == reply.threadKey else { print("Conversation grouping failed"); exit(1) }
             print("Search filters, attachment decoding, and conversation headers OK")
-        } catch { print("Feature test failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("Feature test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     /// Verifies the installed Rust library and its Swift bridge without opening a window.
@@ -861,7 +861,7 @@ enum SelfTest {
             a.imapPort = 11443
             guard try IMAPSession.waitForInboxChange(a, "test") == .unsupported else { print("IDLE fallback failed"); exit(1) }
             print("IDLE updates and polling fallback OK")
-        } catch { print("IDLE failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("IDLE failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     /// Measures the real IMAP backfill calls against the isolated loopback fixture.
@@ -881,7 +881,7 @@ enum SelfTest {
             guard known.count == 235 else { print("Backfill benchmark incomplete: \(known.count)"); exit(1) }
             let elapsed = CFAbsoluteTimeGetCurrent() - start
             print(String(format: "backfill_messages=%d batches=%d elapsed_ms=%.2f messages_per_second=%.2f", known.count, batches, elapsed * 1000, Double(known.count) / elapsed))
-        } catch { print("Backfill benchmark failed: \(error)"); exit(1) }
+        } catch { print("Backfill benchmark failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     /// Requires the local Tests/backfill_mock.py fixture on port 11441.
@@ -950,7 +950,7 @@ enum SelfTest {
             let body = try IMAPSession.body(a, "test", uid: 42, mailbox: "Custom", markRead: false)
             guard body.text == "Hello" else { print("Read-only message fetch failed"); exit(1) }
             print("Backfill, UIDVALIDITY, paginated search, and read-only fetch OK")
-        } catch { print("Backfill failed: \(error.localizedDescription)"); exit(1) }
+        } catch { print("Backfill failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     /// `Boop --synctest` — runs incremental sync against /tmp/boop-test/sync_mock.py (port 11440).
@@ -968,7 +968,7 @@ enum SelfTest {
             }
             print("PASS: normal refresh returned the changed old flags")
         } catch {
-            print("ERROR: fixture failed: \(error.localizedDescription)")
+            print("ERROR: fixture failed: \(PrivacySafeDiagnostic.error(error))")
             exit(2)
         }
     }
@@ -1127,7 +1127,7 @@ enum SelfTest {
                 let r = try IMAPSession.sync(a, "pw", mailbox: "INBOX", role: .inbox, known: known)
                 let flags = r.read.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value ? "read" : "unread")" }.joined(separator: " ")
                 print(label, "fetched:", r.fetched.map(\.uid).sorted(), "| window:", flags, "| unseen:", r.unseen)
-            } catch { print(label, "FAILED:", error.localizedDescription) }
+            } catch { print(label, PrivacySafeDiagnostic.error(error)) }
         }
         write([(11, false), (12, true), (13, false)])
         run("full      ", nil)
@@ -1141,7 +1141,7 @@ enum SelfTest {
         if let index = args.firstIndex(of: "--dovecot-fixture"), args.count > index + 1 {
             Task { @MainActor in
                 do { try await dovecotTest(configPath: args[index + 1]); exit(0) }
-                catch { print("Dovecot fixture failed: \(error.localizedDescription)"); exit(1) }
+                catch { print("Dovecot fixture failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
@@ -1187,7 +1187,7 @@ enum SelfTest {
                                                             criteria: criteria, limit: 10)
                 print("IMAP search OK · \(result.total) matching inbox message(s); loaded \(result.messages.count) headers.")
             } catch {
-                print("IMAP search failed: \(error.localizedDescription)")
+                print("IMAP search failed: \(PrivacySafeDiagnostic.error(error))")
                 exit(1)
             }
             return
@@ -1249,7 +1249,7 @@ enum SelfTest {
                     } catch {
                         guard args.contains("--undo-reset") else { throw error }
                     }
-                } catch { print("Undo identity test failed: \(error.localizedDescription)"); exit(1) }
+                } catch { print("Undo identity test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
                 return
             }
             if args.contains("--movevaliditytest") {
@@ -1266,7 +1266,7 @@ enum SelfTest {
                         exit(1)
                     } catch {
                         guard error.localizedDescription.contains("mailbox identity could not be confirmed") || error.localizedDescription.contains("no verified generation") else {
-                            print("Unexpected mutation error: \(error.localizedDescription)")
+                            print("Unexpected mutation error: \(PrivacySafeDiagnostic.error(error))")
                             exit(1)
                         }
                     }
@@ -1304,8 +1304,8 @@ enum SelfTest {
             do {
                 let snap = try IMAPSession.inbox(a, pw, limit: 3)
                 print("count:", snap.messages.count, "unseen:", snap.unseen)
-                for m in snap.messages { print(m.uid, "|", m.sender, "|", m.subject, "|", m.preview.prefix(60)) }
-            } catch { print("FAILED:", error.localizedDescription) }
+                print("Diagnostic message count: \(snap.messages.count)")
+            } catch { print(PrivacySafeDiagnostic.error(error)) }
             return
         }
         if args.contains("--oauthtest") {
@@ -1322,7 +1322,7 @@ enum SelfTest {
                     let params = try await w.value
                     guard params["code"] == "abc123", params["state"] == "xyz" else { throw MailError("Invalid state captured OAuth callback") }
                     print("OAuth callback ignores unrelated and mismatched-state requests")
-                } catch { print("loopback FAILED:", error); exit(1) }
+                } catch { print(PrivacySafeDiagnostic.error(error)); exit(1) }
                 sem.signal()
             }
             sem.wait(); return
@@ -1336,7 +1336,7 @@ enum SelfTest {
                 if args[i + 1] == "imap" { try IMAPSession.test(a, "wrong") }
                 else { try SMTP.send(a, "wrong", from: "probe@example.com", to: ["x@example.com"], raw: Data()) }
                 print("unexpected success")
-            } catch { print("server said:", error.localizedDescription) }
+            } catch { print(PrivacySafeDiagnostic.error(error)) }
             return
         }
         let port = args.drop(while: { $0 != "--selftest" }).dropFirst().first.flatMap { Int($0) } ?? 11430
@@ -1346,16 +1346,16 @@ enum SelfTest {
         do {
             let snap = try IMAPSession.inbox(a, "pw")
             print("unseen:", snap.unseen)
-            for m in snap.messages { print(m.uid, m.isRead ? "read  " : "unread", m.sender, "|", m.fromAddr, "|", m.subject, "|", m.date.map { "\($0)" } ?? "nil") }
+                print("Diagnostic message count: \(snap.messages.count)")
             for m in snap.messages {
-                let b = try IMAPSession.body(a, "pw", uid: m.uid)
-                print("BODY \(m.uid): text=\(b.text?.prefix(60).replacingOccurrences(of: "\n", with: "\\n") ?? "nil") html=\(b.html?.prefix(40) ?? "nil") att=\(b.attachments)")
+                _ = try IMAPSession.body(a, "pw", uid: m.uid)
+                print("Body fetched; content omitted from diagnostics")
             }
             try IMAPSession.trash(a, "pw", uid: snap.messages[0].uid)
             print("trash ok")
             let raw = MIME.build(from: "me@test.dev", to: ["you@test.dev"], cc: [], subject: "Héllo wörld", body: "Hi there\nsecond line", inReplyTo: nil)
             try SMTP.send(a, "pw", from: "me@test.dev", to: ["you@test.dev"], raw: raw)
             print("smtp ok")
-        } catch { print("FAILED:", error.localizedDescription); exit(1) }
+        } catch { print(PrivacySafeDiagnostic.error(error)); exit(1) }
     }
 }

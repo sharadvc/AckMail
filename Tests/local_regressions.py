@@ -7,6 +7,7 @@ import sys
 import time
 
 BINARY = '.build/release/AckMail'
+subprocess.run([sys.executable, '-B', 'Tests/log_privacy_test.py'], check=True)
 
 
 def run(args):

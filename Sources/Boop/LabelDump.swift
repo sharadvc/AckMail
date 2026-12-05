@@ -22,9 +22,7 @@ enum LabelDump {
         }
         for (k, v) in buckets.sorted(by: { $0.key < $1.key }) {
             print("\n=== \(k): \(v.count) ===")
-            for m in v.prefix(k == "(none)" ? 40 : 30) {
-                print("  [\(m.fromAddr)] \(m.sender) | \(m.subject.prefix(70))")
-            }
+
         }
         print("\nunlabeled: \(none)")
     }

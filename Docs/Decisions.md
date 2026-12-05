@@ -11,3 +11,7 @@ Tier 1 is the release scope. Deferred items are listed in KNOWN_LIMITATIONS.md a
 ## Existing approvals
 
 Phase 0b is closed and Phase 1 is approved. Architectural changes requiring new dependencies or App Sandbox changes still require the user's decision. Routine implementation choices follow safe refusal, preservation and surfaced errors.
+
+## Diagnostic privacy
+
+Performance output accepts numeric metrics only, with private OSLog interpolation. Raw server/provider error descriptions and message fields are omitted from command-line diagnostics. New metrics use perf-metrics-v1.log. Historic logs are excluded from support bundles.

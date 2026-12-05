@@ -328,14 +328,14 @@ enum Main {
         if CommandLine.arguments.contains("--bench") {
             Task { @MainActor in
                 do { try await AppModel.runSyntheticBenchmark(); exit(0) }
-                catch { print("Benchmark failed: \(error)"); exit(1) }
+                catch { print("Benchmark failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
         if CommandLine.arguments.contains("--backuptest") {
             MainActor.assumeIsolated {
                 do { try BackupRestore.selfTest(); print("Backup validation and restore OK") }
-                catch { print("Backup test failed: \(error.localizedDescription)"); exit(1) }
+                catch { print("Backup test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             return
         }
@@ -343,46 +343,46 @@ enum Main {
         if CommandLine.arguments.contains("--labeldump") { LabelDump.run(); return }
         if CommandLine.arguments.contains("--perftest") {
             do { try PerfTelemetry.selfTest(); print("PerfTelemetry & AIUsageTracker OK") }
-            catch { print("Perf test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Perf test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--ftstest") {
             do { try LocalSearchIndex.selfTest() }
-            catch { print("FTS test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("FTS test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--phase2test") {
             do { try Assistant.phase2SelfTest() }
-            catch { print("Phase 2 test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Phase 2 test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--phase3test") {
             do { try ProactiveInboxEngine.selfTest() }
-            catch { print("Phase 3 test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Phase 3 test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--phase4test") {
             do { try AutonomyEngineTests.selfTest() }
-            catch { print("Phase 4 test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Phase 4 test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--phase5test") {
             do { try VoiceAndMemoryStore.selfTest() }
-            catch { print("Phase 5 test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Phase 5 test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--phase6test") {
             do { try AttachmentsAndCalendarTests.selfTest() }
-            catch { print("Phase 6 test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Phase 6 test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--phase7test") {
             do { try SecurityHardeningTests.selfTest() }
-            catch { print("Phase 7 test failed: \(error.localizedDescription)"); exit(1) }
+            catch { print("Phase 7 test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--richreplytest") {
-            do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(error.localizedDescription)"); exit(1) }
+            do { try RichReplyLayoutTest.run() } catch { print("Reply test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             return
         }
         if CommandLine.arguments.contains("--featuretest") { SelfTest.featureTest(); return }
@@ -406,14 +406,14 @@ enum Main {
         if CommandLine.arguments.contains("--chatcancellationtest") {
             Task { @MainActor in
                 do { try await ChatModel.cancellationSelfTest(); exit(0) }
-                catch { print("Cancellation test failed: \(error.localizedDescription)"); exit(1) }
+                catch { print("Cancellation test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
         if let index = CommandLine.arguments.firstIndex(of: "--oauthtimeouttest"), CommandLine.arguments.count > index + 1 {
             do { try OAuth.testPost(CommandLine.arguments[index + 1], timeout: 0.3); print("OAuth timeout unexpectedly succeeded"); exit(1) }
             catch {
-                guard error.localizedDescription.localizedCaseInsensitiveContains("timed out") else { print("OAuth timeout test failed: \(error.localizedDescription)"); exit(1) }
+                guard error.localizedDescription.localizedCaseInsensitiveContains("timed out") else { print("OAuth timeout test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
                 print("OAuth request timeout is bounded")
                 exit(0)
             }
@@ -432,7 +432,7 @@ enum Main {
             let executable = CommandLine.arguments[index + 1]
             Task {
                 do { try await SelfTest.cliCancellationTest(executable: executable); exit(0) }
-                catch { print("CLI test failed: \(error.localizedDescription)"); exit(1) }
+                catch { print("CLI test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
@@ -440,7 +440,7 @@ enum Main {
             let executable = CommandLine.arguments[index + 1]
             Task {
                 do { try await SelfTest.acpTest(executable: executable); exit(0) }
-                catch { print("ACP test failed: \(error.localizedDescription)"); exit(1) }
+                catch { print("ACP test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
@@ -456,7 +456,7 @@ enum Main {
                     GeminiACPClient.shared.shutdown()
                     print("Live Gemini ACP synthetic prompt OK")
                     exit(0)
-                } catch { print("Live Gemini ACP test failed: \(error.localizedDescription)"); exit(1) }
+                } catch { print("Live Gemini ACP test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
