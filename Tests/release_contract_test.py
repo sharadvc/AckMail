@@ -1,8 +1,8 @@
-"""Local rc1 release contract; artifact checks run separately after build.sh."""
+"""Stable release contract; artifact checks run separately after build.sh."""
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
-assert (root/'VERSION').read_text().strip() == '1.0.0-rc1'
-assert (root/'BUILD_NUMBER').read_text().strip() == '2'
+assert (root/'VERSION').read_text().strip() == '1.0.0'
+assert (root/'BUILD_NUMBER').read_text().strip() == '3'
 for name in ('Install.md', 'Support.md', 'Release_Checklist.md', 'KNOWN_LIMITATIONS.md', 'Decisions.md'):
     assert (root/'Docs'/name).is_file(), name
 for name in ('build.sh', 'release.sh'):
@@ -15,4 +15,10 @@ for command in ('swift build -c release', 'Tests/local_regressions.py', 'cargo t
 assert 'Check for updates' in (root/'Sources/Boop/App.swift').read_text()
 assert 'https://github.com/sharadvc/AckMail/releases' in (root/'Sources/Boop/ReleaseLinks.swift').read_text()
 assert 'Docs/Install.md' in (root/'README.md').read_text()
-print('Local rc1 release metadata, documentation and CI contract passed')
+
+readme = (root/"README.md").read_text()
+assert "\u2014" not in readme, "README must not contain em dashes"
+assert "releases/download/v1.0.0/AckMail-1.0.0-arm64.zip" in readme
+assert (root/"Docs/Release_1.0.0.md").is_file()
+assert 'AckMail-Releases' not in readme
+print('Stable release metadata, documentation and CI contract passed')

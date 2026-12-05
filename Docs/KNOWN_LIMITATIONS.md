@@ -1,4 +1,4 @@
-# Known limitations for 1.0.0-rc1
+# Known limitations for 1.0.0
 
 This file records deferred scope and external verification. Tier 1 security or data-loss blockers must be fixed before release.
 
@@ -20,7 +20,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 | Instruments-dependent performance work | Medium. Interactive performance targets are not certified. | Use current supported workflows; collect a sample for reproducible stalls. |
 | Full localization polish | Low. Some language/catalog coverage is incomplete. | Select English or a supported completed language. |
 
-## Additional rc1 limitations
+## Additional limitations
 
 - Low — Codex/file-only CLI quota display is unavailable under the Keychain-only credential policy. AI requests still work through the signed-in CLI; inspect quota in that tool/provider UI.
 - Medium — Older backups that copied encrypted assistant history require the original history Keychain key during import. Import on the original Mac and create a new portable export before retiring that Mac. Never delete the original encrypted file/backup when import is refused.
@@ -39,12 +39,12 @@ This file records deferred scope and external verification. Tier 1 security or d
 - Medium — IDLE uses a 45-second watchdog; blocking stream shutdown and catch-up made silent reconnection take 75.03 seconds in the local test. It reconciles before reconnecting. Timer polling is suppressed while a lease is acknowledged, but lease replacement still causes connection and flag-scan traffic. A message arriving in a reconnect gap may wait for catch-up; press Refresh when immediate confirmation is needed. Persistent connection pools/longer-lived health checks remain deferred performance work.
 
 - Medium — No user-facing single-folder cache reset is implemented. Use Refresh first. For persistent cache problems, the quit-first full-cache quarantine in Support.md preserves all original files and requires a complete backup; it resyncs all accounts.
-- Low — The locally produced rc1 artifact is arm64, targeting macOS 14+. Intel builds and graphical operation on macOS 14 have not been run here. Build on Intel for an Intel artifact; use the tested host for this rc.
+- Low — The locally produced artifact is arm64, targeting macOS 14+. Intel builds and graphical operation on macOS 14 have not been run here. Build on Intel for an Intel artifact; use the tested host for this release.
 - Low — Hosted CI is configured but its remote execution is unverified until the workflow runs. Local release/local/Rust gates are the acceptance evidence for this artifact.
 
 - Medium — Ad-hoc builds have no developer identity and use a library-validation exception for their bundled Rust library. Prefer the Apple Development-signed artifact; verify its source/checksum and retain normal certificate validation for mail.
 
-## Tier 2 acceptance not included in rc1
+## Tier 2 acceptance not included in 1.0.0
 
 - Low — Recipient autocomplete improvements were not started. Enter and review recipient addresses manually.
 - Medium — Notification Center delivery/permission/click-through acceptance was not started. Keep AckMail open and use its existing in-app/notch alerts; do not rely on OS notifications for urgent mail.
@@ -53,4 +53,4 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 ## External acceptance requiring a human
 
-Real-provider certification (including Outlook token refresh/revocation and SMTP delivery), full Xcode/Instruments measurements and a human VoiceOver pass remain **unverified**. Exact human steps and follow-up commands are in [Support.md](Support.md#external-acceptance-requiring-a-human). They do not block the local-only artifact. Current automated mutations are authorized only against disposable Dovecot; no personal mailbox is authorized.
+Real-provider certification (including Outlook token refresh/revocation and SMTP delivery), full Xcode/Instruments measurements and a human VoiceOver pass remain **unverified**. Exact human steps and follow-up commands are in [Support.md](Support.md#external-acceptance-requiring-a-human). They do not block the release artifact. Current automated mutations are authorized only against disposable Dovecot; no personal mailbox is authorized.

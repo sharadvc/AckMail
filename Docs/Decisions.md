@@ -2,7 +2,7 @@
 
 ## Distribution
 
-AckMail 1.0.0-rc1 build 2 is distributed directly using the local Apple Development signing identity, with ad-hoc fallback when unavailable. The release is intentionally un-notarized. Packaging performs signature integrity checks only.
+AckMail 1.0.0 build 3 is distributed directly using the local Apple Development signing identity, with ad-hoc fallback when unavailable. The release is intentionally un-notarized. Packaging performs signature integrity checks only.
 
 ## Scope and safe failure
 
@@ -80,7 +80,7 @@ The existing 45-second connection deadline remains the bounded silent-death dete
 
 ## Local release and manual updates
 
-Version/build come from VERSION (1.0.0-rc1) and BUILD_NUMBER (2). The app menu opens the repository releases page when the user chooses Check for updates; there is no updater dependency, background download or automatic replacement. CI pins the official checkout action to its verified v4.2.2 commit, uses read-only repository permissions and runs release/local/Rust checks. Hosted CI execution is not claimed by local testing.
+Version/build come from VERSION (1.0.0) and BUILD_NUMBER (3). The app menu opens the repository releases page when the user chooses Check for updates; there is no updater dependency, background download or automatic replacement. CI pins the official checkout action to its verified v4.2.2 commit, uses read-only repository permissions and runs release/local/Rust checks. Hosted CI execution is not claimed by local testing.
 
 Local packaging selects only Apple Development signing, with ad-hoc fallback when no such identity is available; explicit selection accepts a valid development hash or `-`. The native Rust install name is rewritten to `@rpath/libboop_core.dylib` before signing, removing an absolute build-machine path. Signature/metadata/headless tests and extracted-ZIP signature checks establish integrity. There are no online distribution acceptance steps. Output publication refuses pre-existing artifacts and creates a SHA-256 sidecar. App updates preserve the application-support directory and Keychain.
 
@@ -89,3 +89,7 @@ Support diagnostics are metadata-only and validate every free-form metadata stri
 ### Ad-hoc native-library validation
 
 The first real ad-hoc artifact passed signature integrity but failed `--coretest`: hardened library validation rejected its own Rust dylib because ad-hoc signatures have no Team ID. Ad-hoc fallback now retains hardened runtime with only `com.apple.security.cs.disable-library-validation` enabled on that app. Apple Development builds keep library validation and receive no such entitlement. The artifact test checks this distinction, actual Rust loading and that App Sandbox was not enabled. This exception reduces library-authentication protection for ad-hoc users; prefer the development-signed artifact from a trusted source. No arbitrary library/plugin search path was added, and the Rust loader still targets the bundled file only.
+
+## Stable public download
+
+At the owner's request, 1.0.0 build 3 is published as a stable GitHub Release, not a prerelease. The owner explicitly approved making sharadvc/AckMail public, including source and full Git history. Binaries, user documentation and Check for updates use that repository. A high-specificity credential-pattern scan of all 737 historical blobs returned no matches; this is a bounded scan, not proof that no sensitive information exists. Stable is a release channel, not a claim that unverified provider, accessibility or performance acceptance has occurred.

@@ -3,106 +3,94 @@
 
 # AckMail
 
-**Your mail, in a native Mac app.**
+Email for macOS, built with SwiftUI, AppKit and Rust.
 
-A focused inbox for multiple accounts, with an assistant, thoughtful shortcuts, and privacy controls close at hand.
-
-![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-222222?style=flat-square&logo=apple)
-![Built with Swift](https://img.shields.io/badge/built%20with-Swift%20%2B%20Rust-F05138?style=flat-square&logo=swift&logoColor=white)
+[Download 1.0.0](https://github.com/sharadvc/AckMail/releases/download/v1.0.0/AckMail-1.0.0-arm64.zip) · [All releases](https://github.com/sharadvc/AckMail/releases)
 
 </div>
 
----
+## Download and install
 
-## A calmer place for your inbox
+**AckMail 1.0.0, build 3** is the stable release. The download requires **Apple Silicon and macOS 14 or later**. Intel users need to build from source on an Intel Mac. Intel builds and graphical testing on macOS 14 remain unverified.
 
-AckMail brings your accounts into one native workspace. Read and reply in conversation, search across accounts, organize messages, and keep useful actions within reach—from the main window to the notch.
+1. Download the ZIP and its `.sha256` file from [GitHub Releases](https://github.com/sharadvc/AckMail/releases/tag/v1.0.0).
+2. In the download folder, run `shasum -a 256 -c AckMail-1.0.0-arm64.zip.sha256`.
+3. Unzip it and drag `AckMail.app` to `/Applications`.
+4. Open the app and add an account in **Settings → Accounts**.
 
-- **One inbox, multiple accounts.** Connect supported providers or a custom IMAP account, switch accounts, and browse provider folders.
-- **An assistant that works with your mail.** Ask AckAI to search, summarize, and help draft replies. Assistant providers and account access are configured in Settings.
-- **Organize the way you work.** Use Primary, Updates, and Promos views, local labels and category corrections, rules, snooze, follow-up reminders, and scheduled sends.
-- **A native Mac experience.** SwiftUI and AppKit power the window, menu bar, keyboard shortcuts, and optional notch notifications, including verification-code copying.
-- **Controls for your data.** Credentials are stored in macOS Keychain. Remote images are controlled in the reader, and connection history is available in Settings.
+The app is signed with a local Apple Development identity and is **not notarized**. macOS may block the first launch. Follow [Install.md](Docs/Install.md) for the opening steps and their security trade-off. A checksum checks download integrity; it does not replace trusting the publisher.
 
-First-run setup guides account connection, detects installed AI CLIs without copying their credentials, and shows actual inbox/history sync status. Optional AI tests contain no email. See [setup and sorting behavior](Docs/SetupAndSorting.md).
+## Features
 
-Importance is independent of category: user corrections, account stars and direct conversation/request signals determine the Important view. Message menus explain the estimate and let you correct it. Uncertain messages are not automatically sent to Junk.
+- Multiple email accounts, provider folders and threaded conversations.
+- Compose, reply, forward, attachments, local drafts and scheduled sends.
+- Local and server search, read/star flags, archive, move, spam and trash actions.
+- Local labels, categories, rules, snooze and follow-up reminders.
+- AckAI for searching mail, summaries and drafts, with selectable account access and configured AI providers.
+- Keyboard shortcuts, a command palette, dark mode and optional notch alerts.
 
-Automatic categories use local rules and can be corrected per message. AckMail labels and corrections are local to the Mac; they do not currently sync to the mail provider.
+All mail providers use IMAP and SMTP. Gmail, iCloud, Yahoo, AOL, Fastmail and Zoho use provider app passwords. Outlook uses OAuth2. Proton requires Bridge; custom IMAP/SMTP servers can be configured manually. Real-provider certification, including Outlook refresh/revocation and SMTP delivery, remains unverified for this release.
 
-The composer saves a private local recovery draft. New mail uses IMAP IDLE with polling fallback, and catches up after sleep or a network change. Undo Send is configurable in Settings → General → Mail. Calendar invitations can be added to a system calendar with write-only permission.
+New-mail updates use IMAP IDLE with polling fallback and catch-up after sleep or network changes. Local labels and category corrections do not sync to the provider. Offline mutations are refused rather than queued for replay. Servers without both MOVE and UIDPLUS cannot safely move messages; use provider webmail for those actions.
 
-See the [desktop feature comparison](Docs/ByteMailParity.md) for implemented capabilities and remaining gaps. Local regression checks can be run after a release build with `python3 Tests/local_regressions.py`.
+Read the full [known limitations](Docs/KNOWN_LIMITATIONS.md) before relying on the app for important mail. Local automated tests and disposable Dovecot checks have passed; full VoiceOver and Instruments acceptance remain unverified. The 1.0.0 label does not imply provider certification.
 
-## Get started
+## Privacy and backups
 
-### Requirements
+Passwords, OAuth tokens, API keys and assistant-history encryption keys are stored in macOS Keychain. External AI command-line tools manage their own sign-in. Review account access and provider settings before using AckAI with private mail.
 
-- macOS 14 or later
-- Xcode command-line tools and Swift 5.9 or later
-- Rust and Cargo
-- Python 3 for local tests, diagnostics and packaging
-- Mail account credentials or an available provider sign-in flow
+Scripts are disabled in the HTML reader. Remote images are blocked by default; enabling them may expose reading activity to the sender. Keep TLS certificate validation enabled.
 
-### Build and run
+**Exported backups are unencrypted and contain private information.** Store them securely. Backups include settings and local workflow data, but exclude passwords, tokens, cached email bodies and provider-hosted mail. Restored scheduled messages are paused for review. Accounts may need sign-in on another Mac.
+
+Enable **FileVault** in macOS System Settings → Privacy & Security to protect local mail, drafts and backups while the Mac is powered off. It does not protect exported files after you share them or copy them to unencrypted storage.
+
+## Help and updates
+
+- [Installation](Docs/Install.md)
+- [Backup, restore and privacy-safe diagnostics](Docs/Support.md)
+- [Known limitations](Docs/KNOWN_LIMITATIONS.md)
+- [1.0.0 release notes](Docs/Release_1.0.0.md)
+
+Choose **AckMail → Check for updates** to open the public releases page. Updates are installed manually. Quit AckMail before replacing the app; replacing the bundle preserves application data and Keychain items. Back up before upgrading.
+
+Report bugs through [GitHub Issues](https://github.com/sharadvc/AckMail/issues). Include the app version, macOS version and steps to reproduce. Do not post emails, credentials or private backups.
+
+## Build from a source checkout
+
+The source is available under the MIT license. Clone it before running the build commands.
+
+Requirements: macOS 14+, Xcode command-line tools with Swift 5.9+, Rust/Cargo and Python 3.
 
 ```sh
 git clone https://github.com/sharadvc/AckMail.git
 cd AckMail
-./build.sh
-open -a "$HOME/Applications/AckMail.app"
+bash build.sh
 ```
 
-The build script compiles the Rust core and Swift app, assembles an app bundle in `~/Applications`, and signs it with an available Apple Development identity. If no identity is available, it uses ad-hoc signing; Keychain access may need to be authorized again after rebuilding.
-
-For this **1.0.0-rc1 (build 2)** local release, create a new output directory and run `bash release.sh /absolute/new/output/AckMail-1.0.0-rc1-build2.zip`. It produces a locally signed app, ZIP and SHA-256 file. No online distribution acceptance is performed. Use `ACKMAIL_SIGN_IDENTITY=-` for explicit ad-hoc signing, or a valid Apple Development identity hash to select a local certificate. Existing artifacts are preserved.
-
-Read [installation and un-notarized-app instructions](Docs/Install.md), the [release gates](Docs/Release_Checklist.md), [support/recovery/diagnostics](Docs/Support.md), and [known limitations](Docs/KNOWN_LIMITATIONS.md). Real-provider certification, full Xcode/Instruments profiling and human VoiceOver acceptance remain unverified.
-
-## Everyday workflows
-
-| What you want to do | Where to start |
-| --- | --- |
-| Connect an account | **Settings → Accounts** or **Add account** in the sidebar |
-| Search mail | Use the search field or the command palette |
-| Correct a category or manage labels | Open a message’s more-actions menu, or right-click it in the list |
-| Configure AckAI | **Settings → AI Assistant** |
-| Configure notch notifications | **Settings → Notch** |
-| See connection history | **Settings → Connections** |
-| Back up settings and local data | **Settings → General → Backup and restore** |
-
-## Backups and privacy
-
-The in-app backup includes account configurations, settings, assistant history, snoozes, reminders, scheduled messages, and local labels. **It is unencrypted and contains private information**—store it in a protected location. Enable **FileVault** in macOS System Settings → Privacy & Security to protect local mail, drafts and backups when your Mac is powered off or its storage is accessed offline. FileVault does not protect an exported file after you share it or copy it to an unencrypted device. Passwords, tokens, cached email bodies, and provider-hosted mail are not included. Accounts may require sign-in after restoring on another Mac.
-
-Restore is applied on the next app launch. Restored scheduled messages are paused for review before they can be sent. This Git repository is a backup of the **source code**, not a backup of your mailbox or Keychain.
-
-AckMail connects to mail providers and other services you configure. Assistant providers, optional sender-photo services, and remote images have their own data flows; review the relevant settings before enabling them.
-
-## Project layout
-
-```text
-Sources/Boop/          SwiftUI, AppKit, mail, assistant, and persistence code
-Assets/                App icons, mascot, provider artwork, and localizations
-Tests/                 Local IMAP fixtures and mock tests
-rust/boop-core/        Rust core and Swift bridge support
-build.sh               Release build, app assembly, and signing
-```
-
-## Local checks
+The script builds Swift and Rust, installs `~/Applications/AckMail.app` and signs it with an available Apple Development identity. It falls back to ad-hoc signing if none is available. Ad-hoc builds have no developer identity and use a library-validation exception for the bundled Rust library; Keychain access may need authorization after rebuilding.
 
 ```sh
-cargo test --manifest-path rust/boop-core/Cargo.toml
 swift build -c release
-.build/release/AckMail --featuretest
-.build/release/AckMail --backuptest
-python3 Tests/move_mock_test.py
+python3 -B Tests/local_regressions.py
+cargo test --locked --manifest-path rust/boop-core/Cargo.toml
+mkdir -p dist
+ackmail_output=$(mktemp -d "$PWD/dist/1.0.0.XXXXXX")
+bash release.sh "$ackmail_output/AckMail-1.0.0-arm64.zip"
 ```
 
-The IMAP fixtures in `Tests/` are local mock servers and do not require mail credentials. Some checks depend on a release build and the Rust library produced by `./build.sh`.
+See [release checks](Docs/Release_Checklist.md) and [engineering decisions](Docs/Decisions.md).
 
----
+## Source layout
 
-<div align="center"><sub>Built for a more considered way to handle email.</sub></div>
+| Path | Contents |
+| --- | --- |
+| `Sources/Boop/` | App UI, mail protocols, sync, assistant and persistence |
+| `rust/boop-core/` | Native helper library |
+| `Assets/` | Icons, provider artwork and localizations |
+| `Tests/` | Local protocol fixtures, regression tests and Dovecot scenarios |
+| `Docs/` | User help, release checks and engineering notes |
 
-AckMail stores account passwords, OAuth access/refresh tokens, API keys and history-encryption keys in macOS Keychain. It does not read plaintext CLI credential files for quota display. External AI CLI tools manage their own sign-in and storage independently; Codex quota is unavailable when no supported Keychain source exists. Claude quota uses a non-interactive Keychain lookup only.
+## License
+
+[MIT](LICENSE).
