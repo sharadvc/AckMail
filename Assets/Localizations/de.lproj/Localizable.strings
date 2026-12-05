@@ -1782,5 +1782,13 @@ in einer Minute bereit.</string>
 	<string>Automatisch (direkte API → CLI)</string>
 	<key>You can still use all mail features. Install Claude Code, Codex, or Gemini ACP, or add an API key in Settings → AI Assistant later.</key>
 	<string>Du kannst weiterhin alle E-Mail-Funktionen nutzen. Installiere Claude Code, Codex oder Gemini ACP oder füge später unter Einstellungen → KI-Assistent einen API-Schlüssel hinzu.</string>
+	<key>Certificate validation disabled</key>
+	<string>Zertifikatsprüfung deaktiviert</string>
+	<key>Certificate validation is disabled for an account. Review Settings → Accounts.</key>
+	<string>Die Zertifikatsprüfung ist für ein Konto deaktiviert. Prüfe Einstellungen → Konten.</string>
+	<key>Enable certificate validation</key>
+	<string>Zertifikatsprüfung aktivieren</string>
+	<key>Review TLS exception</key>
+	<string>TLS-Ausnahme prüfen</string>
 </dict>
 </plist>

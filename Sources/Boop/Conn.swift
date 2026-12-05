@@ -10,6 +10,7 @@ final class Conn {
     private static let maximumLiteralBytes = 64 * 1024 * 1024
     private let inp: InputStream
     private let out: OutputStream
+    private let host: String
     private let insecure: Bool
     private let stateLock = NSLock()
     private var timeoutWorkItem: DispatchWorkItem?
@@ -38,6 +39,7 @@ final class Conn {
         CFWriteStreamSetProperty(cfW, CFStreamPropertyKey(rawValue: kCFStreamPropertyShouldCloseNativeSocket), kCFBooleanTrue)
         inp = cfR as InputStream
         out = cfW as OutputStream
+        self.host = host
         self.insecure = insecure
         if implicitTLS { enableTLS() }
         inp.open(); out.open()
@@ -75,12 +77,10 @@ final class Conn {
         let level = StreamSocketSecurityLevel.negotiatedSSL
         inp.setProperty(level, forKey: .socketSecurityLevelKey)
         out.setProperty(level, forKey: .socketSecurityLevelKey)
-        if insecure {
-            let s: NSDictionary = [kCFStreamSSLValidatesCertificateChain as String: false]
-            let key = Stream.PropertyKey(kCFStreamPropertySSLSettings as String)
-            inp.setProperty(s, forKey: key)
-            out.setProperty(s, forKey: key)
-        }
+        let settings = TLSCertificatePolicy.settings(host: host, insecure: insecure)
+        let key = Stream.PropertyKey(kCFStreamPropertySSLSettings as String)
+        inp.setProperty(settings, forKey: key)
+        out.setProperty(settings, forKey: key)
     }
 
     func close() {

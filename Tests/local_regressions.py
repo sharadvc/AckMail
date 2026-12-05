@@ -76,6 +76,7 @@ assert replies[2]['tools']
 assert replies[3]['isError'] and 'turned off' in replies[3]['content'][0]['text']
 print('Built-in MCP handshake and disabled-access gate OK')
 run([BINARY, '--selftest', '--oauthtest'])
+run([sys.executable, '-B', 'Tests/tls_security_test.py'])
 run([sys.executable, 'Tests/oauth_redirect_test.py'])
 run([sys.executable, 'Tests/oauth_refresh_test.py'])
 run([sys.executable, 'Tests/scheduled_mock_test.py'])

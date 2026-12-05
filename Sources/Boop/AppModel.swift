@@ -1282,6 +1282,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func disableTLSException(_ account: Account) {
+        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        accounts[index].insecureTLS = false
+        accounts[index].insecureTLSConsent = nil
+        save()
+    }
+
+    func reviewTLSException(_ account: Account) {
+        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
+        if TLSExceptionConsent.request(for: account) {
+            accounts[index].insecureTLSConsent = accounts[index].tlsConsentScope
+            save()
+        }
+    }
+
     func account(_ id: UUID) -> Account? { accounts.first { $0.id == id } }
 
     func showActionNotice(_ text: String) {

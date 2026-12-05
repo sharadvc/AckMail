@@ -1138,6 +1138,31 @@ enum SelfTest {
 
     static func run() {
         let args = CommandLine.arguments
+        if let index = args.firstIndex(of: "--tls-probe"), args.count > index + 1,
+           let port = Int(args[index + 1]), (1024...65535).contains(port) {
+            do {
+                let connection = try Conn(host: "localhost", port: port, implicitTLS: true, insecure: false, deadline: 3)
+                defer { connection.close() }
+                _ = try connection.readLine()
+                print("Invalid TLS certificate accepted"); exit(1)
+            } catch { print("Default TLS rejected fixture certificate"); return }
+        }
+        if args.contains("--tls-consent-test") {
+            do {
+                for preset in Preset.allCases {
+                    var account = Account(preset: preset, email: "fixture@example.test", username: "fixture")
+                    guard !account.insecureTLS else { throw MailError("Insecure default") }
+                    account.insecureTLS = true
+                    do { try account.validateTLSConsent(); exit(1) } catch {}
+                    account.insecureTLSConsent = account.tlsConsentScope
+                    try account.validateTLSConsent()
+                    account.imapHost += ".changed"
+                    do { try account.validateTLSConsent(); exit(1) } catch {}
+                }
+                print("Per-account TLS consent is explicit and bound to server configuration")
+            } catch { print("TLS consent regression failed"); exit(1) }
+            return
+        }
         if let index = args.firstIndex(of: "--dovecot-fixture"), args.count > index + 1 {
             Task { @MainActor in
                 do { try await dovecotTest(configPath: args[index + 1]); exit(0) }

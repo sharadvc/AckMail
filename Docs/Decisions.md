@@ -15,3 +15,7 @@ Phase 0b is closed and Phase 1 is approved. Architectural changes requiring new 
 ## Diagnostic privacy
 
 Performance output accepts numeric metrics only, with private OSLog interpolation. Raw server/provider error descriptions and message fields are omitted from command-line diagnostics. New metrics use perf-metrics-v1.log. Historic logs are excluded from support bundles.
+
+## Insecure TLS exception
+
+Certificate validation remains on by default for every preset. An exception requires a critical, per-account consent dialog bound to its server endpoints. Imported/legacy exceptions without current consent refuse connections. A persistent warning and Settings control expose the exception and allow validation to be restored. The exception permits interception of credentials and mail; it is retained only for explicitly accepted local/custom server use. Test-only trust anchors are confined to SecTrust objects and never installed in Keychain. `Tests/tls_security_test.py` covers a trusted positive fixture, hostname/expiry rejection, untrusted loopback TLS rejection, default settings and endpoint-bound consent.

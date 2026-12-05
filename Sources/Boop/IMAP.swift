@@ -9,6 +9,7 @@ final class IMAPSession {
     private var lastCommandCompletion: String?
 
     init(_ a: Account, _ password: String, deadline: TimeInterval = 45, diagnoseCapabilities: Bool = false) throws {
+        try a.validateTLSConsent()
         conn = try Conn(host: a.imapHost, port: a.imapPort, implicitTLS: a.imapSecurity == .ssl, insecure: a.insecureTLS, deadline: deadline)
         let greeting = String(decoding: try conn.readLine(), as: UTF8.self)
         guard greeting.hasPrefix("* OK") || greeting.hasPrefix("* PREAUTH") else { throw MailError("Unexpected server greeting: \(greeting)") }
@@ -934,6 +935,7 @@ enum SMTP {
         try validateMailbox(from)
         guard !to.isEmpty else { throw MailError("Add at least one valid recipient.") }
         for recipient in to { try validateMailbox(recipient) }
+        try a.validateTLSConsent()
         let c = try Conn(host: a.smtpHost, port: a.smtpPort, implicitTLS: a.smtpSecurity == .ssl, insecure: a.insecureTLS)
         defer { c.close() }
         _ = try expect(c, [220])

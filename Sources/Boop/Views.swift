@@ -799,7 +799,18 @@ struct AddAccountView: View {
                         serverRow("IMAP", $acct.imapHost, $acct.imapPort, $acct.imapSecurity)
                         serverRow("SMTP", $acct.smtpHost, $acct.smtpPort, $acct.smtpSecurity)
                         TextField("Trash folder", text: $acct.trashFolder)
-                        Toggle("Accept self-signed certificate", isOn: $acct.insecureTLS)
+                        Toggle("Accept self-signed certificate", isOn: Binding(
+                            get: { acct.insecureTLS },
+                            set: { enabled in
+                                if !enabled {
+                                    acct.insecureTLS = false
+                                    acct.insecureTLSConsent = nil
+                                } else if TLSExceptionConsent.request(for: acct) {
+                                    acct.insecureTLS = true
+                                    acct.insecureTLSConsent = acct.tlsConsentScope
+                                }
+                            }
+                        ))
                     }.padding(.top, 6)
                 }
                 if let error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled) }

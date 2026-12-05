@@ -635,6 +635,14 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(account.email)
                                     .font(.system(size: 13, weight: .semibold))
+                                if account.insecureTLS {
+                                    Label("Certificate validation disabled", systemImage: "lock.slash")
+                                        .foregroundStyle(Theme.warning).font(.caption)
+                                    Button("Enable certificate validation") { model.disableTLSException(account) }
+                                        .font(.caption)
+                                    Button("Review TLS exception") { model.reviewTLSException(account) }
+                                        .font(.caption)
+                                }
                                 Text("\(account.preset.title) · \(model.loadedCount(for: account.id).formatted()) indexed · \(model.unseen[account.id] ?? 0) unread")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(model.errors[account.id] != nil ? Theme.warning : Theme.secondary)

@@ -137,6 +137,7 @@ struct Account: Codable, Identifiable, Hashable {
     var smtpPort: Int
     var smtpSecurity: Security
     var insecureTLS: Bool
+    var insecureTLSConsent: String? = nil
     var trashFolder: String
     var oauth: OAuthProvider?
     var oauthClientID: String? = nil
@@ -149,8 +150,19 @@ struct Account: Codable, Identifiable, Hashable {
         self.preset = preset; self.email = email; self.username = username
         imapHost = s.imapHost; imapPort = s.imapPort; imapSecurity = s.imapSecurity
         smtpHost = s.smtpHost; smtpPort = s.smtpPort; smtpSecurity = s.smtpSecurity
-        insecureTLS = s.insecureTLS; trashFolder = s.trash
+        insecureTLS = false; trashFolder = s.trash
     }
+    var tlsConsentScope: String {
+        [id.uuidString, imapHost.lowercased(), String(imapPort), imapSecurity.rawValue,
+         smtpHost.lowercased(), String(smtpPort), smtpSecurity.rawValue].joined(separator: "|")
+    }
+
+    func validateTLSConsent() throws {
+        guard !insecureTLS || insecureTLSConsent == tlsConsentScope else {
+            throw MailError("Certificate validation is disabled without current consent. Review this account in Settings → Accounts.")
+        }
+    }
+
     var initial: String { String(email.prefix(1)).uppercased() }
 }
 

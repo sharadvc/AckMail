@@ -199,6 +199,15 @@ struct MainView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.accounts.contains(where: { $0.insecureTLS }) {
+                Button { model.detail = .settings } label: {
+                    Label("Certificate validation is disabled for an account. Review Settings → Accounts.", systemImage: "lock.slash")
+                        .font(.caption).foregroundStyle(Theme.warning).padding(8)
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.plain).background(Theme.sidebar)
+            }
+        }
         .id(appearanceTheme)
         .environment(\.locale, AppLanguage.locale(for: appLanguage))
         .environment(\.layoutDirection, (appLanguage == "ar" || (appLanguage == "system" && Locale.current.language.languageCode?.identifier == "ar")) ? .rightToLeft : .leftToRight)
@@ -375,6 +384,10 @@ struct ReferenceRail: View {
                     HStack(spacing: 9) {
                         ProviderMark(preset: account.preset, size: 18).frame(width: 20)
                         Text(account.email).lineLimit(1).truncationMode(.middle)
+                        if account.insecureTLS {
+                            Image(systemName: "lock.slash").foregroundStyle(Theme.warning)
+                                .accessibilityLabel("Certificate validation disabled")
+                        }
                         Spacer(minLength: 0)
                         if model.filter == account.id { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
                     }.font(.system(size: 12)).padding(.horizontal, 8).frame(height: 32)
