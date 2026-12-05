@@ -1,32 +1,56 @@
 #!/bin/bash
-# Build, notarize and verify an archive for direct distribution.
+# Package a locally signed app and checksum without online distribution steps.
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")"
-
-: "${ACKMAIL_DEVELOPER_ID:?Set ACKMAIL_DEVELOPER_ID to the Developer ID Application identity hash in Keychain.}"
-: "${ACKMAIL_NOTARY_PROFILE:?Set ACKMAIL_NOTARY_PROFILE to an existing notarytool Keychain profile.}"
 if [[ $# != 1 || "$1" != /*.zip ]]; then
-  echo "Usage: bash release.sh /absolute/path/AckMail.zip" >&2
-  exit 2
+  echo "Usage: bash release.sh /absolute/new/output/AckMail.zip" >&2; exit 2
 fi
-archive=$1
-if [[ -e "$archive" || -L "$archive" || ! -d "$(dirname "$archive")" ]]; then
-  echo "Choose a new archive path in an existing output directory." >&2
-  exit 2
-fi
-
-# Stage beside the output so publication is a single filesystem operation.
-stage=$(mktemp -d "$(dirname "$archive")/.ackmail-release.XXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
-app="$stage/AckMail.app"
-ACKMAIL_APP_PATH="$app" bash build.sh
-codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent "$app" "$stage/submission.zip"
-xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$ACKMAIL_NOTARY_PROFILE" --wait
-xcrun stapler staple "$app"
-xcrun stapler validate "$app"
-spctl --assess --type execute --verbose=2 "$app"
-ditto -c -k --keepParent "$app" "$stage/AckMail.zip"
-# Link to the exact path, even if a directory appeared there during notarization.
-python3 -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$stage/AckMail.zip" "$archive"
-echo "Verified release archive at $archive"
+ackmail_archive=$1
+ackmail_output=$(dirname "$ackmail_archive")
+ackmail_checksum="$ackmail_archive.sha256"
+ackmail_app="$ackmail_output/AckMail.app"
+for ackmail_target in "$ackmail_archive" "$ackmail_checksum" "$ackmail_app"; do
+  if [[ -e "$ackmail_target" || -L "$ackmail_target" ]]; then echo "Choose a new output directory; existing artifacts are preserved." >&2; exit 2; fi
+done
+[[ -d "$ackmail_output" ]] || { echo "Create the output directory first." >&2; exit 2; }
+ackmail_stage=$(mktemp -d "$ackmail_output/.ackmail-release.XXXXXX")
+trap 'rm -rf -- "$ackmail_stage"' EXIT
+ACKMAIL_APP_PATH="$ackmail_stage/AckMail.app" bash build.sh
+python3 -B Tests/release_artifact_test.py "$ackmail_stage/AckMail.app"
+ditto -c -k --keepParent "$ackmail_stage/AckMail.app" "$ackmail_stage/AckMail.zip"
+# Check the actual archive payload, not just the pre-archive app.
+ditto -x -k "$ackmail_stage/AckMail.zip" "$ackmail_stage/extracted"
+codesign --verify --strict --deep "$ackmail_stage/extracted/AckMail.app"
+python3 - "$ackmail_stage/AckMail.zip" "$ackmail_stage/checksum" "$(basename "$ackmail_archive")" <<'PY'
+import hashlib, pathlib, sys
+archive, output, name = map(pathlib.Path, sys.argv[1:])
+with archive.open('rb') as stream:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        digest.update(chunk)
+    checksum = digest.hexdigest()
+output.write_text(checksum + '  ' + str(name) + '\n')
+PY
+# Exclusive publication refuses any path created by another process meanwhile.
+python3 - "$ackmail_stage" "$ackmail_archive" "$ackmail_checksum" "$ackmail_app" <<'PY'
+import os, pathlib, sys
+stage, archive, checksum, app = map(pathlib.Path, sys.argv[1:])
+if app.exists() or app.is_symlink():
+    raise SystemExit('The app output appeared during packaging; nothing was replaced.')
+app.mkdir(mode=0o755)
+try:
+    os.link(stage/'AckMail.zip', archive)
+    os.link(stage/'checksum', checksum)
+    os.rename(stage/'AckMail.app', app)
+except BaseException:
+    try:
+        app.rmdir()
+    except OSError:
+        pass
+    raise
+PY
+(cd "$ackmail_output" && shasum -a 256 -c "$(basename "$ackmail_checksum")")
+echo "App: $ackmail_app"
+echo "ZIP: $ackmail_archive"
+echo "Checksum: $ackmail_checksum"

@@ -844,6 +844,8 @@ enum SelfTest {
 
     /// Verifies the installed Rust library and its Swift bridge without opening a window.
     static func coreTest() {
+        guard ReleaseLinks.releases?.scheme == "https", ReleaseLinks.releases?.host == "github.com",
+              ReleaseLinks.releases?.path == "/sharadvc/AckMail/releases" else { print("Release link is invalid"); exit(1) }
         guard RustCore.isAvailable else { print("Rust core not loaded"); exit(1) }
         guard RustCore.lineEnd(in: Array("abc\r\n".utf8), scanned: 4) == 3,
               RustCore.newUIDs([3, 9, 12], known: 9) == Set([12]),

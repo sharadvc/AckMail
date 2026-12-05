@@ -1,0 +1,18 @@
+"""Local rc1 release contract; artifact checks run separately after build.sh."""
+from pathlib import Path
+root = Path(__file__).resolve().parent.parent
+assert (root/'VERSION').read_text().strip() == '1.0.0-rc1'
+assert (root/'BUILD_NUMBER').read_text().strip() == '2'
+for name in ('Install.md', 'Support.md', 'Release_Checklist.md', 'KNOWN_LIMITATIONS.md', 'Decisions.md'):
+    assert (root/'Docs'/name).is_file(), name
+for name in ('build.sh', 'release.sh'):
+    text = (root/name).read_text()
+    for forbidden in ('notarytool', 'stapler', 'spctl', 'ACKMAIL_DEVELOPER_ID', 'Developer ID Application'):
+        assert forbidden not in text, (name, forbidden)
+ci = (root/'.github/workflows/ci.yml').read_text()
+for command in ('swift build -c release', 'Tests/local_regressions.py', 'cargo test --locked'):
+    assert command in ci, command
+assert 'Check for updates' in (root/'Sources/Boop/App.swift').read_text()
+assert 'https://github.com/sharadvc/AckMail/releases' in (root/'Sources/Boop/ReleaseLinks.swift').read_text()
+assert 'Docs/Install.md' in (root/'README.md').read_text()
+print('Local rc1 release metadata, documentation and CI contract passed')

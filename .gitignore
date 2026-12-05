@@ -14,3 +14,6 @@ __pycache__/
 *.key
 *Backup*.json
 *backup*.json
+
+# Locally signed release artifacts
+dist/

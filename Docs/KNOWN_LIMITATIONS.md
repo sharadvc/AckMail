@@ -38,12 +38,19 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — IDLE uses a 45-second watchdog; blocking stream shutdown and catch-up made silent reconnection take 75.03 seconds in the local test. It reconciles before reconnecting. Timer polling is suppressed while a lease is acknowledged, but lease replacement still causes connection and flag-scan traffic. A message arriving in a reconnect gap may wait for catch-up; press Refresh when immediate confirmation is needed. Persistent connection pools/longer-lived health checks remain deferred performance work.
 
+- Medium — No user-facing single-folder cache reset is implemented. Use Refresh first. For persistent cache problems, the quit-first full-cache quarantine in Support.md preserves all original files and requires a complete backup; it resyncs all accounts.
+- Low — The locally produced rc1 artifact is arm64, targeting macOS 14+. Intel builds and graphical operation on macOS 14 have not been run here. Build on Intel for an Intel artifact; use the tested host for this rc.
+- Low — Hosted CI is configured but its remote execution is unverified until the workflow runs. Local release/local/Rust gates are the acceptance evidence for this artifact.
+
+- Medium — Ad-hoc builds have no developer identity and use a library-validation exception for their bundled Rust library. Prefer the Apple Development-signed artifact; verify its source/checksum and retain normal certificate validation for mail.
+
+## Tier 2 acceptance not included in rc1
+
+- Low — Recipient autocomplete improvements were not started. Enter and review recipient addresses manually.
+- Medium — Notification Center delivery/permission/click-through acceptance was not started. Keep AckMail open and use its existing in-app/notch alerts; do not rely on OS notifications for urgent mail.
+- Medium — A full accessibility-label and human VoiceOver pass is unverified. Use existing keyboard/menu actions and report unreachable controls with the Support.md procedure.
+- Low — Additional sync empty/loading/error presentation polish was not started. Use the account connection status, visible errors and Refresh; cached mail remains available during outages.
+
 ## External acceptance requiring a human
 
-- Real-provider certification. Supply dedicated Gmail app-password, iCloud app-password, Outlook OAuth and Fastmail test accounts. Authorize synthetic send/move tests only on those accounts. The agent will first run a dedicated, explicitly scoped certification harness after its account configuration is reviewed. A safe real-provider mutation command is not yet implemented.
-- Outlook refresh/revocation. Sign into a dedicated Outlook account, then revoke that account's app consent. The agent will run the scoped token-expiry/revocation regression harness once dedicated credentials exist. No command is currently available that safely selects only a supplied certification account.
-- Real SMTP delivery. Supply a dedicated sender and a controlled recipient, then authorize a synthetic delivery. The agent will run a dedicated sender/recipient certification harness. The local command `python3 -B Tests/scheduled_mock_test.py` covers loopback submission only.
-- Full Xcode/Instruments. Install Xcode, select it with `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`, and accept its license. The agent will run `xcrun xctrace list templates` before selecting the recorded performance workload.
-- VoiceOver. Enable VoiceOver with Command-F5 and traverse accounts, list, reader, composer, Settings and AckAI using the keyboard. Report unlabeled or unreachable controls. The agent will run the local accessibility audit and reproduce reported controls when available.
-
-External certification remains unverified. No personal account is authorized for mutation by this checklist.
+Real-provider certification (including Outlook token refresh/revocation and SMTP delivery), full Xcode/Instruments measurements and a human VoiceOver pass remain **unverified**. Exact human steps and follow-up commands are in [Support.md](Support.md#external-acceptance-requiring-a-human). They do not block the local-only artifact. Current automated mutations are authorized only against disposable Dovecot; no personal mailbox is authorized.

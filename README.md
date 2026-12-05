@@ -41,6 +41,7 @@ See the [desktop feature comparison](Docs/ByteMailParity.md) for implemented cap
 - macOS 14 or later
 - Xcode command-line tools and Swift 5.9 or later
 - Rust and Cargo
+- Python 3 for local tests, diagnostics and packaging
 - Mail account credentials or an available provider sign-in flow
 
 ### Build and run
@@ -54,7 +55,9 @@ open -a "$HOME/Applications/AckMail.app"
 
 The build script compiles the Rust core and Swift app, assembles an app bundle in `~/Applications`, and signs it with an available Apple Development identity. If no identity is available, it uses ad-hoc signing; Keychain access may need to be authorized again after rebuilding.
 
-For direct distribution, set `ACKMAIL_DEVELOPER_ID` to the hash of a valid Developer ID Application identity in Keychain and `ACKMAIL_NOTARY_PROFILE` to an existing notarytool Keychain profile. Run `bash release.sh /absolute/path/AckMail.zip` with a new output path. The script signs, submits to Apple, staples the ticket, and checks Gatekeeper before creating the distribution archive. Follow Apple's [notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/) to configure the signing identity and notary profile.
+For this **1.0.0-rc1 (build 2)** local release, create a new output directory and run `bash release.sh /absolute/new/output/AckMail-1.0.0-rc1-build2.zip`. It produces a locally signed app, ZIP and SHA-256 file. No online distribution acceptance is performed. Use `ACKMAIL_SIGN_IDENTITY=-` for explicit ad-hoc signing, or a valid Apple Development identity hash to select a local certificate. Existing artifacts are preserved.
+
+Read [installation and un-notarized-app instructions](Docs/Install.md), the [release gates](Docs/Release_Checklist.md), [support/recovery/diagnostics](Docs/Support.md), and [known limitations](Docs/KNOWN_LIMITATIONS.md). Real-provider certification, full Xcode/Instruments profiling and human VoiceOver acceptance remain unverified.
 
 ## Everyday workflows
 

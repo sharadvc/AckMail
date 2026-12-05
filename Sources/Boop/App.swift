@@ -131,6 +131,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         show()
     }
 
+    @objc private func checkForUpdates() {
+        guard let url = ReleaseLinks.releases else { NSSound.beep(); return }
+        NSWorkspace.shared.open(url)
+    }
+
     private func installMainMenu() {
         let localized = AppLanguage.text
         let main = NSMenu()
@@ -138,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu(title: "AckMail")
         let settings = appMenu.addItem(withTitle: localized("Settings") + "…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
+        let updates = appMenu.addItem(withTitle: localized("Check for updates") + "…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: localized("Hide AckMail"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: localized("Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")

@@ -1792,5 +1792,7 @@ in einer Minute bereit.</string>
 	<string>TLS-Ausnahme prüfen</string>
 	<key>Back up accounts, settings, AI history, snoozes, reminders, and scheduled sends (no passwords or downloaded message bodies).</key>
 	<string>Sichere Konten, Einstellungen, KI-Verlauf, zurückgestellte E-Mails, Erinnerungen und geplante Nachrichten (ohne Passwörter oder heruntergeladene Nachrichteninhalte).</string>
+	<key>Check for updates</key>
+	<string>Nach Updates suchen</string>
 </dict>
 </plist>
