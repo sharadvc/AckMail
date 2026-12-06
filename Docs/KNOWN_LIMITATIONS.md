@@ -1,4 +1,4 @@
-# Known limitations for 1.0.3
+# Known limitations for 1.0.4
 
 This file records deferred scope and external verification. Tier 1 security or data-loss blockers must be fixed before release.
 
@@ -44,7 +44,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — Ad-hoc builds have no developer identity and use a library-validation exception for their bundled Rust library. Prefer the Apple Development-signed artifact; verify its source/checksum and retain normal certificate validation for mail.
 
-## Tier 2 acceptance not included in 1.0.3
+## Tier 2 acceptance not included in 1.0.4
 
 - Low — Recipient autocomplete improvements were not started. Enter and review recipient addresses manually.
 - Medium — Notification Center delivery/permission/click-through acceptance was not started. Keep AckMail open and use its existing in-app/notch alerts; do not rely on OS notifications for urgent mail.
@@ -58,3 +58,14 @@ Real-provider certification (including Outlook token refresh/revocation and SMTP
 ## Native notch preview
 
 The preview displays original plain text (including text extracted from HTML), not sender HTML layout. It shows at most 200,000 characters with an explicit notice for longer mail. Open attachments in AckMail. The separate NotchKit relay remains metadata-only. Pointer/focus behavior and VoiceOver acceptance of the new popup need a manual Mac check; preview read/identity/reset/cancellation behavior is covered by Tests/notch_preview_test.py.
+
+## AckAI 1.0.4 audit disposition
+
+- Medium: Native tool results still use text internally. Tool cards show a neutral response indicator rather than inferring verified success. Read the native result; check Scheduled or the destination folder before retrying an uncertain action. A typed outcome migration is unfinished.
+- Low: Legacy relationship/style memory is excluded from prompts because it has no account provenance. Account-scoped memory is not implemented. Supply the relevant context explicitly in the selected account scope.
+- Low: Automatic triage, pre-drafting and daily background briefs are unavailable. Their disconnected settings have been removed. Ask AckAI for a review when needed.
+- Low: Saved rules are templates and do not automatically change mail. Apply the corresponding action explicitly and review native approval.
+- Low: AckAI has no dedicated star/unstar, reply-all, CC/BCC, original-file attachment forwarding on new sends, or archive-undo tool. Use the native mail/composer controls for these tasks; inspect recipients and attachments there before sending.
+- Medium: Reopened/restored conversations remain viewable, but a new request starts fresh context. Privacy reduction and mailbox-generation invalidation also invalidate active context. Re-select or search for the current message rather than relying on historical UID targets.
+- Medium: CLI isolation was checked against installed Codex/Claude using loopback fixtures. Managed organization policy, older CLI versions and future CLI changes are unverified. Unsupported isolation switches cause a visible failure; update the CLI and rerun the isolation tests. Do not weaken the flags to get past an error.
+- Medium: Live AI reasoning, real-provider sends and provider credential revocation are not certified by synthetic workflows. Confirm important actions in the provider mailbox and retain backups.

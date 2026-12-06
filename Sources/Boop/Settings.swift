@@ -793,38 +793,10 @@ private struct AssistantSettingsView: View {
                 }
             }
 
-            SettingsCard(title: "Autonomy & Background Agent", subtitle: "Destructive or outward actions (Send, Trash, Bulk Move, Unsubscribe, Schedule, RSVP) ALWAYS require native confirmation.") {
-                HStack {
-                    Text("Autonomy mode").font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Picker("Autonomy", selection: Binding(
-                        get: { AutonomyPolicy.currentMode },
-                        set: { AutonomyPolicy.currentMode = $0 }
-                    )) {
-                        ForEach(AutonomyMode.allCases) { mode in Text(mode.title).tag(mode) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
-                }
-                SettingsDivider()
-                SettingsToggleRow(title: "Background triage", subtitle: "Classifies new emails into Needs reply, Waiting, FYI, or Low priority (throttled on battery).", isOn: Binding(
-                    get: { ProactiveInboxEngine.triageEnabled },
-                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.triage") }
-                ))
-                SettingsDivider()
-                SettingsToggleRow(title: "Pre-draft reply suggestions", subtitle: "Drafts suggested replies for needs-reply threads; never auto-sent.", isOn: Binding(
-                    get: { ProactiveInboxEngine.preDraftEnabled },
-                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.predraft") }
-                ))
-                SettingsDivider()
-                SettingsToggleRow(title: "Commitment extraction from sent mail", subtitle: "Detects phrases like “I'll send this Friday” for one-tap reminders.", isOn: Binding(
+            SettingsCard(title: "Approval & Local Reminders", subtitle: "All mail changes require your approval. AckAI works on the tasks you request; automatic triage and pre-drafting are not available in this release.") {
+                SettingsToggleRow(title: "Commitment extraction from sent mail", subtitle: "Local phrase matching suggests reminders; no email is sent or changed.", isOn: Binding(
                     get: { ProactiveInboxEngine.commitmentsEnabled },
                     set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.commitments") }
-                ))
-                SettingsDivider()
-                SettingsToggleRow(title: "Daily mail brief on Home", isOn: Binding(
-                    get: { ProactiveInboxEngine.dailyBriefEnabled },
-                    set: { UserDefaults.standard.set($0, forKey: "ackmail.bg.dailyBrief") }
                 ))
             }
 

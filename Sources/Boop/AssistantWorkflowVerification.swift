@@ -189,6 +189,34 @@ import Foundation
             throw MailError("Stopping erased an already-completed action result")
         }
         print("Workflow: stopping after native completion preserves the actual action receipt")
+        let injected = Script([try tool("read_message", ["id": message.id]), try tool("compose_draft", draftArgs), "Body access is disabled.", "Archived content is not reused."])
+        let guarded = chat(injected)
+        guarded.send("Read this email, then prepare an unsent draft for me.")
+        try await wait { guarded.pendingApproval != nil || !guarded.busy }
+        guard let approvalNote = guarded.pendingApproval, approvalNote.contains("Untrusted content"),
+              !approvalNote.contains("UNTRUSTED_SENTINEL") else {
+            guarded.resolveApproval(false)
+            throw MailError("Approval omitted untrusted-content provenance or exposed body text")
+        }
+        guarded.resolveApproval(false)
+        try await wait { !guarded.busy }
+        guard injected.calls == 2 else { throw MailError("Untrusted content bypassed decline") }
+        print("Workflow: untrusted mail output is attributed at native approval and cannot authorize an action")
+        let archivedID = guarded.activeConversationID
+        model.assistantReadsBodies = false
+        guarded.send("Explain the available commands.")
+        try await wait { !guarded.busy }
+        guard injected.calls == 3, let payload = injected.payloads.last, !payload.contains("UNTRUSTED_SENTINEL") else {
+            throw MailError("Disabling body access resent a prior body excerpt")
+        }
+        print("Workflow: disabling body access removes old body context before the next model request")
+        guarded.openConversation(archivedID)
+        guarded.send("Explain the available commands again.")
+        try await wait { !guarded.busy }
+        guard injected.calls == 4, let restoredPayload = injected.payloads.last, !restoredPayload.contains("UNTRUSTED_SENTINEL") else {
+            throw MailError("Reopening history bypassed body privacy")
+        }
+        print("Workflow: reopening archived conversation cannot bypass current privacy or reuse stale targets")
         print("Deterministic AckAI workflow fixtures passed; no external AI or mail service used")
     }
 }

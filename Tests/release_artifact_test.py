@@ -9,10 +9,14 @@ app = Path(sys.argv[1]).resolve()
 with (app/'Contents/Info.plist').open('rb') as stream:
     info = plistlib.load(stream)
 assert info['CFBundleIdentifier'] == 'com.sharad.boop'
-assert info['CFBundleShortVersionString'] == '1.0.3'
-assert info['CFBundleVersion'] == '6'
+root = Path(__file__).resolve().parents[1]
+assert info['CFBundleShortVersionString'] == (root/'VERSION').read_text().strip()
+assert info['CFBundleVersion'] == (root/'BUILD_NUMBER').read_text().strip()
 assert info['LSMinimumSystemVersion'] == '14.0'
 assert re.fullmatch(r'[a-f0-9]{40}|UNKNOWN', info['AckMailSourceRevision'])
+if (root/'.git').exists():
+    revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    assert info['AckMailSourceRevision'] == revision, 'Bundle was built from a different source revision'
 binary = app/'Contents/MacOS/AckMail'
 core = app/'Contents/Frameworks/libboop_core.dylib'
 assert binary.is_file() and core.is_file() and os.access(binary, os.X_OK)

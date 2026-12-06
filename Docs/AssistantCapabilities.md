@@ -1,6 +1,6 @@
 # AckAI execution and approval boundaries
 
-AckAI executes a registered native tool inventory. Search/body review and app activity are available without changing mail; the assistant does not need the user to open each message. Home's today plan retrieves scoped, verified body excerpts and current app activity before asking the model to synthesize an answer. Date searches use today's local date through tomorrow and locally exclude undated/out-of-day entries from that review. Server match counts, unique reviewed messages, excerpt limits and search failures remain explicit.
+AckAI executes a registered native tool inventory. Search/body review and app activity are available without changing mail; the assistant does not need the user to open each message. Requested reviews retrieve scoped, verified body excerpts; no Home dashboard or automatic review is required. Date searches use today's local date through tomorrow and locally exclude undated/out-of-day entries from that review. Server match counts, unique reviewed messages, excerpt limits and search failures remain explicit.
 
 ## Read and inspect
 
@@ -40,3 +40,7 @@ The small Claude/Codex/Gemini strip opens separate status rows, including API co
 AckAI now reads Codex's `auth.json` sign-in to query `https://chatgpt.com/backend-api/wham/usage` and the existing Claude Code OAuth sign-in to query `https://api.anthropic.com/api/oauth/usage`. Credential handling is read-only, in memory, and never refreshes or writes another tool's tokens. Claude Keychain reads prohibit background authorization prompts, with the existing CLI credential file as a fallback. Requests are ephemeral, cookie-free, fixed-host, reject redirects and appear in Connections. Polling is throttled to five minutes, with additional backoff for 429 responses.
 
 Supported short-term and weekly windows display actual used percentages and provider reset dates. Missing or inaccessible sign-ins, API-key-only accounts and unsupported quota schemas remain explicitly unavailable. Gemini CLI account-quota access is not inferred from token-count logs. Failed refreshes are timestamped; no quota percentages are invented. These readers follow the endpoint approach inspected in [CodeNotch](https://github.com/vinzdg/codenotch/tree/main/Sources/Providers), with independently implemented code. The previous note about not reading credential files applies to the older warning-only indicator and is superseded by this explicitly requested live-quota feature.
+
+## 1.0.4 release limits
+
+All mutations continue to require native approval. Automatic triage and rule application are unavailable; saved rules are templates. Legacy unscoped contact/style memory is excluded. Historical chats remain viewable but continuation starts fresh context; body-privacy reduction and mailbox reset also invalidate model context. See [known limitations](KNOWN_LIMITATIONS.md) for the unfinished typed-outcome migration and unsupported task tools.

@@ -113,3 +113,11 @@ Snooze metadata uses a checked atomic write before publishing the changed remind
 ## Codex subprocess authority
 
 A read-only sandbox still offers shell reads and other native tools. AckAI disables those capabilities and inherited user config instead of relying on model instructions. Unsupported CLI flags fail closed. The loopback request inventory regression must pass after CLI upgrades. Authentication stays in the CLI's own store; the test uses disposable config and no real account. Validated with codex-cli 0.173.0, warning-free release build and the full local suite.
+
+## 1.0.4 conservative context and capability boundaries
+
+Keep old conversations for inspection, but require fresh context after history restore, privacy reduction or mailbox-generation reset. Historical UID strings cannot be assumed to identify the current message. Add conservative untrusted-output warnings to standard approval cards without adding raw body content to approval. Keep approval arguments unchanged.
+
+Remove disconnected automation controls instead of enabling new background chores. Saved rules are templates, and tool output gets a neutral indicator until a typed native-result migration is implemented. Account-unscoped memory stays excluded rather than inventing account provenance for legacy data. Missing task tools remain manual native workflows and are documented limitations. No dependency, database migration, sandbox or notarization change is introduced.
+
+Validation: `--agentworkflowtest`, `Tests/assistant_settings_contract_test.py`, clean warning-free release build, full local suite, 3 Rust tests and 26 disposable Dovecot scenarios.

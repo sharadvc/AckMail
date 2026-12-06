@@ -266,7 +266,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var followUpReminders: [FollowUpReminder] = []
     private var checkingFollowUps = false
     @Published var assistantInstructions: String { didSet { UserDefaults.standard.set(assistantInstructions, forKey: "assistantInstructions") } }
-    @Published var assistantReadsBodies: Bool { didSet { UserDefaults.standard.set(assistantReadsBodies, forKey: "assistantReadsBodies") } }
+    @Published var assistantReadsBodies: Bool { didSet {
+        UserDefaults.standard.set(assistantReadsBodies, forKey: "assistantReadsBodies")
+        if oldValue && !assistantReadsBodies { chat.invalidateContentContext() }
+    } }
     lazy var chat: ChatModel = ChatModel(model: self)
     /// Model name per engine (keyed by Assistant.Engine.rawValue). Empty = the CLI's default.
     @Published var aiModels: [String: String] = [:] { didSet { UserDefaults.standard.set(aiModels, forKey: "aiModels") } }
@@ -2248,6 +2251,8 @@ final class AppModel: ObservableObject {
 
     private func invalidateMailboxCopies(accountID: UUID, mailbox: String, messages: [UInt32: MailMessage]) async throws {
         mailboxActionEpochs.invalidate(accountID: accountID, mailbox: mailbox)
+        chat.invalidateContentContext(accountID: accountID)
+        if let id = lastOpenedMessageID, sourceMessage(id)?.accountID == accountID, sourceMessage(id)?.mailbox == mailbox { lastOpenedMessageID = nil }
         mailboxInvalidations[accountID, default: []].insert(mailbox)
         bodyPrefetchTask?.cancel()
         defer {
@@ -4462,7 +4467,7 @@ extension AppModel {
             if let failure = UserRulesStore.shared.lastFailure { return failure.localizedDescription }
             let rules = UserRulesStore.shared.all()
             if rules.isEmpty { return "No user mail rules configured." }
-            return rules.map { r in
+            return "Saved rule templates (automatic application unavailable):\n" + rules.map { r in
                 "id:\(r.id.uuidString) | [\(r.enabled ? "ON" : "OFF")] \(r.name) · action: \(r.action.title)\(r.actionValue.map { " (\($0))" } ?? "") · from: \(r.fromContains ?? "*") · subject: \(r.subjectContains ?? "*")"
             }.joined(separator: "\n")
         case "create_user_rule":
@@ -4477,7 +4482,7 @@ extension AppModel {
             let val = str("value").isEmpty ? nil : str("value")
             do {
                 let created = try UserRulesStore.shared.add(UserMailRule(id: UUID(), name: ruleName, enabled: true, fromContains: fromFilter, subjectContains: subjFilter, smartLabel: sl, action: action, actionValue: val, createdAt: Date()))
-                return "Created rule “\(created.name)” (id:\(created.id.uuidString), action: \(created.action.title))."
+                return "Saved rule template “\(created.name)” (id:\(created.id.uuidString), action: \(created.action.title)). Automatic application is unavailable; no mail was changed."
             } catch { return "Could not save rule: \(error.localizedDescription)" }
         case "delete_user_rule":
             guard let ruleID = UUID(uuidString: str("id")),

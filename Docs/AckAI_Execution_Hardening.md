@@ -54,14 +54,22 @@ The release build passed without warnings (216.68 seconds) and the full local su
 
 Claude runs in safe mode with tools disabled, strict MCP configuration and explicit `disableAllHooks` settings. Unsupported switches fail closed. `Tests/assistant_claude_isolation_test.py` uses a disposable HOME/config, malicious SessionStart/UserPromptSubmit hooks and a loopback Anthropic endpoint. It verifies no tools are offered and hooks do not run, without real credentials. The prior argument contract failed before the change. The warning-free release build (220.30 seconds) and full local suite passed. Organization-managed CLI policy was not available to test and remains unverified.
 
-## Remaining audit work
+## Context/privacy and release UI findings (validated)
 
-- Connect untrusted-read attribution to approvals and test adversarial workflows. Finish Claude custom-hook isolation verification; Codex tool inventory is covered above.
-- Replace string outcomes with typed results and a per-turn action ledger.
-- Resolve disconnected automation/autonomy/background settings without advertising nonfunctional behavior.
-- Account-scoped relationship memory, including migration/deletion tests.
-- Missing task tools: star/unstar, reply-all, CC/BCC, attachments on new sends, and native undo.
-- End-to-end scripted model evaluation of partial completion, refusal, cancellation, regeneration, and retry.
-- Run final release build and full local suite at committed HEAD; inspect diff and prepare for push.
+Standard native approval cards now identify turns containing untrusted mail, attachments or tool output, without inserting raw body content into the card. Attribution is conservative, including failed reads. It does not grant authority. The adversarial workflow reads a sentinel mail body, proposes a draft, verifies the warning, declines it and verifies that execution ends.
 
-Real AI service behavior and real-provider delivery are unverified. Tests must use local fixtures or disposable accounts only.
+Reducing body access cancels the active request and invalidates future model context. Conversations record their body-access provenance; old history remains viewable. Reopened/restored chats start fresh model context rather than reusing unverified UID targets. Mailbox generation invalidation cancels affected chat context, clears pins and clears an affected last-opened target. Workflow tests for privacy reduction and archived history failed before the fix and pass afterward.
+
+Disconnected automatic-triage/pre-draft/daily-brief/autonomy controls are removed. Commitment extraction remains a local optional feature. Rule creation/listing explicitly describes saved templates, with no automatic application. Tool-card responses use neutral indicators instead of presenting every returned string as verified success. `Tests/assistant_settings_contract_test.py` failed before the UI correction and passes afterward.
+
+Clean release build: 339.57 seconds, zero warnings. Full local suite passed, including 38 Python unittest cases plus headless Swift/standalone fixture checks. Rust: 3 passed. Disposable Dovecot: 26/26 across default, no-MOVE, neither MOVE/UIDPLUS and hidden-COPYUID variants. Containers and the dedicated VM were removed. See `Release_1.0.4_Verification.md` for the release evidence.
+
+## Unfinished work, explicitly outside shipped capabilities
+
+- Native outcomes still use text internally. Exact native receipts are retained, but a fully typed outcome/action-ledger migration is unfinished. Neutral response indicators avoid equating a returned string with success.
+- Legacy account-unscoped relationship/style memory is excluded from prompts. Account-scoped replacement and its migration/deletion tests are not implemented.
+- Automatic rule execution/background triage is unavailable. No unasked automation was enabled to hide the disconnected implementation.
+- Dedicated star/unstar, reply-all, CC/BCC, original attachments on new sends and native undo tools are not added. Use existing native mail/composer controls.
+- Live AI model reasoning, managed CLI policy and real-provider delivery/revocation remain unverified. Synthetic workflows and loopback CLIs do not certify those environments.
+
+These items remain documented engineering debt and user-visible limitations; this report does not claim the entire expanded AckAI feature plan is complete. The 1.0.4 release ships the verified conservative fixes and records workarounds in `KNOWN_LIMITATIONS.md`.

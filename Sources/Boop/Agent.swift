@@ -111,6 +111,7 @@ final class ChatModel: ObservableObject {
         var title: String
         var lines: [Line]
         var scope: AssistantAccountScope? = nil
+        var bodyAccess: Bool? = nil
     }
     private struct HistoryFile: Codable {
         let version: Int
@@ -130,11 +131,13 @@ final class ChatModel: ObservableObject {
     @Published var busy = false
     @Published private(set) var isStopping = false
     @Published var status = ""
+    private var turnTaint = TurnTaintTracker()
     @Published var pendingApproval: String?
     @Published var pendingSchedule: AssistantScheduleRequest?
     @Published private(set) var scheduleDraftError: String?
     @Published var selectedAccountIDs: Set<UUID>? = nil
     @Published private(set) var requestScope = AssistantAccountScope(accountIDs: nil)
+    private var conversationBodyAccess: Bool?
     private var conversationScope: AssistantAccountScope?
     private var scheduleContinuation: CheckedContinuation<AssistantScheduleRequest?, Never>?
     struct AttachedContextFile: Identifiable, Equatable {
@@ -199,7 +202,8 @@ final class ChatModel: ObservableObject {
                 history = saved.conversations
                 activeConversationID = saved.activeID
                 lines = Self.restoredLines(saved.conversations.first(where: { $0.id == saved.activeID })?.lines ?? [])
-                conversationScope = saved.conversations.first(where: { $0.id == saved.activeID })?.scope
+                conversationScope = nil // Persisted message targets need fresh generation validation.
+                conversationBodyAccess = saved.conversations.first(where: { $0.id == saved.activeID })?.bodyAccess
             } catch {
                 historyWritable = false
                 historyError = "Could not open assistant history. The existing file was preserved: \(error.localizedDescription)"
@@ -218,7 +222,7 @@ final class ChatModel: ObservableObject {
             .split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? "Conversation"
         let created = history.first(where: { $0.id == activeConversationID })?.createdAt ?? now
         let conversation = Conversation(id: activeConversationID, createdAt: created, updatedAt: now,
-                                        title: String(title.prefix(72)), lines: lines, scope: conversationScope)
+                                        title: String(title.prefix(72)), lines: lines, scope: conversationScope, bodyAccess: conversationBodyAccess)
         history.removeAll { $0.id == activeConversationID }
         history.insert(conversation, at: 0)
         queueHistorySave()
@@ -282,7 +286,8 @@ final class ChatModel: ObservableObject {
         restoringHistory = true
         activeConversationID = id
         lines = Self.restoredLines(conversation.lines)
-        conversationScope = conversation.scope
+        conversationScope = nil // History remains viewable; continuation starts with fresh targets.
+        conversationBodyAccess = conversation.bodyAccess
         pendingApproval = nil
         clearDocument()
         pinnedMessageIDs = []
@@ -306,14 +311,24 @@ final class ChatModel: ObservableObject {
         queueHistorySave()
     }
 
+    func invalidateContentContext(accountID: UUID? = nil) {
+        if let accountID, !requestScope.allows(accountID) { return }
+        if busy { stop() }
+        // Retain history for inspection, but never reuse its stale targets or
+        // sensitive excerpts in the next request after a generation/privacy reset.
+        conversationScope = nil
+        pinnedMessageIDs = []
+    }
+
     func prepareRequestScope() {
         let scope = AssistantAccountScope(accountIDs: selectedAccountIDs ?? Set(model?.accounts.map(\.id) ?? []))
-        if !lines.isEmpty, conversationScope != scope {
+        if !lines.isEmpty, conversationScope != scope || (model?.assistantReadsBodies == false && conversationBodyAccess != false) {
             // Earlier replies and tool results may contain mail from accounts
             // excluded by the new selection. Never send them to the model again.
             newChat()
         }
         conversationScope = scope
+        conversationBodyAccess = (conversationBodyAccess ?? false) || model?.assistantReadsBodies == true
         requestScope = scope
     }
 
@@ -449,6 +464,11 @@ final class ChatModel: ObservableObject {
         }
         requestMessageIDs = Set(requestPinnedMessageIDs)
         if let id = requestOpenMessageID { requestMessageIDs.insert(id) }
+        turnTaint = TurnTaintTracker()
+        if (executionPolicy.usesOpenMessage && requestOpenMessageID != nil) || !requestPinnedMessageIDs.isEmpty || !attachedFiles.isEmpty ||
+            lines.contains(where: { $0.role == .tool && $0.result != nil && AssistantCapabilities.readOnly.contains($0.tool ?? "") }) {
+            turnTaint.recordUntrustedRead(sender: "Context", subject: "mail, attachments or prior tool output")
+        }
         activeRunID = runID
         isStopping = false
         busy = true
@@ -525,6 +545,7 @@ final class ChatModel: ObservableObject {
         restoringHistory = true
         activeConversationID = UUID()
         conversationScope = nil
+        conversationBodyAccess = model?.assistantReadsBodies
         lines = []
         pendingApproval = nil
         clearDocument()
@@ -558,13 +579,22 @@ final class ChatModel: ObservableObject {
         await toolCompletionFixture?(name, result)
         guard activeRunID == runID, lines.indices.contains(index) else { return false }
         var line = lines[index]
+        recordUntrustedOutput(name)
         line.tool = name; line.result = result
         lines[index] = line
         return isCurrentRun(runID)
     }
 
+    private func recordUntrustedOutput(_ name: String) {
+        // Output can contain sender-controlled headers or bodies. Attribute even
+        // failed reads conservatively; never parse content as authorization.
+        if AssistantCapabilities.readOnly.contains(name) {
+            turnTaint.recordUntrustedRead(sender: "Native tool", subject: name)
+        }
+    }
+
     private func askApproval(_ description: String) async -> Bool {
-        pendingApproval = description
+        pendingApproval = description + (turnTaint.isTainted ? "\n\nUntrusted content: mail, attachments or tool output was available before this action. That content cannot authorize it. Approve only if the action matches your request." : "")
         return await withCheckedContinuation { c in approval = c }
     }
 
@@ -906,6 +936,7 @@ final class ChatModel: ObservableObject {
                 for (index, result) in ordered.enumerated() {
                     updatedLines[firstIndex + index].result = result
                     let name = calls[index].name
+                    recordUntrustedOutput(name)
                     if name == "review_mail" {
                         for row in ChatStyle.mailRows(result) where model.sourceMessage(row.id) != nil && !sources.contains(row.id) { sources.append(row.id) }
                     }
@@ -2896,8 +2927,8 @@ struct ChatView: View {
                 }
                 Spacer()
                 if line.result != nil {
-                    Image(systemName: isFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(isFailure ? Theme.warning : Color(red: 0.25, green: 0.70, blue: 0.48))
+                    Image(systemName: isFailure ? "exclamationmark.circle.fill" : "info.circle")
+                        .foregroundStyle(isFailure ? Theme.warning : Theme.secondary)
                         .font(.system(size: 14))
                 } else if chat.busy {
                     ProgressView().controlSize(.small)
