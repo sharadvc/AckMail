@@ -233,6 +233,36 @@ import Foundation
         guard deniedInference, consentPrompts == 1, !AIConsentStore.hasConsented(engine: .openAIAPI),
               PromptAuditLog.shared.recent().count == promptCount else { throw MailError("Inference bypassed denial or retained denied prompt") }
         print("Workflow: inference consent denial aborts before provider execution and prompt logging")
+        let oldRouting = UserDefaults.standard.object(forKey: "ackmail.aiSmallPlanning")
+        UserDefaults.standard.set(true, forKey: "ackmail.aiSmallPlanning")
+        defer {
+            if let oldRouting { UserDefaults.standard.set(oldRouting,forKey:"ackmail.aiSmallPlanning") }
+            else { UserDefaults.standard.removeObject(forKey:"ackmail.aiSmallPlanning") }
+        }
+        for (responses, expected) in [
+            (["<escalate/>", "Grounded fixture answer."], [Assistant.ModelTier.small, .large]),
+            (["<tool name=\"unknown\">{}</tool>", "Corrected fixture answer."], [.small, .large]),
+            ([try tool("read_message", ["id":message.id]), "Read-only fixture answer."], [.small, .small])
+        ] {
+            let script = Script(responses)
+            let routed = chat(script)
+            var tiers: [Assistant.ModelTier] = []
+            routed.completionTierObserver = { tiers.append($0) }
+            routed.send("Read this email only and answer.")
+            try await wait { !routed.busy }
+            guard tiers == expected, routed.pendingApproval == nil else { throw MailError("Small routing/escalation changed native execution policy") }
+        }
+        let routedMutation = Script([try tool("compose_draft", draftArgs), "Unsent draft is ready."])
+        let mutationChat = chat(routedMutation)
+        var mutationTiers: [Assistant.ModelTier] = []
+        mutationChat.completionTierObserver = { mutationTiers.append($0) }
+        mutationChat.send("Prepare an unsent draft for me.")
+        try await wait { mutationChat.pendingApproval != nil || !mutationChat.busy }
+        guard mutationChat.pendingApproval != nil else { throw MailError("Small planning bypassed native approval") }
+        mutationChat.resolveApproval(true)
+        try await wait { !mutationChat.busy }
+        guard mutationTiers == [.small, .large] else { throw MailError("Post-mutation synthesis was not routed to the large tier") }
+        print("Workflow: small read-only routing, parse/confidence escalation and native mutation approval passed")
         print("Deterministic AckAI workflow fixtures passed; no external AI or mail service used")
     }
 }

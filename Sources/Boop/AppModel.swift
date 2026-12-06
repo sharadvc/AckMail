@@ -3612,19 +3612,18 @@ final class AppModel: ObservableObject {
         """, engine: aiEngine)
     }
 
-    private var summaryCache: [String: String] = [:]
+    private var summaryCache = AssistantLRU<String, String>(capacity: 64)
     private var summaryTasks: [String: Task<String, Error>] = [:]
     func aiSummarize(_ m: MailMessage, bodyText: String) async throws -> String {
         let language = AppLanguage.resolved(UserDefaults.standard.string(forKey: "ackmail.appLanguage") ?? "system")
         let key = [m.accountID.uuidString, m.messageID, language, aiEngine?.rawValue ?? "automatic", aiEngine?.model ?? "default", String(bodyText.hashValue)].joined(separator: "|")
-        if let cached = summaryCache[key] { return cached }
+        if let cached = summaryCache.value(for: key) { return cached }
         if let task = summaryTasks[key] { return try await task.value }
         let task = Task { try await self.generateEmailSummary(m, bodyText: bodyText, language: language) }
         summaryTasks[key] = task
         defer { summaryTasks[key] = nil }
         let result = try await task.value
-        if summaryCache.count >= 64 { summaryCache.removeAll() }
-        summaryCache[key] = result
+        summaryCache.insert(result, for: key)
         return result
     }
     private func generateEmailSummary(_ m: MailMessage, bodyText: String, language: String) async throws -> String {
@@ -3747,8 +3746,9 @@ extension AppModel {
         let coverage = "Reviewed \(messages.count) unique\(unreadOnly ? " unread" : "") messages (\(windowNote)) in selected scope (matched \(max(result.total, messages.count))). Excerpts are bounded; use read_message for full text."
         let message = coverage + (result.total > messages.count ? " More matches may exist." : "") + "\n" + (result.failures.isEmpty ? "Server search completed." : "Search incomplete: " + result.failures.joined(separator: "; ")) + "\n\n" + evidence.joined(separator: "\n\n")
         let missing = zip(messages, outcomes).filter { $0.1.bodyEvidenceIDs.isEmpty }.map { $0.0.id }
-        let partial = !missing.isEmpty || !result.failures.isEmpty || result.total > messages.count
-        return ToolOutcome(status: partial ? .partial : .success, evidence: outcomes.flatMap(\.evidence), coverage: .init(total: max(result.total, messages.count), returned: messages.count, bodiesRead: messages.count - missing.count, failedIDs: missing, truncated: result.total > messages.count || outcomes.contains { $0.coverage?.truncated == true }), affectedIDs: [], userMessage: message)
+        let clipped = outcomes.contains { $0.userMessage.count > excerptLimit || $0.coverage?.truncated == true }
+        let partial = !missing.isEmpty || !result.failures.isEmpty || result.total > messages.count || clipped
+        return ToolOutcome(status: partial ? .partial : .success, evidence: outcomes.flatMap(\.evidence), coverage: .init(total: max(result.total, messages.count), returned: messages.count, bodiesRead: messages.count - missing.count, failedIDs: missing, truncated: result.total > messages.count || clipped), affectedIDs: [], userMessage: message)
     }
 
     func agentActionDescription(_ name: String, _ args: [String: Any]) -> String {
@@ -4094,50 +4094,57 @@ extension AppModel {
         if let error = scope.error { return ([], [error], 0) }
         guard !selected.isEmpty else { return ([], ["No mail accounts are connected."], 0) }
 
-        var messages: [MailMessage] = []
-        var failures: [String] = []
-        var total = 0
+        struct Job { let account: Account; let password: String; let folder: Folder; let criteria: String; let verifyAttachments: Bool }
+        struct Result { var messages: [MailMessage] = []; var failures: [String] = []; var total = 0 }
+        var jobs: [Job] = []
+        var setupFailures: [String] = []
         for account in selected {
+            if Task.isCancelled { break }
             if isGmailCategory && account.preset != .gmail {
-                failures.append("\(account.email): Gmail promotion categories are not available for this provider.")
+                setupFailures.append("\(account.email): Gmail promotion categories are not available for this provider.")
                 continue
             }
             let password = pw(account)
             let attachmentQuery = SearchQuery.requiresAttachment(query)
-            // Gmail exposes has:attachment in IMAP. Keep the full MIME verification
-            // path for bulk actions and non-Gmail providers.
             let gmailAttachmentPreview = attachmentQuery && account.preset == .gmail && headerLimit != nil
             let accountCriteria = SearchQuery.serverCriteria(criteria, gmailAttachmentPreview: gmailAttachmentPreview)
-            let available: [Folder]
-            do { available = try await agentFolders(account: account, selector: selector) }
-            catch { failures.append("\(account.email): \(error.localizedDescription)"); continue }
-            for (index, folder) in available.enumerated() {
-                progress?("Searching \(account.email) · folder \(index + 1) of \(available.count): \(folder.name) · \(messages.count) found")
-                do {
-                    let found = try await Self.background {
-                        try IMAPSession.searchHeaders(account, password, mailbox: folder.name, role: folder.role ?? .other, criteria: accountCriteria,
-                                                      limit: attachmentQuery && !gmailAttachmentPreview ? nil : headerLimit)
-                    }
-                    if attachmentQuery && !gmailAttachmentPreview {
-                        for (messageIndex, message) in found.messages.enumerated() {
-                            progress?("Checking attachments in \(account.email) · \(messageIndex + 1) of \(found.messages.count) in \(folder.name)")
-                            do {
-                                let parsed = try await Self.background {
-                                    try IMAPSession.body(account, password, uid: message.uid, mailbox: message.mailbox, markRead: false)
-                                }
-                                if !parsed.attachments.isEmpty { messages.append(message); total += 1 }
-                            } catch {
-                                failures.append("\(account.email) / \(folder.name) UID \(message.uid): \(error.localizedDescription)")
+            do {
+                let available = try await agentFolders(account: account, selector: selector)
+                jobs += available.map { Job(account:account,password:password,folder:$0,criteria:accountCriteria,verifyAttachments:attachmentQuery && !gmailAttachmentPreview) }
+            } catch { setupFailures.append("\(account.email): \(error.localizedDescription)") }
+        }
+        var ordered = Array(repeating: Result(), count: jobs.count)
+        // Network work is bounded globally across accounts/folders. Assemble on
+        // MainActor in input order; completion order never changes result coverage.
+        for start in stride(from: 0, to: jobs.count, by: 4) {
+            if Task.isCancelled { setupFailures.append("Search cancelled before all folders completed."); break }
+            progress?("Searching folders \(start + 1)–\(min(start + 4, jobs.count)) of \(jobs.count)…")
+            await withTaskGroup(of: (Int, Result).self) { group in
+                for index in start..<min(start + 4, jobs.count) {
+                    let job = jobs[index]
+                    group.addTask {
+                        var result = Result()
+                        do {
+                            let found = try await Self.background {
+                                try IMAPSession.searchHeaders(job.account, job.password, mailbox: job.folder.name, role: job.folder.role ?? .other, criteria: job.criteria, limit: job.verifyAttachments ? nil : headerLimit)
                             }
-                        }
-                    } else {
-                        messages.append(contentsOf: found.messages)
-                        total += found.total
+                            if job.verifyAttachments {
+                                for message in found.messages {
+                                    if Task.isCancelled { result.failures.append("Attachment search cancelled."); break }
+                                    do {
+                                        let parsed = try await Self.background { try IMAPSession.body(job.account, job.password, uid: message.uid, mailbox: message.mailbox, markRead: false) }
+                                        if !parsed.attachments.isEmpty { result.messages.append(message); result.total += 1 }
+                                    } catch { result.failures.append("\(job.account.email) / \(job.folder.name) UID \(message.uid): \(error.localizedDescription)") }
+                                }
+                            } else { result.messages = found.messages; result.total = found.total }
+                        } catch { result.failures.append("\(job.account.email) / \(job.folder.name): \(error.localizedDescription)") }
+                        return (index,result)
                     }
-                } catch { failures.append("\(account.email) / \(folder.name): \(error.localizedDescription)") }
+                }
+                for await (index,result) in group { ordered[index] = result }
             }
         }
-        return (messages.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }, failures, total)
+        return (ordered.flatMap(\.messages).sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }, setupFailures + ordered.flatMap(\.failures), ordered.reduce(0) { $0 + $1.total })
     }
 
     func headerLine(_ m: MailMessage) -> String {
@@ -4669,6 +4676,7 @@ extension AppModel {
             var failed = 0
             var changed = 0
             let undoByID = Dictionary(plan.undoCandidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var affectedIDs: [String] = []
             var movedForUndo: [MailMessage] = []
             for group in plan.groups {
                 if Task.isCancelled { break }
@@ -4695,6 +4703,7 @@ extension AppModel {
                             failed += outcome.failed.count
                             let movedUIDs = Set(outcome.moved)
                             let movedIDs = Set(outcome.moved.map { "\(account.id.uuidString)-\(group.mailbox)-\($0)" })
+                            affectedIDs.append(contentsOf: movedIDs.sorted())
                             movedForUndo.append(contentsOf: movedIDs.compactMap { undoByID[$0] })
                             if var mailbox = cache[account.id]?[group.mailbox] {
                                 for uid in movedUIDs { mailbox.removeValue(forKey: uid) }
@@ -4727,7 +4736,7 @@ extension AppModel {
                 showActionNotice("Moved \(moved) message\(moved == 1 ? "" : "s") to \(plan.destinationRole.title)")
             }
             let unattempted = max(0, plan.count - moved - changed - failed)
-            return ToolOutcome(status: moved == plan.count ? .success : (moved == 0 ? .failed : .partial), evidence: [], coverage: .init(total: plan.count, returned: moved, bodiesRead: 0), affectedIDs: [], userMessage: "Move finished. Moved \(moved) of \(plan.count) messages to \(plan.destinationRole.title).\(changed > 0 ? " \(changed) had changed or disappeared before approval." : "")\(failed > 0 ? " \(failed) failed to move." : "")\(unattempted > 0 ? " \(unattempted) were not attempted after a failure or cancellation." : "")")
+            return ToolOutcome(status: moved == plan.count ? .success : (moved == 0 ? .failed : .partial), evidence: [], coverage: .init(total: plan.count, returned: moved, bodiesRead: 0), affectedIDs: affectedIDs, userMessage: "Move finished. Moved \(moved) of \(plan.count) messages to \(plan.destinationRole.title).\(changed > 0 ? " \(changed) had changed or disappeared before approval." : "")\(failed > 0 ? " \(failed) failed to move." : "")\(unattempted > 0 ? " \(unattempted) were not attempted after a failure or cancellation." : "")")
         case "set_follow_up_reminder":
             guard let m = agentMessage(str("id")), m.role == .sent else { return .refused("Choose a sent message in the selected account scope.") }
             let days = num("days") ?? 3
@@ -4780,16 +4789,33 @@ extension AppModel {
             let limit = Int(min(15, max(1, num("limit") ?? 10)))
             let thread = threadMessages(for: seed).filter { assistantScope.allows($0.accountID) }.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
             let slice = Array(thread.suffix(limit))
+            var texts = Array(repeating: "", count: slice.count)
+            var kinds = Array(repeating: ToolOutcome.Evidence.Kind.preview, count: slice.count)
+            for start in stride(from: 0, to: slice.count, by: 4) {
+                if Task.isCancelled { break }
+                progress?("Reading thread messages \(start + 1)–\(min(start + 4, slice.count)) of \(slice.count)…")
+                await withTaskGroup(of: (Int, String, ToolOutcome.Evidence.Kind).self) { group in
+                    for index in start..<min(start + 4, slice.count) {
+                        let msg = slice[index]
+                        group.addTask {
+                            if let raw = OfflineBodyStore.read(msg.id, accountID: msg.accountID), OfflineBodyStore.matches(raw, expectedMessageID: msg.messageID) {
+                                let parsed = MIME.parse(raw); return (index, parsed.text ?? MIME.stripTags(parsed.html ?? ""), .body)
+                            }
+                            do {
+                                let raw = try await self.downloadCalendarCandidate(msg)
+                                let parsed = MIME.parse(raw); return (index, parsed.text ?? MIME.stripTags(parsed.html ?? ""), .body)
+                            } catch { return (index, msg.preview, .preview) }
+                        }
+                    }
+                    for await (index,text,kind) in group { texts[index] = text; kinds[index] = kind }
+                }
+            }
             var parts: [String] = []; var evidence: [ToolOutcome.Evidence] = []; var previews: [String] = []
             var truncated = slice.count < thread.count
             for (index, msg) in slice.enumerated() {
-                progress?("Reading thread message \(index + 1) of \(slice.count)…")
-                let text: String; let kind: ToolOutcome.Evidence.Kind
-                if let raw = OfflineBodyStore.read(msg.id, accountID: msg.accountID), OfflineBodyStore.matches(raw, expectedMessageID: msg.messageID) {
-                    let parsed = MIME.parse(raw); text = parsed.text ?? MIME.stripTags(parsed.html ?? ""); kind = .body
-                } else if let raw = try? await downloadCalendarCandidate(msg) {
-                    let parsed = MIME.parse(raw); text = parsed.text ?? MIME.stripTags(parsed.html ?? ""); kind = .body
-                } else { text = msg.preview; kind = .preview; previews.append(msg.id) }
+                let kind = kinds[index]
+                let text = kind == .body ? texts[index] : msg.preview
+                if kind == .preview { previews.append(msg.id) }
                 let budget = max(1200, 14_000 / max(1, slice.count))
                 truncated = truncated || text.count > budget
                 evidence.append(.init(id: msg.id, kind: kind))
@@ -4805,14 +4831,14 @@ extension AppModel {
             if let raw = OfflineBodyStore.read(m.id, accountID: m.accountID), OfflineBodyStore.matches(raw, expectedMessageID: m.messageID) {
                 let parsed = MIME.parse(raw)
                 let text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
-                return .success("\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset")), evidence: [.init(id: m.id, kind: .body)], coverage: .init(total: 1, returned: 1, bodiesRead: 1, truncated: text.count > 8000))
+                return ToolOutcome(status: text.count > 8000 ? .partial : .success, evidence: [.init(id: m.id, kind: .body)], coverage: .init(total: 1, returned: 1, bodiesRead: 1, truncated: text.count > 8000), affectedIDs: [], userMessage: "\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset")))
             }
             guard account(m.accountID) != nil else { return .refused("That account is no longer connected.") }
             do {
                 let raw = try await downloadCalendarCandidate(m)
                 let parsed = MIME.parse(raw)
                 let text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
-                return .success("\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset")), evidence: [.init(id: m.id, kind: .body)], coverage: .init(total: 1, returned: 1, bodiesRead: 1, truncated: text.count > 8000))
+                return ToolOutcome(status: text.count > 8000 ? .partial : .success, evidence: [.init(id: m.id, kind: .body)], coverage: .init(total: 1, returned: 1, bodiesRead: 1, truncated: text.count > 8000), affectedIDs: [], userMessage: "\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset")))
             } catch {
                 return .failed("Could not read the message: \(error.localizedDescription)")
             }
@@ -4835,10 +4861,11 @@ extension AppModel {
             outgoing.body = replyBody
             outgoing.inReplyTo = String(m.messageID.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(300))
             let delay = max(1, MailDeliveryPreferences.undoSeconds)
+            let priorQueueIDs = Set(scheduled.map(\.id))
             if let error = enqueue(outgoing, at: Date().addingTimeInterval(TimeInterval(delay))) {
                 return .failed("Could not queue reply: \(error)")
             }
-            return .success("Approved reply queued for delivery in \(delay) seconds (with undo window). Use list_scheduled and cancel_scheduled to cancel while still queued.")
+            return .success("Approved reply queued for delivery in \(delay) seconds (with undo window). Use list_scheduled and cancel_scheduled to cancel while still queued.", affectedIDs: scheduled.filter { !priorQueueIDs.contains($0.id) }.map { $0.id.uuidString })
         case "compose_draft":
             var d = Draft()
             guard let selectedAccount = findAccount(email: str("account")) else { return .refused(agentAccountScope(str("account")).error ?? "Choose an account before composing.") }
@@ -4858,8 +4885,9 @@ extension AppModel {
             guard when > Date() else {
                 return .failed("Could not schedule: the requested time has passed. No email was scheduled or sent. Ask the user what new time to use, or whether to cancel.")
             }
+            let priorQueueIDs = Set(scheduled.map(\.id))
             if let err = enqueue(d, at: when) { return .failed("Could not schedule: \(err)") }
-            return .success("Scheduled to \(d.to) for \(when.formatted(date: .abbreviated, time: .shortened)).")
+            return .success("Scheduled to \(d.to) for \(when.formatted(date: .abbreviated, time: .shortened)).", affectedIDs: scheduled.filter { !priorQueueIDs.contains($0.id) }.map { $0.id.uuidString })
         case "move_message":
             guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope.") }
             guard let role = FolderRole(rawValue: str("to")), [.archive, .junk, .trash].contains(role),

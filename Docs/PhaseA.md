@@ -33,6 +33,36 @@ Native approval, exact-argument binding, scope and epoch checks remain in place.
 
 Tests: `assistant_outcome_driver.swift` exercises JSON round trips and status independent of text; `assistant_outcomes_test.py` invokes actual native dispatch against a disposable three-message server with an unavailable body; `AssistantWorkflowVerification` verifies the typed completed-action receipt after Stop. Real provider coverage remains unverified.
 
-## Remaining work
+Step 3 validation: warning-free release build (154.95s); full local regressions passed, including AssistantWorkflowVerification. The localization audit initially misclassified `agentRunText` as a SwiftUI `Text` constructor; its identifier boundary is now tested. The separate serial native-search fixture (`phase-a-search-baseline.json`) verifies 48 unique headers across two accounts and two folders before any search concurrency change.
 
-Step 4 measured bounded concurrency, LRU and optional model routing. No Phase A speed improvement is claimed yet.
+## Step 4: measured concurrency, cache and optional routing
+
+Thread bodies and server account/folder queries now run in batches of at most four child jobs per handler, preserving ordered assembly and explicit failures. Independent read-only tool calls already used bounded batches; that path now carries typed outcomes/evidence. Folder discovery and attachment verification within each folder remain sequential. No mutation tools are parallelized. Native tests cover a failed folder and exclude an unselected account. A new large-body fixture failed with `status=success, truncated=true`; clipped body pages now report `partial`. Queue and bulk-move receipts include known native affected IDs. PDF password wait is excluded from agent time.
+
+The 64-entry summary cache now evicts the least recently used entry. `assistant_cache_routing_driver.swift` exercises refresh-on-hit, eviction, replacement and zero capacity. In a deterministic 64-key churn workload, 63 reused-key misses with clear-all become 0 with LRU. This measures retained cache hits, not cloud response latency.
+
+The Model Routing setting is **off by default**. When enabled, planning/read-only rounds use the configured small tier. A malformed tool envelope or explicit `<escalate/>` confidence signal causes a sticky large-tier escalation for the rest of the turn. A round after a mutation uses the large tier. APIs retain their existing small defaults; CLI providers use the selected model unless a small model ID is configured. CLI argument tests prove the small override reaches the isolated process; existing isolation arguments and native approvals are unchanged. Deterministic workflow tests cover both escalation paths, continued small read-only rounds, and approval plus large synthesis after an unsent draft. These tests establish control flow, not real-model answer quality, so they do not justify enabling routing by default.
+
+### Before/after measurements
+
+Same loopback server, debug build, 10 samples/feature, scripted 5ms model rounds, cold bodies/warm headers. Values are agent p50 / p95 milliseconds; approval wait is excluded. Baseline and after JSON files retain raw samples/spans. Multi-account search uses two accounts × two folders × twelve headers and verifies 48 unique results. The original four-task baseline precedes privacy/typing changes; the extra search baseline follows typing and precedes parallel search. Small differences in unaffected features are noise, not optimization claims.
+
+| Task | Baseline p50 / p95 ms | After p50 / p95 ms | Delta p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Summarize 12-message thread | 583.09 / 638.57 | 209.60 / 213.58 | -64.1% / -66.6% |
+| Search + answer (local FTS) | 13.42 / 14.76 | 12.49 / 13.71 | -6.9% / -7.1% (noise) |
+| Inbox review | 179.98 / 185.64 | 179.56 / 183.65 | -0.2% / -1.1% (unchanged) |
+| Draft reply | 12.66 / 13.28 | 12.73 / 13.03 | +0.6% / -1.9% (unchanged) |
+| Two-account/two-folder server search | 154.06 / 157.02 | 54.96 / 56.62 | -64.3% / -63.9% |
+| Summary-cache repeated-key misses | 63 | 0 | 63 avoided misses; latency unmeasured |
+| Small-model routing | Unmeasured | Unmeasured | No speed/quality claim; default off |
+
+Artifacts: `Benchmarks/phase-a-after.json`, `Benchmarks/phase-a-search-baseline.json`, `Benchmarks/phase-a-search-after.json`. Reproduce the extra search workload with `python3 -B Tests/run_ackai_search_benchmark.py --iterations 10 --output /absolute/user-owned/directory/new-search.json`. Baseline is measured before the implementation; reproducing it requires the serial code at the step-3 commit. Never overwrite accepted results.
+
+Validation: warning-free release build (129.66s) and full `Tests/local_regressions.py` passed with the new native outcome/search fixtures, small-tier workflow cases, CLI argument override tests and cache/routing policy tests. Native approvals remain required.
+
+### Unmeasured and Phase B
+
+Real-provider TTFT/completion latency, small-model factual quality, production network variability, manual consent/settings UX, UI render latency, and cloud cost changes remain unmeasured. No real mailbox or AI service was used. Phase A does not add provider-native function schemas, durable resumable workflows or automatic background actions.
+
+Proposed Phase B order: (1) provider-native tool schemas with the same native validation and approval boundary plus provider contract/eval fixtures; (2) durable workflow checkpoints and idempotent receipts before resuming multi-step mutations; (3) wire dormant proactive features individually behind explicit consent, scope/budgets and evaluations. No new automatic execution is enabled here.

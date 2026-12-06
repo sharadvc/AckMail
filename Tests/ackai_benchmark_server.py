@@ -15,6 +15,8 @@ class Handler(socketserver.StreamRequestHandler):
             if upper.startswith('CAPABILITY'):
                 send('* CAPABILITY IMAP4rev1 UIDPLUS\r\n')
             elif upper.startswith(('SELECT', 'EXAMINE')):
+                if any(name.upper() in upper for name in getattr(self.server, 'failed_mailboxes', set())):
+                    send(tag+' NO folder unavailable\r\n');continue
                 send(f'* {getattr(self.server, "message_count", 12)} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n')
             elif upper.startswith('UID SEARCH'):
                 if 'MESSAGE-ID' in upper:
@@ -32,7 +34,7 @@ class Handler(socketserver.StreamRequestHandler):
                         time.sleep(0.015)
                         if uid in getattr(self.server, 'failed_body_uids', set()):
                             send(tag+' NO body unavailable\r\n');break
-                        body=(headers+'Fixture invoice details.').encode()
+                        body=(headers+('Fixture invoice details. '*500 if uid in getattr(self.server,'large_body_uids',set()) else 'Fixture invoice details.')).encode()
                         send(f'* {uid} FETCH (UID {uid} BODY[] {{{len(body)}}}\r\n');send(body);send(')\r\n')
                     else:
                         data=headers.encode()
@@ -43,6 +45,10 @@ class Handler(socketserver.StreamRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
     daemon_threads=True
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)): return
+        super().handle_error(request,client_address)
 if __name__=='__main__':
     import sys
     Server(('127.0.0.1',int(sys.argv[1])),Handler).serve_forever()

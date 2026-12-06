@@ -87,8 +87,9 @@ extension AppModel {
             if let error = request.validation(accounts: accounts) { return .failed("Could not queue: \(error)") }
             var outgoing = Draft(); outgoing.accountID = account.id; outgoing.to = request.to; outgoing.subject = request.subject; outgoing.body = request.body
             let delay = max(1, MailDeliveryPreferences.undoSeconds)
+            let priorQueueIDs = Set(scheduled.map(\.id))
             if let error = enqueue(outgoing, at: Date().addingTimeInterval(TimeInterval(delay))) { return .failed("Could not queue: \(error)") }
-            return .success("Approved email queued for delivery in \(delay) seconds. It has not yet been accepted by the provider. Use list_scheduled and cancel_scheduled to cancel while still queued.")
+            return .success("Approved email queued for delivery in \(delay) seconds. It has not yet been accepted by the provider. Use list_scheduled and cancel_scheduled to cancel while still queued.", affectedIDs: scheduled.filter { !priorQueueIDs.contains($0.id) }.map { $0.id.uuidString })
         case "cancel_scheduled":
             guard let item = queue.first(where: { $0.id.uuidString == str("id") }) else { return .refused("No scheduled email in the selected account scope.") }
             actionError = nil; cancelScheduled(item)

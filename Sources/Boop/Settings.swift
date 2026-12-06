@@ -754,6 +754,8 @@ struct SettingsView: View {
 
 private struct AssistantSettingsView: View {
     @ObservedObject var model: AppModel
+    @AppStorage("ackmail.aiSmallPlanning") private var smallPlanning = false
+    @State private var smallModels = UserDefaults.standard.dictionary(forKey: "aiSmallModels") as? [String: String] ?? [:]
     @State private var testing = false
     @State private var testResult = ""
     @State private var historyCleared = false
@@ -790,6 +792,19 @@ private struct AssistantSettingsView: View {
                             .lineLimit(2)
                     }
                     Spacer()
+                }
+            }
+
+            SettingsCard(title: "Model Routing", subtitle: "Optional small-model planning; real-provider answer quality is not yet benchmarked. Native approvals still apply.") {
+                SettingsToggleRow(title: "Use a small model for planning and read-only rounds", subtitle: "Escalates to the selected large model on malformed tool output or an explicit confidence fallback. Off by default.", isOn: $smallPlanning)
+                if smallPlanning, let engine = model.aiEngine ?? Assistant.preferred {
+                    TextField("Small model ID (optional)", text: Binding(
+                        get: { smallModels[engine.rawValue] ?? "" },
+                        set: { smallModels[engine.rawValue] = $0; UserDefaults.standard.set(smallModels,forKey:"aiSmallModels") }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    Text("APIs use their small-model default. CLI providers keep the selected model unless a small model ID is configured.")
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
                 }
             }
 

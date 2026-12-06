@@ -618,6 +618,8 @@ final class ChatModel: ObservableObject {
 
     func requestPDFPassword(for name: String) async -> String? {
         guard pdfPasswordContinuation == nil else { return nil }
+        let trace = AssistantTurnInstrumentation.current; let start = trace?.begin()
+        defer { if let trace, let start { trace.end(.approval, since: start) } }
         passwordPDFName = name
         return await withCheckedContinuation { pdfPasswordContinuation = $0 }
     }
@@ -629,8 +631,11 @@ final class ChatModel: ObservableObject {
         continuation?.resume(returning: password)
     }
 
+    var completionTierObserver: ((Assistant.ModelTier) -> Void)?
+
     private func run(runID: UUID) async {
         guard let model else { return }
+        var routing = AssistantRoundRouting(enabled: UserDefaults.standard.bool(forKey: "ackmail.aiSmallPlanning"))
         // A plan is held in memory and cannot be resumed after a restart. Only rebuild
         // when the immediately preceding assistant turn was specifically asking about
         // a move plan prepared in that same previous turn (never hijack unrelated "yes").
@@ -846,8 +851,11 @@ final class ChatModel: ObservableObject {
                     self.streamingText = snapshot
                 }
             }
+            let tier: Assistant.ModelTier = routing.useSmall ? .small : .large
+            let routingNote = routing.useSmall ? "\nSmall planning/read-only round: if the request or evidence exceeds your confidence, return exactly <escalate/> with no tool calls. Never guess or broaden the request. Native tool results are JSON with explicit status, evidence and coverage; partial/refused/failed outcomes must not be presented as completed success." : ""
             let reply: String
             do {
+                if AppModel.testingStoreDirectory != nil { completionTierObserver?(tier) }
                 if let completionFixture {
                     let span = turnTrace?.begin()
                     defer { if let trace = turnTrace, let span { trace.end(.model, since: span) } }
@@ -857,8 +865,8 @@ final class ChatModel: ObservableObject {
                     bundle.userPayload,
                     engine: model.aiEngine,
                     purpose: "chat",
-                    tier: .large,
-                    systemPrefix: bundle.systemPrefix,
+                    tier: tier,
+                    systemPrefix: bundle.systemPrefix + routingNote,
                     promptBreakdown: bundle.breakdown,
                     onToken: { chunk in
                         coalescer.append(chunk, onFlush: flushStream)
@@ -887,6 +895,11 @@ final class ChatModel: ObservableObject {
                 lines.append(Line(role: .system, text: "Stopped at the request tool, time or context budget. No tools from the last response were executed."))
                 return
             }
+            if calls.isEmpty, routing.useSmall, reply.trimmingCharacters(in: .whitespacesAndNewlines) == "<escalate/>" {
+                routing.escalate()
+                transcript.append("System: Reassess this request with the large model using the existing evidence and unchanged native permissions. Do not repeat completed actions.")
+                continue
+            }
             guard !calls.isEmpty else {
                 let wantsSchedule = Self.requestsNewSchedule(lines.last(where: { $0.role == .user })?.text ?? "")
                 if wantsSchedule, !reviewedScheduleThisTurn {
@@ -913,9 +926,10 @@ final class ChatModel: ObservableObject {
                     transcript.append("System: You already have the mail results needed for this request. Your last response was only a progress acknowledgement, not the answer. Do not make another promise or request more time. Reply now with the complete, concise final answer grounded in the retrieved mail. Cite the relevant messages and state any partial coverage or uncertainty.")
                     continue
                 }
-                let malformedCall = reply.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<tool")
+                let malformedCall = reply.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<tool") || (routing.useSmall && reply.contains("<tool"))
                 if malformedCall {
                     if !retriedToolProtocol {
+                        routing.escalate()
                         retriedToolProtocol = true
                         transcript.append("System: The tool envelope was malformed. Correct only the intended tool syntax or answer directly. Do not broaden the request or retry refused actions.")
                         continue
@@ -927,6 +941,7 @@ final class ChatModel: ObservableObject {
                 transcript.append("Assistant: \(reply)")
                 return
             }
+            routing.observe(readOnly: calls.allSatisfy { AssistantCapabilities.readOnly.contains($0.name) })
             if let refusal = calls.compactMap({ model.agentRequestRefusal($0.name, $0.args) }).first {
                 for call in calls { lines.append(Line(role: .tool, text: call.raw, tool: call.name)) }
                 for index in (lines.count - calls.count)..<lines.count { lines[index].result = refusal; lines[index].outcome = .refused(refusal) }

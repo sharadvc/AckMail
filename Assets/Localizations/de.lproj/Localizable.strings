@@ -1820,5 +1820,17 @@ in einer Minute bereit.</string>
 	<string>Anstehende Einladungen</string>
 	<key>Reset AI provider consent</key>
 	<string>KI-Anbieterzustimmung zurücksetzen</string>
+	<key>Model Routing</key>
+	<string>Modellauswahl</string>
+	<key>Optional small-model planning; real-provider answer quality is not yet benchmarked. Native approvals still apply.</key>
+	<string>Optionale Planung mit einem kleinen Modell; die Antwortqualität echter Anbieter wurde noch nicht gemessen. Native Bestätigungen bleiben erforderlich.</string>
+	<key>Use a small model for planning and read-only rounds</key>
+	<string>Kleines Modell für Planung und reine Lesevorgänge verwenden</string>
+	<key>Escalates to the selected large model on malformed tool output or an explicit confidence fallback. Off by default.</key>
+	<string>Wechselt bei ungültigen Werkzeugausgaben oder ausdrücklich gemeldeter Unsicherheit zum gewählten großen Modell. Standardmäßig aus.</string>
+	<key>Small model ID (optional)</key>
+	<string>Kennung des kleinen Modells (optional)</string>
+	<key>APIs use their small-model default. CLI providers keep the selected model unless a small model ID is configured.</key>
+	<string>APIs verwenden ihr kleines Standardmodell. CLI-Anbieter behalten das gewählte Modell bei, sofern keine kleine Modellkennung eingestellt ist.</string>
 </dict>
 </plist>

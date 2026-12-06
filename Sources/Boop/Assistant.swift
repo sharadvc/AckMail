@@ -113,8 +113,8 @@ enum Assistant {
             default: return model
             }
         }
-        func arguments(_ prompt: String, outputFile: String? = nil) -> [String] {
-            let m = model.map { [$0] } ?? []
+        func arguments(_ prompt: String, outputFile: String? = nil, modelOverride: String? = nil) -> [String] {
+            let m = (modelOverride ?? model).map { [$0] } ?? []
             switch self {
             // Boop runs its own tool loop, so the CLI needs no tools, MCP servers, plugins or saved sessions.
             // That cuts a few seconds of start-up per call. --bare is not used because it drops login.
@@ -394,7 +394,7 @@ enum Assistant {
                 onToken: onToken
             )
         }
-        return try await runCLI(prompt, engine: e, executable: exe, environment: childEnvironment, timeout: timeout)
+        return try await runCLI(prompt, engine: e, executable: exe, environment: childEnvironment, timeout: timeout, modelOverride: e.model(for: tier))
     }
 
     private final class CLIRequestState: @unchecked Sendable {
@@ -449,7 +449,7 @@ enum Assistant {
     }
 
     private static func runCLI(_ prompt: String, engine e: Engine, executable exe: String,
-                               environment childEnvironment: [String: String], timeout: TimeInterval) async throws -> String {
+                               environment childEnvironment: [String: String], timeout: TimeInterval, modelOverride: String? = nil) async throws -> String {
         let state = CLIRequestState()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
@@ -465,7 +465,7 @@ enum Assistant {
                     }
                     // Keep mail content out of process arguments for all CLI providers.
                     // Codex requires `-`; Claude reads a piped prompt without an argument.
-                    p.arguments = e.arguments(e == .codex ? "-" : "", outputFile: finalMessageURL?.path)
+                    p.arguments = e.arguments(e == .codex ? "-" : "", outputFile: finalMessageURL?.path, modelOverride: modelOverride)
                     p.environment = childEnvironment
                     let out = Pipe(), err = Pipe()
                     p.standardOutput = out

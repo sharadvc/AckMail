@@ -1,0 +1,25 @@
+{
+  "samplesMs": [
+    53.95324999699369,
+    51.962000001367414,
+    53.74162500083912,
+    55.65141666738782,
+    56.617624999489635,
+    53.64283333256026,
+    55.64874999981839,
+    55.99637500199606,
+    54.963416667305864,
+    55.05270833236864
+  ],
+  "p50Ms": 54.963416667305864,
+  "p95Ms": 56.617624999489635,
+  "kind": "synthetic native search; 2 accounts x 2 folders x 12 headers; loopback 5ms command delay",
+  "environment": {
+    "architecture": "arm64",
+    "os": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+    "build": "debug",
+    "sourceBase": "6dc4cacd57dfe593e83934cb0ea9b55724e4c1c8",
+    "sourceState": "Phase A step 4 bounded concurrency, typed outcomes and LRU; scripted inference",
+    "percentile": "nearest rank; N=10 per feature"
+  }
+}

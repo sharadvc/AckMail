@@ -38,6 +38,9 @@ static func main() {
    else { precondition(!codex.contains("-m")) }
   }
  }
+ precondition(Assistant.Engine.claude.arguments("fixture", modelOverride: "small-fixture").prefix(2) == ["--model", "small-fixture"])
+ let smallCodex = Assistant.Engine.codex.arguments("fixture", modelOverride: "small-fixture")
+ precondition(smallCodex[smallCodex.firstIndex(of: "-m")! + 1] == "small-fixture")
  print("CLI argument order, model selection, isolation and stdin/output markers passed")
 }
 }

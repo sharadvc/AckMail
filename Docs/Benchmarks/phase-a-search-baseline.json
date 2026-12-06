@@ -1,1 +1,25 @@
-{"samplesMs":[153.96458333270857,150.5915833331528,149.69012499932433,154.05766666663112,156.59058333403664,155.7857083316776,151.69004166455125,155.2646249983809,157.02462500121328,155.08016666717594],"p50Ms":154.05766666663112,"p95Ms":157.02462500121328,"kind":"synthetic native search; 2 accounts x 2 folders x 12 headers; loopback 5ms command delay"}
+{
+  "samplesMs": [
+    153.96458333270857,
+    150.5915833331528,
+    149.69012499932433,
+    154.05766666663112,
+    156.59058333403664,
+    155.7857083316776,
+    151.69004166455125,
+    155.2646249983809,
+    157.02462500121328,
+    155.08016666717594
+  ],
+  "p50Ms": 154.05766666663112,
+  "p95Ms": 157.02462500121328,
+  "kind": "synthetic native search; 2 accounts x 2 folders x 12 headers; loopback 5ms command delay",
+  "environment": {
+    "architecture": "arm64",
+    "os": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+    "build": "debug",
+    "sourceBase": "6dc4cacd57dfe593e83934cb0ea9b55724e4c1c8",
+    "sourceState": "Phase A step 3 serial native search, before bounded concurrency",
+    "percentile": "nearest rank; N=10"
+  }
+}
