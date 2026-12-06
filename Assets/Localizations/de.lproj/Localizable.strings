@@ -1832,5 +1832,7 @@ in einer Minute bereit.</string>
 	<string>Kennung des kleinen Modells (optional)</string>
 	<key>APIs use their small-model default. CLI providers keep the selected model unless a small model ID is configured.</key>
 	<string>APIs verwenden ihr kleines Standardmodell. CLI-Anbieter behalten das gewählte Modell bei, sofern keine kleine Modellkennung eingestellt ist.</string>
+<key>Debug prompt capture (15 minutes)</key><string>Debug-Prompterfassung (15 Minuten)</string>
+<key>Off by default. Captures sensitive prompts in memory only; expires automatically and clears when disabled.</key><string>Standardmäßig aus. Erfasst sensible Prompts nur im Arbeitsspeicher; läuft automatisch ab und wird beim Ausschalten gelöscht.</string>
 </dict>
 </plist>

@@ -407,6 +407,20 @@ enum Main {
             dispatchMain()
         }
         #if DEBUG
+        if CommandLine.arguments.contains("--ackai-eval-selftest") {
+            Task { @MainActor in
+                do { try await AssistantLiveEvals.selfTest(); exit(0) }
+                catch { print("Eval pipeline failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
+            }
+            dispatchMain()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--ackai-provider-consent") {
+            guard CommandLine.arguments.count > index + 1,
+                  let engine = Assistant.Engine(rawValue: CommandLine.arguments[index + 1]) else { print("A valid provider is required."); exit(2) }
+            AIConsentStore.grantConsent(for: engine)
+            print("Explicit provider consent saved for \(engine.rawValue)"); return
+        }
+        if CommandLine.arguments.contains("--ackai-live-status") { AssistantBenchmark.liveStatus(); return }
         if let index = CommandLine.arguments.firstIndex(where: { ["--ackai-bench", "--ackai-search-bench"].contains($0) }) {
             guard CommandLine.arguments.count > index + 3 else { print("Usage: --ackai-bench N PORT OUTPUT.json"); exit(2) }
             let count = Int(CommandLine.arguments[index + 1]) ?? 0

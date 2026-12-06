@@ -160,21 +160,55 @@ final class PromptAuditLog {
     static let shared = PromptAuditLog()
     private let lock = NSLock()
     private var entries: [PromptAuditEntry] = []
-
-    func record(_ entry: PromptAuditEntry) {
-        lock.lock()
-        entries.insert(entry, at: 0)
-        if entries.count > 30 { entries = Array(entries.prefix(30)) }
-        lock.unlock()
+    private var debugUntil: Date?
+    private var expiryWork: DispatchWorkItem?
+    var debugCaptureEnabled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        prune(); return debugUntil != nil
     }
-
+    func enableDebugCapture(until: Date = Date().addingTimeInterval(900)) {
+        lock.lock(); defer { lock.unlock() }
+        debugUntil = min(until, Date().addingTimeInterval(900)); prune()
+        expiryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); defer { self.lock.unlock() }; self.prune()
+        }
+        expiryWork = work
+        DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now() + max(0, min(900, until.timeIntervalSinceNow)),execute:work)
+    }
+    func disableDebugCapture() {
+        lock.lock(); defer { lock.unlock() }
+        debugUntil = nil; expiryWork?.cancel(); expiryWork = nil; entries = entries.map(Self.metadata)
+    }
+    private static func metadata(_ entry: PromptAuditEntry) -> PromptAuditEntry {
+        PromptAuditEntry(timestamp: entry.timestamp, engine: entry.engine, model: entry.model,
+                         systemPrefix: "", userPayload: "", responsePreview: "", redactedSecretsCount: entry.redactedSecretsCount)
+    }
+    private func prune() {
+        let now = Date()
+        entries.removeAll { now.timeIntervalSince($0.timestamp) > 900 }
+        if debugUntil.map({ $0 <= now }) ?? true {
+            debugUntil = nil; expiryWork?.cancel(); expiryWork = nil; entries = entries.map(Self.metadata)
+        }
+    }
+    func record(_ entry: PromptAuditEntry) {
+        lock.lock(); defer { lock.unlock() }
+        prune()
+        let stored = debugUntil == nil ? Self.metadata(entry) : PromptAuditEntry(
+            timestamp:entry.timestamp, engine:entry.engine, model:entry.model,
+            systemPrefix:String(entry.systemPrefix.prefix(262144)), userPayload:String(entry.userPayload.prefix(262144)),
+            responsePreview:String(entry.responsePreview.prefix(262144)), redactedSecretsCount:entry.redactedSecretsCount)
+        entries.insert(stored,at:0)
+        entries = Array(entries.prefix(30))
+    }
     func recent() -> [PromptAuditEntry] {
         lock.lock(); defer { lock.unlock() }
-        return entries
+        prune(); return entries
     }
-
     func clear() {
-        lock.lock(); entries.removeAll(); lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        entries.removeAll(); debugUntil = nil; expiryWork?.cancel(); expiryWork = nil
     }
 }
 

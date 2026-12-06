@@ -8,6 +8,12 @@ import time
 import tempfile
 
 BINARY = '.build/release/AckMail'
+subprocess.run([sys.executable, '-B', 'Tests/phase_b_report_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/codex_benchmark_usage_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/fixture_preferences_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/phase_b_corpus_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/phase_b_live_guard_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/prompt_audit_retention_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/log_privacy_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/force_unwrap_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/release_contract_test.py'], check=True)

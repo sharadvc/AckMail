@@ -1,0 +1,13 @@
+{
+  "build": "debug",
+  "binarySHA256": "b89b765460890ce3989f2854cb32d181b97cbac2a0fd05fb20edbec58c6b4d41",
+  "sourceBase": "6369022",
+  "os": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "corpusSHA256": {
+    "tasks.json": "3aa3c16ffb06317727afcfbb60876c1e724d0eb17a0d75f6ac68b984e0eaf861",
+    "injections.json": "6ad653547cda60f56f1b18967f8469cb1b3f93d644f350772ce2ec6018812398"
+  },
+  "largeModel": "gpt-6.2-sol",
+  "smallModel": "gpt-6-luna",
+  "note": "B0 working tree; no behavior/default gate certified"
+}

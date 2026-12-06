@@ -631,6 +631,9 @@ final class ChatModel: ObservableObject {
         continuation?.resume(returning: password)
     }
 
+    #if DEBUG
+    var fixtureResponseObserver: ((String) -> Void)?
+    #endif
     var completionTierObserver: ((Assistant.ModelTier) -> Void)?
 
     private func run(runID: UUID) async {
@@ -889,6 +892,9 @@ final class ChatModel: ObservableObject {
             coalescer.finish()
             guard isCurrentRun(runID) else { return }
             streamingText = ""
+            #if DEBUG
+            if AppModel.testingStoreDirectory != nil { fixtureResponseObserver?(reply) }
+            #endif
             let calls = Self.parseTools(reply)
             guard turnBudget.reserve(calls: calls.count, bytes: transcript.reduce(0, { $0 + $1.utf8.count }),
                                      now: ProcessInfo.processInfo.systemUptime) else {

@@ -315,13 +315,22 @@ enum Assistant {
                 cb(chunk)
             }
         }
+        #if DEBUG
+        let benchmarkUsage = selected == .codex && ProcessInfo.processInfo.environment["BOOP_ACKAI_LIVE_BENCH"] == "1" ? CodexBenchmarkUsage() : nil
+        #endif
         var lastError: Error?
         for attempt in 0..<2 {
             do {
                 try Task.checkCancellation()
                 let roundStart = trace?.begin()
                 defer { if let trace, let roundStart { trace.end(.model, since: roundStart) } }
+                #if DEBUG
+                let result = try await CodexBenchmarkUsage.$current.withValue(benchmarkUsage) {
+                    try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
+                }
+                #else
                 let result = try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
+                #endif
                 try Task.checkCancellation()
                 if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
                 let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
@@ -329,12 +338,19 @@ enum Assistant {
                 let tokensOut = AIUsageTracker.estimateTokens(result)
                 let toolCalls = result.components(separatedBy: "<tool ").count - 1
                 let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
-                AIUsageTracker.shared.record(AICallRecord(
+                let usageRecordBase = AICallRecord(
                     id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
                     purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds, totalMs: elapsedMs,
                     tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
                     estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
-                ))
+                )
+                #if DEBUG
+                var usageRecord = usageRecordBase
+                usageRecord.reportedUsage = benchmarkUsage?.snapshot
+                #else
+                let usageRecord = usageRecordBase
+                #endif
+                AIUsageTracker.shared.record(usageRecord)
                 PromptAuditLog.shared.record(PromptAuditEntry(
                     timestamp: Date(), engine: engineName, model: modelName,
                     systemPrefix: systemPrefix ?? "", userPayload: safePrompt,
@@ -359,12 +375,19 @@ enum Assistant {
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         PerfTelemetry.shared.endInterval("AICall", signpost)
         let errText = lastError?.localizedDescription ?? "Unknown AI error"
-        AIUsageTracker.shared.record(AICallRecord(
+        let usageRecordBase = AICallRecord(
             id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
             purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds, totalMs: elapsedMs,
             tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
             estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
-        ))
+        )
+        #if DEBUG
+        var usageRecord = usageRecordBase
+        usageRecord.reportedUsage = benchmarkUsage?.snapshot
+        #else
+        let usageRecord = usageRecordBase
+        #endif
+        AIUsageTracker.shared.record(usageRecord)
         let notice = AssistantProviderNotice.parse(errText)
         await AssistantProviderStatus.shared.record(selected, notice: notice)
         throw AIError.failed(notice.message)
@@ -451,6 +474,9 @@ enum Assistant {
     private static func runCLI(_ prompt: String, engine e: Engine, executable exe: String,
                                environment childEnvironment: [String: String], timeout: TimeInterval, modelOverride: String? = nil) async throws -> String {
         let state = CLIRequestState()
+        #if DEBUG
+        let benchmarkUsage = CodexBenchmarkUsage.current
+        #endif
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
                 guard state.install(cont) else { return }
@@ -466,6 +492,9 @@ enum Assistant {
                     // Keep mail content out of process arguments for all CLI providers.
                     // Codex requires `-`; Claude reads a piped prompt without an argument.
                     p.arguments = e.arguments(e == .codex ? "-" : "", outputFile: finalMessageURL?.path, modelOverride: modelOverride)
+                    #if DEBUG
+                    if e == .codex, benchmarkUsage != nil { p.arguments?.append("--json") }
+                    #endif
                     p.environment = childEnvironment
                     let out = Pipe(), err = Pipe()
                     p.standardOutput = out
@@ -514,6 +543,9 @@ enum Assistant {
                     limit.cancel()
                     let errData = stderr.data
                     let stdout = String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    #if DEBUG
+                    if e == .codex, !output.exceeded { benchmarkUsage?.ingest(stdout) }
+                    #endif
                     let fileSize = finalMessageURL.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0
                     let oversizedFile = fileSize > 2 * 1024 * 1024
                     let finalMessage = oversizedFile ? nil : finalMessageURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }

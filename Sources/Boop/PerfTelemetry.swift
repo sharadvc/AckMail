@@ -34,6 +34,9 @@ struct AICallRecord: Codable, Identifiable, Equatable {
     let promptBreakdown: PromptSectionBreakdown?
     let succeeded: Bool
     let error: String?
+    #if DEBUG
+    var reportedUsage: CodexBenchmarkUsage.Tokens? = nil
+    #endif
 }
 
 /// Daily aggregated totals per engine.

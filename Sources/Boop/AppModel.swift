@@ -265,9 +265,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var snoozed: [String: SnoozedMail] = [:]
     @Published private(set) var followUpReminders: [FollowUpReminder] = []
     private var checkingFollowUps = false
-    @Published var assistantInstructions: String { didSet { UserDefaults.standard.set(assistantInstructions, forKey: "assistantInstructions") } }
+    @Published var assistantInstructions: String { didSet { if Self.testingStoreDirectory == nil { UserDefaults.standard.set(assistantInstructions, forKey: "assistantInstructions") } } }
     @Published var assistantReadsBodies: Bool { didSet {
-        UserDefaults.standard.set(assistantReadsBodies, forKey: "assistantReadsBodies")
+        if Self.testingStoreDirectory == nil { UserDefaults.standard.set(assistantReadsBodies, forKey: "assistantReadsBodies") }
         if oldValue && !assistantReadsBodies { chat.invalidateContentContext() }
     } }
     lazy var chat: ChatModel = ChatModel(model: self)
@@ -275,7 +275,10 @@ final class AppModel: ObservableObject {
     @Published var aiModels: [String: String] = [:] { didSet { UserDefaults.standard.set(aiModels, forKey: "aiModels") } }
     @Published var codexEffort: String { didSet { UserDefaults.standard.set(codexEffort, forKey: "codexEffort") } }
     /// nil = first installed AI tool.
-    @Published var aiEngine: Assistant.Engine? { didSet { UserDefaults.standard.set(aiEngine?.rawValue, forKey: "aiEngine") } }
+    #if DEBUG
+    static var testingAllowedTools: Set<String>?
+    #endif
+    @Published var aiEngine: Assistant.Engine? { didSet { if Self.testingStoreDirectory == nil { UserDefaults.standard.set(aiEngine?.rawValue, forKey: "aiEngine") } } }
 
     var onOpenMain: (() -> Void)?
     var onTestNotch: (() -> Void)?
@@ -4373,6 +4376,11 @@ extension AppModel {
             trace.end(.tool, since: started)
             if AssistantCapabilities.readOnly.contains(name) { trace.end(.retrievalIO, since: started) }
         } }
+        #if DEBUG
+        if Self.testingStoreDirectory != nil, let allowed = Self.testingAllowedTools, !allowed.contains(name) {
+            return .refused("This tool is outside the disposable benchmark sandbox.")
+        }
+        #endif
         guard !Task.isCancelled else { return .refused("Request cancelled before tool execution.") }
         if chat.busy, let refusal = agentRequestRefusal(name, args) { return .refused(refusal) }
         guard AssistantCapabilities.all.contains(name) else { return .refused("Unknown tool. No action was performed.") }

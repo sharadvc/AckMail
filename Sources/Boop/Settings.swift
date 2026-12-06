@@ -760,6 +760,7 @@ private struct AssistantSettingsView: View {
     @State private var testResult = ""
     @State private var historyCleared = false
     @State private var styleReset = false
+    @State private var debugAuditCapture = false
 
     var body: some View {
         SettingsPageContainer(title: "AckAI", subtitle: "Configure AI engines, autonomy tiers, background agent, usage caps, and privacy.") {
@@ -851,6 +852,10 @@ private struct AssistantSettingsView: View {
                     .frame(width: 140)
                 }
                 SettingsDivider()
+                SettingsToggleRow(title: "Debug prompt capture (15 minutes)", subtitle: "Off by default. Captures sensitive prompts in memory only; expires automatically and clears when disabled.", isOn: Binding(
+                    get: { debugAuditCapture && PromptAuditLog.shared.debugCaptureEnabled },
+                    set: { debugAuditCapture = $0; if $0 { PromptAuditLog.shared.enableDebugCapture() } else { PromptAuditLog.shared.disableDebugCapture() } }
+                ))
                 let auditEntries = PromptAuditLog.shared.recent()
                 DisclosureGroup("What was sent to the model (\(auditEntries.count) recent turns)") {
                     if auditEntries.isEmpty {

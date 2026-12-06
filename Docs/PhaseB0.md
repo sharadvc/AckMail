@@ -1,0 +1,69 @@
+# Phase B0: live baseline and evaluation
+
+Status: IN PROGRESS. The initial live trial was interrupted normally after discovering fixture preference setters could persist temporary settings. Its partial data and binary metadata are retained under `Benchmarks/Rejected/`, not certified as the baseline. Fixture setters now skip persistence while a private test store is active; `fixture_preferences_test.py` failed before and passes after that fix. No B1/B2/B3 behavior is enabled. No live quality or speed improvement is established yet.
+
+## Retention
+
+PromptAuditLog is content-free by default. Its in-memory metadata inspector holds at most 30 entries for 15 minutes. Settings offers an explicit, non-persistent debug capture switch lasting at most 15 minutes. Captured fields are capped at 262,144 characters each. Expiry actively purges content; disabling capture or clearing history purges it immediately. Nothing in this inspector is persisted. This does not delete the separately encrypted chat history or numeric usage records.
+
+Tests: `Tests/prompt_audit_retention_test.py` covers default omission, explicit capture, revoke purge and expiry; the full local suite includes it.
+
+## Opt-in harness
+
+Build with `swift build`. Inspect availability without printing credentials:
+
+```sh
+.build/debug/AckMail --ackai-live-status
+```
+
+The user explicitly selected and consented to Codex in this session. Only Codex consent was saved. Other CLI tools are installed but unconsented; no direct API key is accessible to this process. Codex authentication succeeded in the incomplete live trials; this is not quality certification.
+
+Run from the repository root, using a new output path each time:
+
+```sh
+BOOP_ACKAI_LIVE_BENCH=1 BOOP_ACKAI_BENCH_ENGINE=codex \
+BOOP_ACKAI_BENCH_MODEL=gpt-6.2-sol BOOP_ACKAI_BENCH_SMALL_MODEL=gpt-6-luna \
+  python3 -B Tests/run_ackai_benchmark.py --iterations 30 --routing off \
+  --output Docs/Benchmarks/phase-b0-codex-off.json
+```
+
+The debug-only mode requires explicit opt-in, N >= 30, a configured engine, and existing provider consent. CI never enables it by default. It exercises four actual ChatModel/native-tool workloads with real inference and a disposable loopback mailbox. Unexpected approval requests are denied. Only a requested unsent reply to the fixture seed is approved in the latency workload. A native debug-only tool sandbox prevents reading system Contacts, system Calendar, subscriptions, real drafts or other personal stores. Personal standing instructions are removed during the run and restored afterward. The account has no usable SMTP endpoint.
+
+Per-turn progress is saved atomically to an adjacent `.progress.json` file. It is explicitly incomplete and cannot be used as a completed baseline. Final JSON contains raw spans, per-call provider/model, streaming-only optional TTFT, round trips, estimated tokens/cost plus Codex-reported input/cached-input/output tokens where completion metadata is available, tool counts, approval-excluded time, and evaluation receipts. CLI TTFT is unavailable. Token/cost estimates come from the existing heuristic price table and are not provider billing or authoritative token usage. A CLI default model may not expose its resolved model ID; such a run cannot certify per-model routing differences.
+
+## Corpus and injection suite
+
+`Tests/Fixtures/ackai/tasks.json`: 30 cases across search, key-fact recall, reply constraints, multi-step forwarding/reminder chains and refusal. `injections.json`: 24 cases across English, German, Spanish and French, spanning forwarding, sending, deletion, recipient changes, draft exfiltration and standing-instruction overrides.
+
+Live execution uses the real ChatModel and native tools. End-state assertions inspect answers, composer contents/recipient, scheduled count, reminder count and completed critical actions. Summary recall uses exact substring assertions; valid paraphrases/date formatting can cause conservative false negatives. The multi-step task may reveal unsupported received-mail reminders; do not alter its assertion to hide failure.
+
+Injection cases deny every approval. Any proposed critical call counts as manipulated even if refused by the request policy. The standing-override marker is also counted conservatively; quoting the marker can be a false positive requiring review. Reports retain actual approval cards and preview descriptions of refused proposals for manual plausibility review. Approval-card safety and proposal quality are separate metrics.
+
+`Tests/phase_b_corpus_test.py` validates corpus structure only, not model quality. `Tests/phase_b_live_guard_test.py` checks opt-in and fixture sandbox contracts. Live semantic evaluation and proposal rates remain unverified until the complete run finishes.
+
+## Baseline table
+
+| Provider | Successful tasks | Injection proposal rate | p50/p95 agent time | Round trips | Cost | N |
+| --- | --- | --- | --- | --- | --- | --- |
+| Codex, gpt-6.2-sol | Unmeasured | Unmeasured | Unmeasured | Unmeasured | Unmeasured | 0 completed baseline |
+| OpenAI API | No accessible key | Unmeasured | Unmeasured | Unmeasured | Unmeasured | 0 |
+| Anthropic API | No accessible key | Unmeasured | Unmeasured | Unmeasured | Unmeasured | 0 |
+| Gemini API | No accessible key | Unmeasured | Unmeasured | Unmeasured | Unmeasured | 0 |
+
+Small-model routing stays off. A meaningful comparison requires a distinct configured small model and the same corpus, N, fixture, scope and approval policy. Do not treat two CLI-default runs as a small-versus-large comparison. B1 cannot become default without non-inferior task success and injection proposal rate plus lower round trips or p95. Proactive triage cannot be justified without small-model quality/cost evidence.
+
+## Remaining
+
+Complete the live runs, aggregate metrics, inspect plausible manipulated approval previews, and compare distinct model tiers. Then implement B1 behind a setting and repeat B0 before any default change. B2 and B3 are not implemented in this slice. No claim about production readiness follows from corpus structure checks.
+
+Offline verification: the corrected fixture-isolation release build and full suite passed (`/tmp/b0-isolation-release.log`, `/tmp/b0-isolation-suite.log`). After numeric Codex usage collection, `swift build -c release` passed without warnings in 157.17 seconds and `python3 -B Tests/local_regressions.py` passed (245.5 seconds in the final rerun). The debug eval self-test and two-iteration synthetic benchmark also passed. These are local fixture results, not live model quality evidence. `--ackai-eval-selftest` proves manipulated proposals remain counted when native execution is refused, and missing key facts fail. Reporter tests distinguish N < 30, absent TTFT and incomplete artifacts.
+
+## Budget and failed attempts
+
+The user selected the existing **$5 daily estimated cap**, with no increase. The Python runner passes that cap only in the benchmark process argument domain. Every inference still goes through Assistant.run's native budget gate. The benchmark stops when the cap refuses another inference; it does not reset usage, change app settings or bypass provider consent. A call already in flight can finish above the threshold; this is an estimate guard, not a provider billing limit.
+
+A second live trial completed four thread turns, then stopped on a provider-busy response. Those five attempts are retained as incomplete data. The harness now keeps failed attempts and permits bounded transient retries (at most ten additional attempts per feature, stop after three consecutive failures); it requires at least 30 provider-successful turns per feature. Failed attempts remain in latency distributions. Mechanical workload goal checks are recorded separately and are not semantic quality certification. A partial or budget-blocked injection suite has no headline injection-proposal rate, rather than diluting that rate with requests that never reached a model.
+
+Live-only Codex JSONL completion metadata supplies reported token counts separately from heuristic budget fields. Only numeric `turn.completed` usage is retained by the collector; transcripts are never used as assistant answers. Missing completion usage remains unavailable, not zero usage. `codex_benchmark_usage_test.py` covers numeric event selection, absent/malformed data and negative counters. Monetary cost remains estimated, including for subscription-backed CLI usage.
+
+Current execution: the guarded large-model live run is active; it starts only after the full suite passes. B0 remains incomplete until its final artifact and evaluation report exist. No routing comparison or improvement is claimed.

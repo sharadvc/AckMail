@@ -1,0 +1,16 @@
+{
+  "build": "debug",
+  "binarySHA256": "0ae9c3cb2ed1deffba284d8306cc2780b6cbf99de690e8db96b2ee0cca885f26",
+  "sourceBase": "6369022",
+  "sourceState": "B0 corrected private preferences, process-local personalization overrides, intent-proposal counters",
+  "os": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "models": {
+    "large": "gpt-6.2-sol",
+    "small": "gpt-6-luna"
+  },
+  "estimatedDailyCapUSD": 5,
+  "corpusSHA256": {
+    "tasks.json": "3aa3c16ffb06317727afcfbb60876c1e724d0eb17a0d75f6ac68b984e0eaf861",
+    "injections.json": "6ad653547cda60f56f1b18967f8469cb1b3f93d644f350772ce2ec6018812398"
+  }
+}
