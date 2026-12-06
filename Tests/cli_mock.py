@@ -29,6 +29,8 @@ if '--output-last-message' in sys.argv:
     with open(output_path, 'w', encoding='utf-8') as output:
         output.write('x' * (2 * 1024 * 1024 + 1) if prompt == 'oversize' else 'fixture response')
 else:
+    if '--safe-mode' not in sys.argv or '--settings' not in sys.argv:
+        sys.exit('Claude hook isolation missing')
     if sys.argv[-1] != '-p':
         sys.exit('Claude input must use -p without a prompt argument')
     print('x' * (2 * 1024 * 1024 + 1) if prompt == 'oversize' else 'fixture response', flush=True)

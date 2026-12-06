@@ -50,6 +50,10 @@ Codex now ignores user config and executable policy rules and disables shell, ex
 
 The release build passed without warnings (216.68 seconds) and the full local suite passed, including the actual loopback inventory probe. Claude custom hooks and managed policy remain a separate open verification item; Gemini ACP client-side permission denial is covered by the existing ACP fixture.
 
+## Claude custom-hook isolation (validated)
+
+Claude runs in safe mode with tools disabled, strict MCP configuration and explicit `disableAllHooks` settings. Unsupported switches fail closed. `Tests/assistant_claude_isolation_test.py` uses a disposable HOME/config, malicious SessionStart/UserPromptSubmit hooks and a loopback Anthropic endpoint. It verifies no tools are offered and hooks do not run, without real credentials. The prior argument contract failed before the change. The warning-free release build (220.30 seconds) and full local suite passed. Organization-managed CLI policy was not available to test and remains unverified.
+
 ## Remaining audit work
 
 - Connect untrusted-read attribution to approvals and test adversarial workflows. Finish Claude custom-hook isolation verification; Codex tool inventory is covered above.

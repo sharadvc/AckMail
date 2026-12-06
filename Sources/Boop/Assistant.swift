@@ -21,6 +21,12 @@ enum Assistant {
         "--disable", "computer_use", "--disable", "view_image", "--disable", "image_generation"
     ]
 
+    static let claudeIsolationSettings = #"{"disableAllHooks":true}"#
+    static let claudeIsolationArguments: [String] = [
+        "--safe-mode", "--tools", "", "--no-session-persistence",
+        "--disable-slash-commands", "--strict-mcp-config"
+    ]
+
     enum Engine: String, CaseIterable, Identifiable {
         case claude, codex, gemini
         case openAIAPI, anthropicAPI, geminiAPI
@@ -114,7 +120,7 @@ enum Assistant {
             // That cuts a few seconds of start-up per call. --bare is not used because it drops login.
             case .claude:
                 return (m.isEmpty ? [] : ["--model"] + m)
-                    + ["--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "-p"] + (prompt.isEmpty ? [] : [prompt])
+                    + Assistant.claudeIsolationArguments + ["--settings", Assistant.claudeIsolationSettings, "-p"] + (prompt.isEmpty ? [] : [prompt])
             case .codex:
                 let effort = UserDefaults.standard.string(forKey: "codexEffort") ?? ""
                 let validEfforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
