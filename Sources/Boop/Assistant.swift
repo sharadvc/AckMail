@@ -279,6 +279,9 @@ enum Assistant {
                     tier: ModelTier = .large, systemPrefix: String? = nil,
                     promptBreakdown: PromptSectionBreakdown? = nil,
                     onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        let trace = AssistantTurnInstrumentation.current
+        let spanStart = trace?.begin()
+        defer { if let trace, let spanStart { trace.end(.model, since: spanStart) } }
         if case .exceeded(let spent, let cap) = AIUsageTracker.shared.checkBudget() {
             throw AIError.failed("Daily AI usage cap reached ($\(String(format: "%.2f", spent)) / $\(String(format: "%.2f", cap))). Raise the cap in Settings → AI Assistant to continue.")
         }
@@ -318,7 +321,7 @@ enum Assistant {
                 let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
                 AIUsageTracker.shared.record(AICallRecord(
                     id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
-                    purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds ?? elapsedMs, totalMs: elapsedMs,
+                    purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds, totalMs: elapsedMs,
                     tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
                     estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
                 ))
@@ -348,7 +351,7 @@ enum Assistant {
         let errText = lastError?.localizedDescription ?? "Unknown AI error"
         AIUsageTracker.shared.record(AICallRecord(
             id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
-            purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds ?? elapsedMs, totalMs: elapsedMs,
+            purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds, totalMs: elapsedMs,
             tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
             estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
         ))

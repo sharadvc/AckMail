@@ -1617,7 +1617,7 @@ final class AppModel: ObservableObject {
     private func pw(_ a: Account) -> String { phase0bPassword?(a) ?? Keychain.get(a.id.uuidString) ?? "" }
 
     /// Synthetic model seam: no real accounts, index, IDLE, automation or credentials.
-    static func phase0bFixture(accounts: [Account], messageCount: UInt32, mailbox: String = "INBOX", validity: UInt64 = 7) -> AppModel {
+    static func phase0bFixture(accounts: [Account], messageCount: UInt32, mailbox: String = "INBOX", validity: UInt64 = 7, threaded: Bool = false) -> AppModel {
         let model = AppModel(benchmark: true, managesBackgroundMail: false)
         model.phase0bPassword = { _ in "fixture" }
         model.cacheLoading = false
@@ -1632,6 +1632,7 @@ final class AppModel: ObservableObject {
                     accountID: account.id, uid: uid, mailbox: mailbox, role: .inbox,
                     fromName: "Fixture", fromAddr: "fixture@example.test", subject: "Fixture",
                     date: nil, isRead: false, messageID: "<\(uid)@example.test>", preview: "")
+                if threaded && uid > 1 { model.cache[account.id]?[mailbox]?[uid]?.references = "<1@example.test>" }
             }
         }
         model.rebuild()
@@ -4353,6 +4354,11 @@ extension AppModel {
 
     /// Runs one approved or read-only tool and returns the text the assistant will see.
     func agentRun(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> String {
+        let trace = AssistantTurnInstrumentation.current; let started = trace?.begin()
+        defer { if let trace, let started {
+            trace.end(.tool, since: started)
+            if AssistantCapabilities.readOnly.contains(name) { trace.end(.retrievalIO, since: started) }
+        } }
         guard !Task.isCancelled else { return "Request cancelled before tool execution." }
         if chat.busy, let refusal = agentRequestRefusal(name, args) { return refusal }
         guard AssistantCapabilities.all.contains(name) else { return "Unknown tool. No action was performed." }

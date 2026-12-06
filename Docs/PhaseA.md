@@ -1,0 +1,22 @@
+# AckAI Phase A
+
+## Step 1: measurement baseline
+
+Implemented monotonic per-turn model, retrieval/IO, native tool and approval-wait spans. Nested/parallel intervals are unioned instead of summed. Agent time is total minus approval wait; retrieval includes local decoding/tool retrieval overhead and overlaps tool time. Numeric per-turn summaries are logged; the last report is available on ChatModel. Benchmark JSON retains raw spans. Non-streaming TTFT is absent rather than falsely equal to completion time. Existing numeric call records remain decodable.
+
+Debug benchmark: `swift build`, then `python3 -B Tests/run_ackai_benchmark.py --iterations 10 --output /absolute/user-owned/directory/new-result.json`. The output parent must be a dedicated user-owned directory. The runner starts an ephemeral loopback-only IMAP server, uses synthetic accounts and scripted model replies, resets body files between samples and keeps headers warm. It checks that the thread has 12 linked messages and that all 12 are read. No real AI inference, mailbox or credentials are used. The draft fixture auto-approves only its synthetic local draft.
+
+Baseline: `Benchmarks/phase-a-baseline.json`. Ten samples/feature, nearest-rank percentiles; p95 at this sample count is the maximum and not a robust tail-latency certification. Fixed synthetic model delay is 5ms/round; server delay is 5ms/command plus 15ms/body. This measures production orchestration/native retrieval overhead, not provider model latency, factual quality or UI rendering.
+
+| Feature | Baseline agent p50 ms | Baseline agent p95 ms |
+| --- | ---: | ---: |
+| Summarize 12-message thread | 583.09 | 638.57 |
+| Search + answer | 13.42 | 14.76 |
+| Inbox review | 179.98 | 185.64 |
+| Draft reply | 12.66 | 13.28 |
+
+Validation: deterministic interval union/approval exclusion tests; optional-TTFT encoding and numeric-record compatibility; debug benchmark; warning-free release build (128.78s); full `Tests/local_regressions.py` including AssistantWorkflowVerification passed. The rejected first probe did not link its messages into a thread and is not an accepted baseline.
+
+## Remaining work
+
+Step 2 provider consent and context-disclosure fixes; step 3 typed outcomes/coverage; step 4 measured bounded concurrency, LRU and optional model routing. No Phase A speed improvement is claimed yet.

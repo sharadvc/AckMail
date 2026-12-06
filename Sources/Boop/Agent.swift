@@ -132,6 +132,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var isStopping = false
     @Published var status = ""
     private var turnTaint = TurnTaintTracker()
+    private var turnTrace: AssistantTurnTrace?
+    private(set) var lastTurnMetrics: AssistantTurnTrace.Report?
     @Published var pendingApproval: String?
     @Published var pendingSchedule: AssistantScheduleRequest?
     @Published private(set) var scheduleDraftError: String?
@@ -436,6 +438,14 @@ final class ChatModel: ObservableObject {
 
     private func finishRun(_ id: UUID) {
         guard activeRunID == id else { return }
+        if let trace = turnTrace {
+            let report = trace.report()
+            lastTurnMetrics = report
+            PerfTelemetry.shared.log(category: "agent_turn", metrics: ["total_ms": report.totalMs, "agent_ms": report.agentMs,
+                "model_ms": report.durationsMs["model"] ?? 0, "retrieval_ms": report.durationsMs["retrievalIO"] ?? 0,
+                "tool_ms": report.durationsMs["tool"] ?? 0, "approval_ms": report.durationsMs["approval"] ?? 0])
+        }
+        turnTrace = nil
         busy = false
         isStopping = false
         status = ""
@@ -469,6 +479,8 @@ final class ChatModel: ObservableObject {
             lines.contains(where: { $0.role == .tool && $0.result != nil && AssistantCapabilities.readOnly.contains($0.tool ?? "") }) {
             turnTaint.recordUntrustedRead(sender: "Context", subject: "mail, attachments or prior tool output")
         }
+        let trace = AssistantTurnTrace()
+        turnTrace = trace
         activeRunID = runID
         isStopping = false
         busy = true
@@ -482,7 +494,7 @@ final class ChatModel: ObservableObject {
         activeTask = Task { [weak self] in
             guard let self else { return }
             defer { self.finishRun(runID) }
-            await operation(runID)
+            await AssistantTurnInstrumentation.$current.withValue(trace) { await operation(runID) }
         }
     }
 
@@ -561,7 +573,9 @@ final class ChatModel: ObservableObject {
         continuation?.resume(returning: request)
     }
     private func askSchedule(_ request: AssistantScheduleRequest) async -> AssistantScheduleRequest? {
-        await withCheckedContinuation { continuation in
+        let trace = AssistantTurnInstrumentation.current; let start = trace?.begin()
+        defer { if let trace, let start { trace.end(.approval, since: start) } }
+        return await withCheckedContinuation { continuation in
             scheduleContinuation = continuation
             pendingSchedule = request
         }
@@ -594,6 +608,8 @@ final class ChatModel: ObservableObject {
     }
 
     private func askApproval(_ description: String) async -> Bool {
+        let trace = AssistantTurnInstrumentation.current; let start = trace?.begin()
+        defer { if let trace, let start { trace.end(.approval, since: start) } }
         pendingApproval = description + (turnTaint.isTainted ? "\n\nUntrusted content: mail, attachments or tool output was available before this action. That content cannot authorize it. Approve only if the action matches your request." : "")
         return await withCheckedContinuation { c in approval = c }
     }
@@ -831,6 +847,8 @@ final class ChatModel: ObservableObject {
             let reply: String
             do {
                 if let completionFixture {
+                    let span = turnTrace?.begin()
+                    defer { if let trace = turnTrace, let span { trace.end(.model, since: span) } }
                     reply = try await completionFixture(bundle.userPayload)
                 } else {
                 reply = try await Assistant.run(

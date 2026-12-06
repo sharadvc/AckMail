@@ -15,6 +15,15 @@ import Foundation
         precondition(!expired.reserve(calls: -1, bytes: 0, now: 101))
         precondition(!expired.reserve(calls: 1, bytes: 128_001, now: 101))
         precondition(expired.reserve(calls: 24, bytes: 1, now: 102), "Refused reservation consumed budget")
+        let trace = AssistantTurnTrace(now: 100)
+        trace.end(.approval, since: 101, now: 103)
+        trace.end(.tool, since: 103, now: 106)
+        trace.end(.tool, since: 104, now: 107)
+        trace.end(.retrievalIO, since: 104, now: 106)
+        let report = trace.report(now: 110)
+        precondition(report.totalMs == 10_000 && report.agentMs == 8_000)
+        precondition(report.durationsMs["tool"] == 4_000, "Parallel spans were double-counted")
+        precondition(report.durationsMs["retrievalIO"] == 2_000)
         print("First-token timing and atomic turn-budget boundaries passed")
     }
 }

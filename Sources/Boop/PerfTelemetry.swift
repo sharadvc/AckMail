@@ -25,7 +25,7 @@ struct AICallRecord: Codable, Identifiable, Equatable {
     let model: String
     let purpose: String
     let isBackground: Bool
-    let ttftMs: Double
+    let ttftMs: Double?
     let totalMs: Double
     let tokensIn: Int
     let tokensOut: Int
@@ -142,7 +142,7 @@ final class AIUsageTracker {
 
         PerfTelemetry.shared.log(
             category: "ai_call",
-            metrics: ["ttft_ms": call.ttftMs, "total_ms": call.totalMs, "in": Double(call.tokensIn),
+            metrics: ["ttft_ms": call.ttftMs ?? .nan, "total_ms": call.totalMs, "in": Double(call.tokensIn),
                       "out": Double(call.tokensOut), "tools": Double(call.toolCalls),
                       "cost": call.estimatedCostUSD, "ok": call.succeeded ? 1 : 0]
         )
@@ -307,7 +307,7 @@ final class PerfTelemetry: @unchecked Sendable {
     func log(category: StaticString, metrics: [String: Double]) {
         let permitted: Set<String> = ["runloop_delay_ms", "cold_launch_first_inbox_ms", "messages",
             "new_mail_latency_ms", "sync_ms", "accounts", "ms", "hits", "qlen",
-            "ttft_ms", "total_ms", "in", "out", "tools", "cost", "ok"]
+            "model_ms", "retrieval_ms", "tool_ms", "approval_ms", "agent_ms", "ttft_ms", "total_ms", "in", "out", "tools", "cost", "ok"]
         let message = metrics.keys.sorted().compactMap { key -> String? in
             guard permitted.contains(key), let value = metrics[key], value.isFinite else { return nil }
             return "\(key)=\(value)"
