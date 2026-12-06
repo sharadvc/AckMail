@@ -1420,43 +1420,46 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func saveSnoozed() {
-        let snapshot = snoozed
-        let url = Self.snoozeURL
-        metadataWriteQueue.async { [weak self] in
-            do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(snapshot), to: url) }
-            catch {
-                let message = error.localizedDescription
-                Task { @MainActor [weak self] in
-                    self?.actionError = "Could not save snoozed mail: \(message)"
-                }
-            }
+    @discardableResult
+    private func saveSnoozed(_ next: [String: SnoozedMail]) -> Bool {
+        do {
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.snoozeURL)
+            snoozed = next
+            return true
+        } catch {
+            let failure = StorageFailure(.snoozedMail, error: error)
+            StorageDiagnostics.record(failure)
+            actionError = failure.localizedDescription
+            return false
         }
     }
 
     func snooze(_ message: MailMessage, until: Date) {
         guard until > Date() else { return }
         actionError = nil
-        snoozed[message.id] = SnoozedMail(message: message, until: until)
+        var next = snoozed
+        next[message.id] = SnoozedMail(message: message, until: until)
+        guard saveSnoozed(next) else { return }
         refreshDerivedSnapshots(inbox: inboxMessages)
-        saveSnoozed()
-        if actionError == nil { showActionNotice("Message snoozed") }
+        showActionNotice("Message snoozed")
         if detail == .message(message.id) { detail = .empty }
     }
 
     func wake(_ id: String) {
         actionError = nil
-        snoozed[id] = nil
+        var next = snoozed
+        next[id] = nil
+        guard saveSnoozed(next) else { return }
         refreshDerivedSnapshots(inbox: inboxMessages)
-        saveSnoozed()
-        if actionError == nil { showActionNotice("Message returned to inbox") }
+        showActionNotice("Message returned to inbox")
     }
 
     private func wakeDue() {
         let due = snoozed.filter { $0.value.until <= Date() }
         guard !due.isEmpty else { return }
-        for id in due.keys { snoozed[id] = nil }
-        saveSnoozed()
+        var next = snoozed
+        for id in due.keys { next[id] = nil }
+        guard saveSnoozed(next) else { return }
         if let item = due.values.sorted(by: { $0.until < $1.until }).last {
             let message = cachedMessage(item.message.id) ?? item.message
             if !message.isRead { peek = message }
@@ -1588,8 +1591,7 @@ final class AppModel: ObservableObject {
         backfilling.remove(a.id); backfillStatus[a.id] = nil; backfillErrors[a.id] = nil; backfillLastAttempt[a.id] = nil
         cache[a.id] = nil; uidValidities[a.id] = nil; inboxWatermarks[a.id] = nil
         pendingInboxWatermarks[a.id] = nil
-        snoozed = snoozed.filter { $0.value.message.accountID != a.id }
-        saveSnoozed()
+        saveSnoozed(snoozed.filter { $0.value.message.accountID != a.id })
         syncedInboxes.remove(a.id)
         unseen[a.id] = nil; errors[a.id] = nil; folders[a.id] = nil
         if filter == a.id { filter = nil }

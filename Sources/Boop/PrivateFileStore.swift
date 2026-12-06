@@ -3,7 +3,7 @@ import Foundation
 import os
 
 struct StorageFailure: Error, LocalizedError, Equatable, Sendable {
-    enum Area: String, Sendable { case mailOrganization, assistantRules, accountSettings, offlineBody, searchIndex, sendQueue, backupRestore, moveReceipt }
+    enum Area: String, Sendable { case mailOrganization, snoozedMail, assistantRules, accountSettings, offlineBody, searchIndex, sendQueue, backupRestore, moveReceipt }
     let area: Area
     let code: Int
     init(_ area: Area, code: Int) { self.area = area; self.code = code }
@@ -12,6 +12,7 @@ struct StorageFailure: Error, LocalizedError, Equatable, Sendable {
         let operation: String
         switch area {
         case .mailOrganization: operation = "Local mail labels and organization could not be saved or read."
+        case .snoozedMail: operation = "Snoozed mail could not be saved. Your existing reminders were retained."
         case .assistantRules: operation = "Assistant rules could not be saved or read."
         case .accountSettings: operation = "Account settings could not be saved."
         case .offlineBody: operation = "An offline mail copy could not be saved or maintained."

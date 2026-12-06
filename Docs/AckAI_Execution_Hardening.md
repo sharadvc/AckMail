@@ -36,6 +36,12 @@ Each active request has a cancellation deadline, including model calls and nativ
 
 `--agentworkflowtest` now covers model timeout, approval timeout, cancelled native mutation entry and a deterministic Stop immediately after a real native draft operation. The latter failed before completion recording was moved ahead of the cancellation check. Debug workflows, warning-free release build and the full local suite passed.
 
+## Snooze durability (validated)
+
+Snooze, manual wake and automatic due-wake now commit their next snapshot before publishing live state or success. A failed write retains existing live reminders and reader state and exposes a typed storage error. Account-removal cleanup uses the same checked writer. No retry assumes that a failed directory fsync means the rename was not visible.
+
+`Tests/assistant_snooze_storage_test.py` executes the production AppModel methods with isolated model stubs and the real atomic file writer. It failed before the change with “Failed snooze was published as successful”. It now covers failed snooze, durable reload, failed manual and due wake, and recovery. The release build passed without warnings (195.72 seconds), and the full local regression suite passed.
+
 ## Remaining audit work
 
 - Connect untrusted-read attribution to approvals and test adversarial workflows. Verify that provider CLIs cannot expose unrelated local tools or inherited MCP configuration.

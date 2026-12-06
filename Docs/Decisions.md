@@ -105,3 +105,7 @@ AckAI no longer starts mail reviews from substring triggers. The model must prop
 Local labels, categories and importance now use `mail-organization.json` as their canonical durable snapshot. Legacy preference data is copied atomically on first use and retained for recovery. Successful writes also mirror the legacy preference on production installs. Failure rolls back the live value and surfaces a typed storage error; a corrupt canonical file is preserved and blocks replacement. Backup export includes and validates the canonical file; restoring an older backup without it removes the current file so its legacy preferences can be migrated on next launch. Test stores never write the production preference mirror.
 
 Saved rules publish changes only after atomic persistence and directory synchronization. Failed writes keep the previous live rules. Corrupt rule files are preserved and block mutation instead of being silently overwritten. Persistence does not grant permission to execute rules; execution policy and account ownership remain separate work.
+
+## AckAI snooze completion boundary
+
+Snooze metadata uses a checked atomic write before publishing the changed reminder snapshot. Small metadata writes follow the existing synchronous reminder path so native tools cannot claim completion before persistence. Failures preserve live reminders and show a typed error. This does not introduce an offline mutation outbox or promise cross-store atomicity. Regression: `Tests/assistant_snooze_storage_test.py`; warning-free release build and full local suite passed.
