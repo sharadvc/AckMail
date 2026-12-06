@@ -3672,21 +3672,13 @@ extension AppModel {
         var seen = Set<String>()
         let today = Calendar.current.startOfDay(for: now)
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86400)
-        var candidates = result.messages
-        // Supplement with local cached inbox messages in window if unreadOnly or server search returned few hits
-        if unreadOnly || candidates.count < limit {
-            let allowedAccountIDs = Set(scope.accounts.map(\.id))
-            let localExtras = inboxMessages.filter { msg in
-                if !allowedAccountIDs.contains(msg.accountID) { return false }
-                if unreadOnly && msg.isRead { return false }
-                if let cutoffDate, let d = msg.date, d < cutoffDate { return false }
-                return true
-            }.prefix(limit * 2)
-            candidates.append(contentsOf: localExtras)
-            candidates.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-        }
+        let candidates = result.messages
         let messages = Array(candidates.filter { message in
             if unreadOnly && message.isRead { return false }
+            if let labelName = args["smart_label"] as? String, !labelName.isEmpty {
+                guard let label = SmartLabel.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(labelName) == .orderedSame }),
+                      MailClassification.smartLabels(for: message).contains(label) else { return false }
+            }
             if let cutoffDate {
                 guard let date = message.date, date >= cutoffDate else { return false }
             } else if query == AssistantCapabilities.todayQuery(at: now) {
@@ -4230,7 +4222,6 @@ extension AppModel {
         }
 
         var open = "No message is open."
-        var contextRecipient: String?
         let openMessageID: String?
         if case .message(let id) = detail {
             openMessageID = id
@@ -4238,7 +4229,6 @@ extension AppModel {
             openMessageID = lastOpenedMessageID
         }
         if let id = openMessageID, let m = message(id), assistantScope.allows(m.accountID) {
-            contextRecipient = m.fromAddr
             let cachedParsed: MIME.Parsed? = (detail == .message(id) ? body : nil) ?? parsedBodyCache[m.id]
             let text: String
             if let cachedParsed {
@@ -4259,7 +4249,6 @@ extension AppModel {
         if !pinnedMessageIDs.isEmpty {
             let pinnedLines = pinnedMessageIDs.compactMap { id -> String? in
                 guard let m = agentMessage(id) else { return nil }
-                if contextRecipient == nil { contextRecipient = m.fromAddr }
                 let snippet: String
                 if assistantReadsBodies, let cached = parsedBodyCache[m.id] {
                     snippet = String((cached.text ?? MIME.stripTags(cached.html ?? "")).prefix(2000))
@@ -4278,7 +4267,8 @@ extension AppModel {
             }
         }
 
-        let voiceContext = VoiceAndMemoryStore.shared.draftingContext(for: contextRecipient)
+        // Legacy memory has no account provenance; never disclose it into scoped turns.
+        let voiceContext = ""
         let custom = assistantInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let systemCore = """
@@ -4347,6 +4337,12 @@ extension AppModel {
                 return "Approval expired after 2 minutes. Ask AckAI to retry if you still want to perform this action."
             case .invalid:
                 return "Approval required for this exact action. No action was performed."
+            }
+        }
+        if ["list_apple_calendar", "check_free_busy", "create_calendar_event"].contains(name) {
+            let request = chat.lines.last(where: { $0.role == .user })?.text.lowercased() ?? ""
+            guard ["apple calendar", "system calendar", "macos calendar"].contains(where: request.contains) else {
+                return "System-calendar access requires an explicit request naming Apple Calendar or the system calendar. Use mail invitations instead."
             }
         }
         func str(_ k: String) -> String { (args[k] as? String) ?? "" }
@@ -4477,18 +4473,20 @@ extension AppModel {
             }
             let catArg = str("category").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let category = catArg.isEmpty ? nil : MailCategory(rawValue: catArg)
-            let singleAccountID = scope.accounts.count == 1 ? scope.accounts.first?.id : nil
-            let allowedIDs = Set(scope.accounts.map(\.id))
-            let fts = await LocalSearchIndex.shared.search(
-                query: q,
-                accountID: singleAccountID,
-                folder: requestedFolder.isEmpty ? nil : requestedFolder,
-                smartLabel: smartLabel,
-                category: category,
-                unreadOnly: unreadOnly,
-                limit: limit
-            )
-            let matched = fts.messageIDs.compactMap { self.message($0) }.filter { allowedIDs.contains($0.accountID) }
+            // Apply each selected account in SQL before LIMIT, then merge by date.
+            var hits: [String] = []
+            var elapsed = 0.0
+            var indexed = 0
+            for account in scope.accounts {
+                let result = await LocalSearchIndex.shared.search(query: q, accountID: account.id,
+                    folder: requestedFolder.isEmpty ? nil : requestedFolder, smartLabel: smartLabel,
+                    category: category, unreadOnly: unreadOnly, limit: limit)
+                hits.append(contentsOf: result.messageIDs)
+                elapsed += result.elapsedMs; indexed = max(indexed, result.indexedCount)
+            }
+            let matched = Array(hits.compactMap { self.message($0) }
+                .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.prefix(limit))
+            let fts = LocalSearchResult(messageIDs: hits, totalMatches: hits.count, elapsedMs: elapsed, indexedCount: indexed)
             let coverage = "Local FTS5 search (\(Int(max(1, fts.elapsedMs.rounded())))ms, \(fts.indexedCount.formatted()) indexed messages) returned \(matched.count) match(es). Results reflect locally synced history; call search_messages for older unindexed server history if needed."
             return matched.isEmpty ? coverage : coverage + "\n" + matched.map(headerLine).joined(separator: "\n")
         case "list_messages":
@@ -4692,16 +4690,10 @@ extension AppModel {
         case "read_pdf_attachment":
             guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope. Search for it first." }
             guard assistantReadsBodies else { return "Reading message bodies and attachments is turned off in Settings → AI Assistant." }
-            guard let a = account(m.accountID) else { return "That account is no longer connected." }
-            let password = pw(a)
+            guard account(m.accountID) != nil else { return "That account is no longer connected." }
             let parsed: MIME.Parsed
             do {
-                parsed = try await Self.background {
-                    if let raw = OfflineBodyStore.read(m.id, accountID: m.accountID), OfflineBodyStore.matches(raw, expectedMessageID: m.messageID) {
-                        return MIME.parse(raw)
-                    }
-                    return try IMAPSession.body(a, password, uid: m.uid, mailbox: m.mailbox, markRead: false)
-                }
+                parsed = MIME.parse(try await downloadCalendarCandidate(m))
             } catch { return "Could not load the attachment: \(error.localizedDescription)" }
             let attachments = parsed.attachments
             guard !attachments.isEmpty else { return "No attachment was found in this message." }

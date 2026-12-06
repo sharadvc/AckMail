@@ -905,11 +905,8 @@ private struct AssistantSettingsView: View {
                 SettingsDivider()
                 HStack(spacing: 10) {
                     Button(historyCleared ? "History cleared" : "Clear AckAI history", role: .destructive) {
-                        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                            .appendingPathComponent("Boop/assistant-history.json")
-                        ChatHistoryFileStore.clear(at: url)
-                        PromptAuditLog.shared.clear()
-                        historyCleared = true
+                        model.chat.clearHistory()
+                        historyCleared = model.chat.historyError == nil
                     }
                     .buttonStyle(.bordered)
                     Button(styleReset ? "Style reset" : "Reset writing style") {

@@ -54,21 +54,9 @@ enum AssistantCapabilities {
         try? JSONSerialization.data(withJSONObject: ["tool": name, "arguments": args], options: [.sortedKeys])
     }
     static func needsBriefing(_ text: String) -> Bool {
-        let value = text.lowercased()
-        let currentYear = Calendar.current.component(.year, from: Date())
-        let pastYears = (max(2020, currentYear - 4)..<currentYear).map(String.init)
-        if (["last month", "last year", "from january", "from february"] + pastYears).contains(where: value.contains) {
-            return false
-        }
-        let triggers = [
-            "review my mail", "review my email", "summarize my mail", "summarise my mail",
-            "summarize my inbox", "summarise my inbox", "summarize my most important",
-            "summarize unread", "summarise unread", "unread emails", "catch me up",
-            "plan my mail", "mail for today", "upcoming deadlines", "bills due",
-            "check my recent emails", "recent emails", "waiting for my reply",
-            "needs a reply", "need a reply", "response dates", "daily brief", "action plan"
-        ]
-        return triggers.contains(where: value.contains)
+        // Mail access must be selected explicitly by the tool planner. Substring
+        // triggers cannot distinguish a request from a negation or discussion.
+        false
     }
     static func todayQuery(at date: Date, calendar: Calendar = .current) -> String {
         let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = calendar.timeZone; format.dateFormat = "yyyy-MM-dd"

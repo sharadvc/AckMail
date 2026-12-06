@@ -359,6 +359,8 @@ enum SelfTest {
             guard Set(model.agentAccountScope("").accounts.map(\.id)) == Set([account.id, other.id]),
                   model.agentAccountScope(third.email).error != nil,
                   !model.agentPrompt(transcript: []).contains(third.email) else { throw MailError("Multi-account scope escaped") }
+            let calendarRefusal = await model.agentRun("list_apple_calendar", [:])
+            guard calendarRefusal.contains("requires an explicit request") else { throw MailError("System calendar read escaped request intent") }
             let encodedScope = try JSONEncoder().encode(AssistantAccountScope(accountIDs: [account.id, other.id]))
             let decodedScope = try JSONDecoder().decode(AssistantAccountScope.self, from: encodedScope)
             guard decodedScope.allows(account.id), decodedScope.allows(other.id), !decodedScope.allows(third.id) else { throw MailError("Multi-account scope did not round trip") }
@@ -429,6 +431,12 @@ enum SelfTest {
                 try? FileManager.default.removeItem(at: directory)
                 if let previousPrivacy { defaults.set(previousPrivacy, forKey: "assistantReadsBodies") } else { defaults.removeObject(forKey: "assistantReadsBodies") }
             }
+            let unrelated = MailMessage(accountID: account.id, uid: 999999, mailbox: "INBOX", role: .inbox,
+                fromName: "Unrelated", fromAddr: "unrelated@example.test", subject: "Must not enter filtered review",
+                date: Date(), isRead: false, messageID: "<unrelated@example.test>", preview: "")
+            let seed: [UUID: [FolderRole: [UInt32: MailMessage]]] = [account.id: [.inbox: [unrelated.uid: unrelated]]]
+            try JSONEncoder().encode([account]).write(to: directory.appendingPathComponent("accounts.json"))
+            try JSONEncoder().encode(seed).write(to: directory.appendingPathComponent("cache.json"))
             let model = AppModel()
             try await Task.sleep(nanoseconds: 200_000_000)
             model.accounts = [account]
@@ -438,6 +446,8 @@ enum SelfTest {
             guard result.components(separatedBy: "Verified message content").count == 3,
                   result.contains("End of message.\nHello"), result.contains("Scheduled sends (0)"),
                   result.contains("Follow-up reminders (0)"), !result.contains("Could not read") else { throw MailError("Review stopped at headers or omitted app activity: \(String(result.prefix(500)))") }
+            let sparseReview = await model.agentRun("review_mail", ["query": "from:sender", "limit": 40, "unread_only": true])
+            guard !sparseReview.contains("Must not enter filtered review") else { throw MailError("Filtered review included unrelated cached mail") }
             model.assistantReadsBodies = false
             let privateResult = await model.agentRun("review_mail", ["query": "from:sender", "limit": 2])
             guard !privateResult.contains("End of message.\nHello"), privateResult.contains("turned off") else { throw MailError("Mail review bypassed body privacy") }
@@ -445,13 +455,26 @@ enum SelfTest {
                 let denied = await model.agentRun(tool, ["approved": true])
                 guard denied.hasPrefix("Approval required") else { throw MailError("Missing execution approval gate for \(tool)") }
             }
+            model.chat = ChatModel(model: model, historyTestKey: Data(repeating: 0x42, count: 32))
+            model.chat.lines.append(ChatModel.Line(role: .user, text: "Private history fixture"))
+            model.chat.clearHistory()
+            guard model.chat.history.isEmpty, model.chat.lines.isEmpty, model.chat.historyError == nil else {
+                throw MailError("History clear left live or queued history behind")
+            }
+            model.chat.lines.append(ChatModel.Line(role: .user, text: "Fresh conversation"))
+            model.chat.flushHistory()
+            let restored = ChatModel(model: model, historyTestKey: Data(repeating: 0x42, count: 32))
+            guard restored.history.count == 1, !restored.lines.contains(where: { $0.text.contains("Private history fixture") }) else {
+                throw MailError("Cleared history was resurrected")
+            }
             print("Combined mail review reads verified bodies, lists activity, respects privacy and gates every critical tool OK")
         } catch { print("Review test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
     static func featureTest() {
         do {
-            guard AssistantCapabilities.needsBriefing("Review my mail for today and give me a plan"),
+            guard !AssistantCapabilities.needsBriefing("Do not review my mail. Explain what an action plan means."),
+                  !AssistantCapabilities.needsBriefing("Review my mail for today and give me a plan"),
                   !AssistantCapabilities.needsBriefing("Review my mail from last month"),
                   AssistantCapabilities.critical.contains("send_email"),
                   AssistantCapabilities.critical.contains("respond_to_invitation"),

@@ -223,6 +223,23 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    func clearHistory() {
+        guard !busy else { historyError = "Stop the current request before clearing history."; return }
+        flushHistory()
+        do {
+            if FileManager.default.fileExists(atPath: historyURL.path) {
+                try FileManager.default.removeItem(at: historyURL)
+            }
+            restoringHistory = true
+            history = []; lines = []; conversationScope = nil
+            activeConversationID = UUID()
+            clearDocument(); pinnedMessageIDs = []
+            restoringHistory = false
+            historyWritable = true; historyError = nil
+            PromptAuditLog.shared.clear()
+        } catch { historyError = "Could not clear assistant history: \(error.localizedDescription)" }
+    }
+
     func flushHistory() { historyQueue.sync {} }
 
     private static func restoredLines(_ lines: [Line]) -> [Line] {
@@ -698,8 +715,15 @@ final class ChatModel: ObservableObject {
             }
         }
 
+        let turnStarted = Date()
+        var executedToolCount = 0
         for _ in 0..<12 {
             if Task.isCancelled { return }
+            guard Date().timeIntervalSince(turnStarted) < 300,
+                  transcript.reduce(0, { $0 + $1.utf8.count }) <= 128_000 else {
+                lines.append(Line(role: .system, text: "Stopped at the request time or context budget. Check completed tool results before continuing."))
+                return
+            }
             let bundle = await model.agentPromptBundleAsync(transcript: transcript, referenceDate: requestStartedAt, pinnedMessageIDs: pinnedMessageIDs)
             guard isCurrentRun(runID) else { return }
             status = "Thinking…"
@@ -741,6 +765,11 @@ final class ChatModel: ObservableObject {
             guard isCurrentRun(runID) else { return }
             streamingText = ""
             let calls = Self.parseTools(reply)
+            guard calls.count <= 24 - executedToolCount else {
+                lines.append(Line(role: .system, text: "Stopped: this request exceeded its 24-tool budget. No tools from the last response were executed."))
+                return
+            }
+            executedToolCount += calls.count
             guard !calls.isEmpty else {
                 let wantsSchedule = Self.requestsNewSchedule(lines.last(where: { $0.role == .user })?.text ?? "")
                 if wantsSchedule, !reviewedScheduleThisTurn {
@@ -781,7 +810,7 @@ final class ChatModel: ObservableObject {
                         transcript.append("System: AckMail executes the tool blocks described above itself. They are not native CLI tools. Your last response did not provide a valid tool block. Use review_mail to retrieve message bodies and list_mail_activity for schedules and reminders. Read mail yourself; do not ask the user to open it. If a tool is needed, output only a correctly formatted <tool name=\"search_messages\">{\"query\":\"...\"}</tool> or another listed tool with valid JSON. Use the user's actual request and account scope. Do not invent a tool result.")
                         continue
                     }
-                    lines.append(Line(role: .system, text: "The selected AI did not produce a usable AckMail tool request. No mail action was performed. Try again or choose a different model."))
+                    lines.append(Line(role: .system, text: "The selected AI did not produce a usable AckMail tool request. Check the tool results above for completed or failed actions before retrying."))
                     return
                 }
                 lines.append(Line(role: .assistant, text: reply, sources: sources))
