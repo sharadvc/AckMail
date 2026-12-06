@@ -1015,6 +1015,7 @@ final class ChatModel: ObservableObject {
         let fullRange = NSRange(reply.startIndex..., in: reply)
         let matches = openRe.matches(in: reply, range: fullRange)
         var calls: [Call] = []
+        var consumed: [NSRange] = []
         for match in matches {
             guard let nameRange = Range(match.range(at: 1), in: reply),
                   let tagEnd = Range(match.range, in: reply)?.upperBound else { continue }
@@ -1056,7 +1057,16 @@ final class ChatModel: ObservableObject {
             guard reply[tail...].hasPrefix("</tool>") else { continue }
             guard let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { continue }
             calls.append(Call(name: name, raw: raw, args: args))
+            if let start = Range(match.range, in: reply)?.lowerBound {
+                let end = reply.index(tail, offsetBy: "</tool>".count)
+                consumed.append(NSRange(start..<end, in: reply))
+            }
         }
+        // An example, prose, unknown tool or malformed block must never become
+        // a partially executable batch. Only complete tool-only replies qualify.
+        let remainder = NSMutableString(string: reply)
+        for range in consumed.reversed() { remainder.deleteCharacters(in: range) }
+        guard String(remainder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         return calls
     }
 

@@ -455,6 +455,17 @@ enum SelfTest {
                 let denied = await model.agentRun(tool, ["approved": true])
                 guard denied.hasPrefix("Approval required") else { throw MailError("Missing execution approval gate for \(tool)") }
             }
+            let priorLabels = model.labels(for: unrelated)
+            let labelArgs: [String: Any] = ["id": unrelated.id, "labels": ["Fault fixture"]]
+            setenv("BOOP_FAULT", "fail-directory-fsync", 1)
+            let refusedLabels = await model.agentRun("set_message_labels", labelArgs, approval: model.makeAgentApproval("set_message_labels", labelArgs))
+            unsetenv("BOOP_FAULT")
+            guard refusedLabels.hasPrefix("Could not update labels"), model.labels(for: unrelated) == priorLabels else {
+                throw MailError("Failed label persistence was reported as success or changed live state")
+            }
+            let restoreArgs: [String: Any] = ["id": unrelated.id, "labels": priorLabels]
+            let restoredLabels = await model.agentRun("set_message_labels", restoreArgs, approval: model.makeAgentApproval("set_message_labels", restoreArgs))
+            guard restoredLabels.hasPrefix("Local message labels updated") else { throw MailError("Label persistence did not recover") }
             model.chat = ChatModel(model: model, historyTestKey: Data(repeating: 0x42, count: 32))
             model.chat.lines.append(ChatModel.Line(role: .user, text: "Private history fixture"))
             model.chat.clearHistory()

@@ -189,11 +189,8 @@ final class AppModel: ObservableObject {
     enum Detail: Equatable { case empty, message(String), compose, addAccount, settings, scheduled, snoozed, subscriptions, calendar, followUpReminders, important, otherMail, waitingReplies, chat }
 
     @Published var accounts: [Account] = []
-    @Published private(set) var mailOrganization: MailOrganization = {
-        guard let data = UserDefaults.standard.data(forKey: "ackmail.mailOrganization.v1"),
-              let value = try? JSONDecoder().decode(MailOrganization.self, from: data) else { return MailOrganization() }
-        return value
-    }()
+    @Published private(set) var mailOrganization = MailOrganization()
+    private var organizationLoadFailed = false
     @Published var filter: UUID?                       // nil = all accounts
     @Published var folder: FolderRole = .inbox
     @Published var activeSmartLabel: SmartLabel? = nil
@@ -495,46 +492,71 @@ final class AppModel: ObservableObject {
     }
     func isImportant(_ message: MailMessage) -> Bool { importanceReason(for: message) != nil }
     func setImportance(_ value: Bool?, for message: MailMessage) {
+        let previous = mailOrganization
         var overrides = mailOrganization.importanceOverrides ?? [:]
         overrides[MailOrganization.key(for: message)] = value
         mailOrganization.importanceOverrides = overrides.isEmpty ? nil : overrides
-        saveOrganization()
+        guard saveOrganization(previous: previous) else { return }
         rebuild()
     }
 
     func labels(for message: MailMessage) -> [String] {
         mailOrganization.messageLabels[MailOrganization.key(for: message)] ?? []
     }
-    private func saveOrganization() {
-        if let data = try? JSONEncoder().encode(mailOrganization) { UserDefaults.standard.set(data, forKey: "ackmail.mailOrganization.v1") }
+    private func saveOrganization(previous: MailOrganization) -> Bool {
+        do {
+            guard !organizationLoadFailed else { throw StorageFailure(.mailOrganization, code: -1) }
+            try MailOrganizationPersistence.save(mailOrganization, to: Self.organizationURL)
+            if Self.testingStoreDirectory == nil {
+                UserDefaults.standard.set(try JSONEncoder().encode(mailOrganization), forKey: "ackmail.mailOrganization.v1")
+            }
+            return true
+        } catch {
+            mailOrganization = previous
+            let failure = (error as? StorageFailure) ?? StorageFailure(.mailOrganization, error: error)
+            StorageDiagnostics.record(failure); actionError = failure.localizedDescription
+            return false
+        }
     }
     func setCategory(_ category: MailCategory?, for message: MailMessage) {
+        let previous = mailOrganization
         mailOrganization.categories[MailOrganization.key(for: message)] = category
-        saveOrganization()
+        guard saveOrganization(previous: previous) else { return }
         rebuild()
     }
     func addLabel(_ name: String) {
+        let previous = mailOrganization
         let label = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
         guard !label.isEmpty, !mailOrganization.labels.contains(where: { $0.localizedCaseInsensitiveCompare(label) == .orderedSame }) else { return }
         mailOrganization.labels.append(label)
         mailOrganization.labels.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        saveOrganization()
+        guard saveOrganization(previous: previous) else { return }
     }
     func toggleLabel(_ label: String, for message: MailMessage) {
+        let previous = mailOrganization
         let key = MailOrganization.key(for: message)
         var labels = mailOrganization.messageLabels[key] ?? []
         if labels.contains(label) { labels.removeAll { $0 == label } } else { labels.append(label) }
         mailOrganization.messageLabels[key] = labels.isEmpty ? nil : labels
-        saveOrganization()
+        guard saveOrganization(previous: previous) else { return }
+        refreshDerivedSnapshots(inbox: inboxMessages)
+    }
+    func replaceLabels(_ labels: [String], for message: MailMessage) {
+        let previous = mailOrganization
+        let desired = Set(labels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        mailOrganization.labels = Array(Set(mailOrganization.labels).union(desired)).sorted()
+        mailOrganization.messageLabels[MailOrganization.key(for: message)] = desired.isEmpty ? nil : desired.sorted()
+        guard saveOrganization(previous: previous) else { return }
         refreshDerivedSnapshots(inbox: inboxMessages)
     }
     func deleteLabel(_ label: String) {
+        let previous = mailOrganization
         mailOrganization.labels.removeAll { $0 == label }
         for key in Array(mailOrganization.messageLabels.keys) {
             mailOrganization.messageLabels[key]?.removeAll { $0 == label }
             if mailOrganization.messageLabels[key]?.isEmpty == true { mailOrganization.messageLabels[key] = nil }
         }
-        saveOrganization()
+        guard saveOrganization(previous: previous) else { return }
         refreshDerivedSnapshots(inbox: inboxMessages)
     }
 
@@ -959,6 +981,7 @@ final class AppModel: ObservableObject {
         try? PrivateFileStore.secureDirectory(dir)
         return dir.appendingPathComponent("accounts.json")
     }
+    private static var organizationURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("mail-organization.json") }
     private static var scheduleURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("scheduled.json") }
     private static var snoozeURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("snoozed.json") }
     private static var followUpURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("follow-up-reminders.json") }
@@ -1053,6 +1076,14 @@ final class AppModel: ObservableObject {
             benchmarkIsolation = true
             mailOrganization = MailOrganization()
             return
+        }
+        do {
+            mailOrganization = try MailOrganizationPersistence.load(from: Self.organizationURL,
+                legacy: Self.testingStoreDirectory == nil ? d.data(forKey: "ackmail.mailOrganization.v1") : nil)
+        } catch {
+            organizationLoadFailed = true
+            let failure = StorageFailure(.mailOrganization, error: error)
+            StorageDiagnostics.record(failure); actionError = failure.localizedDescription
         }
         if let data = try? Data(contentsOf: Self.scheduleURL), let s = try? JSONDecoder().decode([ScheduledMail].self, from: data) { scheduled = s }
         if let data = try? Data(contentsOf: Self.snoozeURL), let s = try? JSONDecoder().decode([String: SnoozedMail].self, from: data) { snoozed = s }
@@ -4436,6 +4467,7 @@ extension AppModel {
         case "lookup_contact":
             return await VoiceAndMemoryStore.lookupContact(query: str("query"))
         case "list_user_rules":
+            if let failure = UserRulesStore.shared.lastFailure { return failure.localizedDescription }
             let rules = UserRulesStore.shared.all()
             if rules.isEmpty { return "No user mail rules configured." }
             return rules.map { r in
@@ -4451,15 +4483,19 @@ extension AppModel {
             let slArg = str("smart_label").lowercased()
             let sl = slArg.isEmpty ? nil : SmartLabel.allCases.first { $0.rawValue.lowercased() == slArg }
             let val = str("value").isEmpty ? nil : str("value")
-            let created = UserRulesStore.shared.add(UserMailRule(id: UUID(), name: ruleName, enabled: true, fromContains: fromFilter, subjectContains: subjFilter, smartLabel: sl, action: action, actionValue: val, createdAt: Date()))
-            return "Created rule “\(created.name)” (id:\(created.id.uuidString), action: \(created.action.title))."
+            do {
+                let created = try UserRulesStore.shared.add(UserMailRule(id: UUID(), name: ruleName, enabled: true, fromContains: fromFilter, subjectContains: subjFilter, smartLabel: sl, action: action, actionValue: val, createdAt: Date()))
+                return "Created rule “\(created.name)” (id:\(created.id.uuidString), action: \(created.action.title))."
+            } catch { return "Could not save rule: \(error.localizedDescription)" }
         case "delete_user_rule":
             guard let ruleID = UUID(uuidString: str("id")),
                   let existing = UserRulesStore.shared.all().first(where: { $0.id == ruleID }) else {
                 return "No user rule found with that ID. Call list_user_rules first."
             }
-            UserRulesStore.shared.delete(id: ruleID)
-            return "Deleted rule “\(existing.name)”."
+            do {
+                try UserRulesStore.shared.delete(id: ruleID)
+                return "Deleted rule “\(existing.name)”."
+            } catch { return "Could not delete rule: \(error.localizedDescription)" }
         case "search_local":
             let q = str("query").trimmingCharacters(in: .whitespacesAndNewlines)
             let requestedFolder = str("folder").trimmingCharacters(in: .whitespacesAndNewlines)

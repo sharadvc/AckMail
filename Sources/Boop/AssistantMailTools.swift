@@ -96,10 +96,12 @@ extension AppModel {
             return rescheduleAssistantMail(item, at: date)
         case "snooze_message":
             guard let message = allowedMessage(), let date = ISO8601DateFormatter().date(from: str("until")), date > Date() else { return "Choose a scoped message and future ISO8601 time." }
+            actionError = nil
             snooze(message, until: date)
             return actionError ?? "Message snoozed until \(date.formatted())."
         case "wake_message":
             guard let entry = snoozed[str("id")], allowed.contains(entry.message.accountID) else { return "No snoozed message in selected scope." }
+            actionError = nil
             wake(str("id")); return actionError ?? "Message returned to the inbox."
         case "remove_follow_up_reminder":
             guard reminders.contains(where: { $0.id == str("id") }) else { return "No reminder in selected scope." }
@@ -107,17 +109,22 @@ extension AppModel {
         case "set_message_labels":
             guard let message = allowedMessage(), let wanted = args["labels"] as? [String], wanted.count <= 20,
                   wanted.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= 40 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) else { return "Choose a scoped message and up to 20 valid labels of 40 characters each." }
-            let desired = Set(wanted.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            for label in desired { addLabel(label) }
-            for label in Set(labels(for: message)).symmetricDifference(desired) { toggleLabel(label, for: message) }
-            return "Local message labels updated: \(desired.sorted().joined(separator: ", "))."
+            actionError = nil
+            replaceLabels(wanted, for: message)
+            if let error = actionError { return "Could not update labels: \(error)" }
+            return "Local message labels updated: \(labels(for: message).joined(separator: ", "))."
         case "set_importance":
             guard let message = allowedMessage(), ["important", "not_important", "automatic"].contains(str("value")) else { return "Choose a scoped message and important, not_important or automatic." }
+            actionError = nil
             setImportance(str("value") == "automatic" ? nil : str("value") == "important", for: message)
+            if let error = actionError { return "Could not update importance: \(error)" }
             return "Importance updated."
         case "set_category":
             guard let message = allowedMessage(), str("category") == "automatic" || MailCategory(rawValue: str("category")) != nil else { return "Choose a scoped message and primary, updates, promotions or automatic." }
-            setCategory(MailCategory(rawValue: str("category")), for: message); return "Local category updated. No mail was moved to a server folder."
+            actionError = nil
+            setCategory(MailCategory(rawValue: str("category")), for: message)
+            if let error = actionError { return "Could not update category: \(error)" }
+            return "Local category updated. No mail was moved to a server folder."
         case "forward_message":
             guard let message = allowedMessage(), assistantReadsBodies else { return "Choose a scoped message and allow body reading to prepare a forward." }
             do {

@@ -194,76 +194,68 @@ struct UserMailRule: Codable, Identifiable, Equatable {
 final class UserRulesStore {
     static let shared = UserRulesStore()
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "com.sharad.boop.user-rules", qos: .utility)
     private let fileURL: URL
     private var rules: [UserMailRule] = []
+    private var failure: StorageFailure?
+    private var loadFailed = false
 
-    init(fileURL: URL? = nil) {
-        if let fileURL {
-            self.fileURL = fileURL
-        } else {
-            let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Boop")
-            try? PrivateFileStore.secureDirectory(dir)
-            self.fileURL = dir.appendingPathComponent("user-rules.json")
-        }
-        load()
+    var lastFailure: StorageFailure? {
+        lock.lock(); defer { lock.unlock() }
+        return failure
     }
-
+    init(fileURL: URL? = nil) {
+        self.fileURL = fileURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Boop/user-rules.json")
+        guard FileManager.default.fileExists(atPath: self.fileURL.path) else { return }
+        do { rules = try JSONDecoder().decode([UserMailRule].self, from: Data(contentsOf: self.fileURL)) }
+        catch {
+            let failure = StorageFailure(.assistantRules, error: error)
+            self.failure = failure; loadFailed = true
+            StorageDiagnostics.record(failure)
+        }
+    }
     func all() -> [UserMailRule] {
         lock.lock(); defer { lock.unlock() }
         return rules
     }
-
+    /// Publish only after the atomic file write and directory sync succeed.
+    private func commit(_ update: (inout [UserMailRule]) -> Void) throws {
+        lock.lock(); defer { lock.unlock() }
+        if loadFailed { throw failure ?? StorageFailure(.assistantRules, code: -1) }
+        var next = rules
+        update(&next)
+        do {
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: fileURL)
+            rules = next; failure = nil
+        } catch {
+            let failure = StorageFailure(.assistantRules, error: error)
+            self.failure = failure
+            StorageDiagnostics.record(failure)
+            throw failure
+        }
+    }
     @discardableResult
-    func add(_ rule: UserMailRule) -> UserMailRule {
-        lock.lock()
-        rules.insert(rule, at: 0)
-        let snap = rules
-        lock.unlock()
-        persist(snap)
+    func add(_ rule: UserMailRule) throws -> UserMailRule {
+        try commit { $0.insert(rule, at: 0) }
         return rule
     }
-
-    func setEnabled(_ enabled: Bool, id: UUID) {
-        lock.lock()
-        if let idx = rules.firstIndex(where: { $0.id == id }) {
-            rules[idx].enabled = enabled
-        }
-        let snap = rules
-        lock.unlock()
-        persist(snap)
+    func setEnabled(_ enabled: Bool, id: UUID) throws {
+        try commit { rules in if let index = rules.firstIndex(where: { $0.id == id }) { rules[index].enabled = enabled } }
     }
-
-    func delete(id: UUID) {
-        lock.lock()
-        rules.removeAll { $0.id == id }
-        let snap = rules
-        lock.unlock()
-        persist(snap)
+    func delete(id: UUID) throws {
+        try commit { $0.removeAll { $0.id == id } }
     }
-
     func matchingRules(for message: MailMessage) -> [UserMailRule] {
         all().filter { $0.matches(message) }
-    }
-
-    private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([UserMailRule].self, from: data) else { return }
-        lock.lock(); rules = decoded; lock.unlock()
-    }
-
-    private func persist(_ snapshot: [UserMailRule]) {
-        queue.async { [fileURL] in
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? PrivateFileStore.writeAtomically(data, to: fileURL)
-            }
-        }
     }
 }
 
 enum AutonomyEngineTests {
     static func selfTest() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-autonomy-\(UUID().uuidString)")
+        try PrivateFileStore.secureDirectory(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+
         // 1. Destructive/outward actions MUST ALWAYS require confirmation even in autoWithUndo mode
         for tool in ["send_email", "send_reply", "forward_message", "execute_move_plan", "unsubscribe_subscriptions", "respond_to_invitation", "schedule_send", "cancel_scheduled"] {
             guard AutonomyPolicy.policy(for: tool, args: [:], mode: .autoWithUndo) == .confirm else {
@@ -280,7 +272,7 @@ enum AutonomyEngineTests {
         }
 
         // 2. Activity feed + undo
-        let feedURL = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-feed-\(UUID().uuidString).json")
+        let feedURL = root.appendingPathComponent("feed.json")
         defer { try? FileManager.default.removeItem(at: feedURL) }
         let feed = AIActivityFeed(fileURL: feedURL)
         let entry = feed.record(tool: "mark_read", summary: "Marked read", messageID: "m1", previousState: ["isRead": "false"])
@@ -288,14 +280,14 @@ enum AutonomyEngineTests {
         guard feed.recent().first?.undone == true else { throw MailError("Activity feed undo failed") }
 
         // 3. User rules
-        let rulesURL = FileManager.default.temporaryDirectory.appendingPathComponent("ackmail-rules-\(UUID().uuidString).json")
+        let rulesURL = root.appendingPathComponent("rules.json")
         defer { try? FileManager.default.removeItem(at: rulesURL) }
         let store = UserRulesStore(fileURL: rulesURL)
         let rule = UserMailRule(id: UUID(), name: "Archive receipts", enabled: true, fromContains: "stripe", subjectContains: "receipt", smartLabel: nil, action: .archive, actionValue: nil, createdAt: Date())
-        store.add(rule)
+        try store.add(rule)
         let msg = MailMessage(accountID: UUID(), uid: 1, mailbox: "INBOX", role: .inbox, fromName: "Stripe", fromAddr: "billing@stripe.com", subject: "Your receipt", date: Date(), isRead: false, messageID: "<r1>", preview: "")
         guard store.matchingRules(for: msg).count == 1 else { throw MailError("User rule matching failed") }
-        store.setEnabled(false, id: rule.id)
+        try store.setEnabled(false, id: rule.id)
         guard store.matchingRules(for: msg).isEmpty else { throw MailError("Disabled rule still matched") }
         print("Phase 4 AutonomyPolicy, AIActivityFeed & UserRulesStore OK")
     }

@@ -20,12 +20,15 @@ Validation: release build passed without warnings; `Tests/local_regressions.py` 
 
 `AssistantTurnBudget` checks monotonic time, call capacity, and context size without consuming capacity on refusal. `AssistantFirstTokenClock` records the first streamed token instead of total completion time. `Tests/assistant_execution_driver.swift` covers boundaries and first-token retention. The warning-free release build and full expanded local suite passed, now including phase 3/4/5 helper tests.
 
+## Durable storage and tool-envelope slice (validated)
+
+Rules now throw typed storage failures and publish only after atomic writes. Organization is migrated to an atomic JSON snapshot included in backups; failures roll back live values. Corrupt files are preserved. Native label failure/recovery is exercised in `--reviewtest`; focused storage scripts cover migration, reload and disk faults. The tool parser rejects prose/examples and partially malformed batches, including Unicode and literal closing tags inside JSON. The warning-free release build and full local suite passed.
+
 ## Remaining audit work
 
-- Native request policy covering intent, exclusions, targets, and external data.
+- Native request policy covering intent, exclusions, targets, and external data. Protocol correction must not turn quoted examples or honest refusals into extra mail reads.
 - Connect untrusted-read attribution to approvals and test adversarial workflows.
 - Replace string outcomes with typed results and a per-turn action ledger.
-- Verify durable success for organization/rule writes and surface failures.
 - Resolve disconnected automation/autonomy/background settings without advertising nonfunctional behavior.
 - Account-scoped relationship memory, including migration/deletion tests.
 - Accurate first-token timing and bounded whole-turn cancellation.

@@ -97,3 +97,11 @@ At the owner's request, 1.0.0 build 3 is published as a stable GitHub Release, n
 ## Streaming patch release
 
 1.0.1 build 4 replaces AsyncBytes consumption with serial URLSession data-delegate processing. The macOS 15 hosted early-completion regression failed before this patch. Keep 1.0.0 tags and assets intact; distribute the fix under a new immutable patch tag.
+
+## AckAI request boundaries and local organization durability
+
+AckAI no longer starts mail reviews from substring triggers. The model must propose tools for the actual request, and native mutation approval remains mandatory. Tool examples mixed with prose and partially malformed tool batches are rejected rather than partially executed. Account-unscoped legacy voice/contact memory is excluded from prompts until its provenance is represented explicitly.
+
+Local labels, categories and importance now use `mail-organization.json` as their canonical durable snapshot. Legacy preference data is copied atomically on first use and retained for recovery. Successful writes also mirror the legacy preference on production installs. Failure rolls back the live value and surfaces a typed storage error; a corrupt canonical file is preserved and blocks replacement. Backup export includes and validates the canonical file; restoring an older backup without it removes the current file so its legacy preferences can be migrated on next launch. Test stores never write the production preference mirror.
+
+Saved rules publish changes only after atomic persistence and directory synchronization. Failed writes keep the previous live rules. Corrupt rule files are preserved and block mutation instead of being silently overwritten. Persistence does not grant permission to execute rules; execution policy and account ownership remain separate work.

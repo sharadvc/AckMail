@@ -8,7 +8,7 @@ import Darwin
         var files: [String: Data]
         var preferences: Data
     }
-    private static let names = ["accounts.json", "scheduled.json", "snoozed.json", "follow-up-reminders.json", "assistant-history.json", "composer-draft.json"]
+    private static let names = ["accounts.json", "scheduled.json", "snoozed.json", "follow-up-reminders.json", "assistant-history.json", "composer-draft.json", "mail-organization.json"]
     private static var testDefaults: UserDefaults?
     private static var testDomain: String?
     private static var testHistoryKey: Data?
@@ -58,6 +58,7 @@ import Darwin
             let accounts = try decoder.decode([Account].self, from: value)
             guard Set(accounts.map(\.id)).count == accounts.count else { throw MailError("Backup contains duplicate accounts.") }
         }
+        if let value = archive.files["mail-organization.json"] { _ = try decoder.decode(MailOrganization.self, from: value) }
         if let value = archive.files["composer-draft.json"] { _ = try decoder.decode(Draft.self, from: value) }
         if let value = archive.files["scheduled.json"] { _ = try decoder.decode([ScheduledMail].self, from: value) }
         if let value = archive.files["snoozed.json"] { _ = try decoder.decode([String: SnoozedMail].self, from: value) }
@@ -166,6 +167,9 @@ import Darwin
         try PrivateFileStore.writeAtomically(JSONEncoder().encode([item]), to: root.appendingPathComponent("scheduled.json"))
         var draft = Draft(); draft.accountID = account.id; draft.to = "draft@example.com"; draft.body = "Recovery text"
         try PrivateFileStore.writeAtomically(JSONEncoder().encode(draft), to: root.appendingPathComponent("composer-draft.json"))
+        var organization = MailOrganization(); organization.labels = ["Backup label"]
+        let organizationURL = root.appendingPathComponent("mail-organization.json")
+        try MailOrganizationPersistence.save(organization, to: organizationURL)
         let historyID = UUID()
         let conversation = ChatModel.Conversation(id: historyID, createdAt: Date(), updatedAt: Date(), title: "Private fixture", lines: [.init(role: .user, text: "private conversation")])
         let conversationObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(conversation))
@@ -190,6 +194,8 @@ import Darwin
         guard !accountJSON.contains("password"), !accountJSON.contains("access_token"), !accountJSON.contains("refresh_token") else {
             throw MailError("Account metadata contains credential fields")
         }
+        let decodedBackup = try validate(backup)
+        guard decodedBackup.files["mail-organization.json"] != nil else { throw MailError("Backup omitted mail organization") }
         try stage(backup)
         do { try stage(Data("invalid".utf8)); throw MailError("Invalid backup was accepted.") } catch is DecodingError { }
         var invalidHistory = archive
