@@ -881,6 +881,8 @@ private struct AssistantSettingsView: View {
                         historyCleared = model.chat.historyError == nil
                     }
                     .buttonStyle(.bordered)
+                    Button("Reset AI provider consent") { AIConsentStore.revokeAll() }
+                        .buttonStyle(.bordered)
                     Button(styleReset ? "Style reset" : "Reset writing style") {
                         VoiceAndMemoryStore.shared.resetStyle()
                         styleReset = true

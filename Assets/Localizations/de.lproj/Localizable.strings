@@ -1818,5 +1818,7 @@ in einer Minute bereit.</string>
 	<string>Ungelesene E-Mails, Einladungen und nächste Schritte</string>
 	<key>Upcoming invitations</key>
 	<string>Anstehende Einladungen</string>
+	<key>Reset AI provider consent</key>
+	<string>KI-Anbieterzustimmung zurücksetzen</string>
 </dict>
 </plist>

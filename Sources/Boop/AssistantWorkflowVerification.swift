@@ -217,6 +217,22 @@ import Foundation
             throw MailError("Reopening history bypassed body privacy")
         }
         print("Workflow: reopening archived conversation cannot bypass current privacy or reuse stale targets")
+        let priorConsent = UserDefaults.standard.object(forKey: "ackmail.aiEngineConsent.v1")
+        defer {
+            AIConsentStore.testingDecision = nil
+            if let priorConsent { UserDefaults.standard.set(priorConsent, forKey: "ackmail.aiEngineConsent.v1") }
+            else { UserDefaults.standard.removeObject(forKey: "ackmail.aiEngineConsent.v1") }
+        }
+        AIConsentStore.revokeAll()
+        var consentPrompts = 0
+        AIConsentStore.testingDecision = { _ in consentPrompts += 1; return false }
+        let promptCount = PromptAuditLog.shared.recent().count
+        var deniedInference = false
+        do { _ = try await Assistant.run("PRIVATE_CONSENT_DENIAL_SENTINEL", engine: .openAIAPI) }
+        catch { deniedInference = error.localizedDescription.contains("permission was not granted") }
+        guard deniedInference, consentPrompts == 1, !AIConsentStore.hasConsented(engine: .openAIAPI),
+              PromptAuditLog.shared.recent().count == promptCount else { throw MailError("Inference bypassed denial or retained denied prompt") }
+        print("Workflow: inference consent denial aborts before provider execution and prompt logging")
         print("Deterministic AckAI workflow fixtures passed; no external AI or mail service used")
     }
 }

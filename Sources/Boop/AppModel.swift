@@ -3743,10 +3743,9 @@ extension AppModel {
                 for await (index, text) in group { evidence[index] = text }
             }
         }
-        let activity = await agentRunExtended("list_mail_activity", args)
         let windowNote = hours.map { "last \(Int($0))h" } ?? days.map { "last \(Int($0))d" } ?? query
         let coverage = "Reviewed \(messages.count) unique\(unreadOnly ? " unread" : "") messages (\(windowNote)) in selected scope (matched \(max(result.total, messages.count))). Excerpts are bounded; use read_message for full text."
-        return coverage + (result.total > messages.count ? " More matches may exist." : "") + "\n" + (result.failures.isEmpty ? "Server search completed." : "Search incomplete: " + result.failures.joined(separator: "; ")) + "\n\n" + evidence.joined(separator: "\n\n") + "\n\nApp activity:\n" + activity
+        return coverage + (result.total > messages.count ? " More matches may exist." : "") + "\n" + (result.failures.isEmpty ? "Server search completed." : "Search incomplete: " + result.failures.joined(separator: "; ")) + "\n\n" + evidence.joined(separator: "\n\n")
     }
 
     func agentActionDescription(_ name: String, _ args: [String: Any]) -> String {

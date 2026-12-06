@@ -1,4 +1,5 @@
 import CryptoKit
+import AppKit
 import Foundation
 
 /// Redacts obvious secrets (API keys, OTPs, temporary passwords) before sending email content to cloud AI models.
@@ -108,23 +109,38 @@ struct TurnTaintTracker {
 /// Per-engine explicit user consent for sending mail content to cloud vs on-device models.
 enum AIConsentStore {
     private static let key = "ackmail.aiEngineConsent.v1"
+    private static let lock = NSLock()
+    @MainActor static var testingDecision: ((Assistant.Engine) -> Bool)?
 
     static func consentedEngines() -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        lock.lock(); defer { lock.unlock() }
+        return Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
     }
-
-    static func hasConsented(engine: Assistant.Engine) -> Bool {
-        consentedEngines().contains(engine.rawValue)
-    }
-
+    static func hasConsented(engine: Assistant.Engine) -> Bool { consentedEngines().contains(engine.rawValue) }
     static func grantConsent(for engine: Assistant.Engine) {
-        var set = consentedEngines()
+        lock.lock(); defer { lock.unlock() }
+        var set = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
         set.insert(engine.rawValue)
         UserDefaults.standard.set(Array(set), forKey: key)
     }
-
     static func revokeAll() {
+        lock.lock(); defer { lock.unlock() }
         UserDefaults.standard.removeObject(forKey: key)
+    }
+    static func ensureConsent(for engine: Assistant.Engine) async -> Bool {
+        await AIConsentCoordinator.shared.authorize(provider: engine.rawValue,
+            check: { hasConsented(engine: engine) }, save: { grantConsent(for: engine) }, request: {
+                await MainActor.run {
+                    if AppModel.testingStoreDirectory != nil, let testingDecision { return testingDecision(engine) }
+                    guard NSApp?.isRunning == true else { return false }
+                    let alert = NSAlert()
+                    alert.messageText = "Allow AckAI to use \(engine.title)?"
+                    alert.informativeText = "Selected account headers, permitted email and attachment excerpts, your messages and standing instructions may be sent to this provider or its configured CLI service. Account selection and body-access settings still apply. No mail change is authorized by this permission. You can reset provider consent in Settings."
+                    alert.addButton(withTitle: "Allow for this provider")
+                    alert.addButton(withTitle: "Don't allow")
+                    return alert.runModal() == .alertFirstButtonReturn
+                }
+            })
     }
 }
 

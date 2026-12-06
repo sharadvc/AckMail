@@ -17,6 +17,14 @@ Baseline: `Benchmarks/phase-a-baseline.json`. Ten samples/feature, nearest-rank 
 
 Validation: deterministic interval union/approval exclusion tests; optional-TTFT encoding and numeric-record compatibility; debug benchmark; warning-free release build (128.78s); full `Tests/local_regressions.py` including AssistantWorkflowVerification passed. The rejected first probe did not link its messages into a thread and is not an accepted baseline.
 
+## Step 2: privacy
+
+`Assistant.run` now checks per-provider consent before prompt auditing or provider execution. Native first-use UI explains transmitted context and does not authorize mail mutations. Denial exits with a visible error. Concurrent requests share one first-use decision per provider; providers do not share grants. Selected provider resolution is frozen across the permission wait. Background calls cannot initiate first-use prompts. Consent wait is excluded from agent time, and model attempt spans now exclude it. Settings can reset provider grants.
+
+`agentReviewMail` no longer invokes activity listing. Generic activity omits draft bodies even when body access is allowed; explicit `list_drafts` still respects the body-access setting.
+
+Validation: actual review fixture failed before the fix and passed after it; consent single-flight/denial/revocation/provider-isolation tests; production `Assistant.run` denial fixture verifies no inference or prompt-audit record; warning-free release build (130.25s); full local suite passed after adding the missing German reset-button translation. Native UI presentation is code-verified; manual first-use consent UX and real-provider inference are unverified.
+
 ## Remaining work
 
-Step 2 provider consent and context-disclosure fixes; step 3 typed outcomes/coverage; step 4 measured bounded concurrency, LRU and optional model routing. No Phase A speed improvement is claimed yet.
+Step 3 typed outcomes/coverage; step 4 measured bounded concurrency, LRU and optional model routing. No Phase A speed improvement is claimed yet.

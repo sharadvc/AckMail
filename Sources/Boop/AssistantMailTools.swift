@@ -48,7 +48,7 @@ extension AppModel {
             }
             if ["list_mail_activity", "list_drafts"].contains(name) {
                 if let accountID = draft.accountID, allowed.contains(accountID), !draft.to.isEmpty || !draft.subject.isEmpty || !draft.body.isEmpty {
-                    sections.append("Local unsent draft | from:\(account(accountID)?.email ?? "") | to:\(draft.to) | subject:\(draft.subject)" + (assistantReadsBodies ? "\nBody:\(String(draft.body.prefix(4000)))" : "\nBody hidden by privacy setting."))
+                    sections.append("Local unsent draft | from:\(account(accountID)?.email ?? "") | to:\(draft.to) | subject:\(draft.subject)" + (name == "list_drafts" && assistantReadsBodies ? "\nBody:\(String(draft.body.prefix(4000)))" : (name == "list_drafts" ? "\nBody hidden by privacy setting." : "\nBody omitted from generic activity listing.")))
                 } else { sections.append("No local composer draft in this account scope. Use list_messages folder:drafts for provider drafts.") }
             }
             if ["list_mail_activity", "get_sync_status"].contains(name) {

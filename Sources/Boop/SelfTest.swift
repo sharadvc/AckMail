@@ -444,8 +444,13 @@ enum SelfTest {
             model.assistantReadsBodies = true
             let result = await model.agentRun("review_mail", ["query": "from:sender", "limit": 2])
             guard result.components(separatedBy: "Verified message content").count == 3,
-                  result.contains("End of message.\nHello"), result.contains("Scheduled sends (0)"),
-                  result.contains("Follow-up reminders (0)"), !result.contains("Could not read") else { throw MailError("Review stopped at headers or omitted app activity: \(String(result.prefix(500)))") }
+                  result.contains("End of message.\nHello"), !result.contains("App activity:"),
+                  !result.contains("Scheduled sends"), !result.contains("Could not read") else { throw MailError("Review stopped at headers or omitted app activity: \(String(result.prefix(500)))") }
+            model.draft.accountID = account.id
+            model.draft.body = "DRAFT_PRIVACY_SENTINEL"
+            let activity = await model.agentRun("list_mail_activity", [:])
+            let drafts = await model.agentRun("list_drafts", [:])
+            guard !activity.contains("DRAFT_PRIVACY_SENTINEL"), drafts.contains("DRAFT_PRIVACY_SENTINEL") else { throw MailError("Generic activity disclosed draft body or explicit draft access broke") }
             let sparseReview = await model.agentRun("review_mail", ["query": "from:sender", "limit": 40, "unread_only": true])
             guard !sparseReview.contains("Must not enter filtered review") else { throw MailError("Filtered review included unrelated cached mail") }
             model.assistantReadsBodies = false
@@ -478,7 +483,7 @@ enum SelfTest {
             guard restored.history.count == 1, !restored.lines.contains(where: { $0.text.contains("Private history fixture") }) else {
                 throw MailError("Cleared history was resurrected")
             }
-            print("Combined mail review reads verified bodies, lists activity, respects privacy and gates every critical tool OK")
+            print("Mail review excludes incidental activity; explicit listings respect body privacy and native tool gates OK")
         } catch { print("Review test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 

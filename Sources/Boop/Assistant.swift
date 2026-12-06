@@ -279,21 +279,29 @@ enum Assistant {
                     tier: ModelTier = .large, systemPrefix: String? = nil,
                     promptBreakdown: PromptSectionBreakdown? = nil,
                     onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        try Task.checkCancellation()
+        guard let selected = engine ?? preferred else { throw AIError.noEngine }
         let trace = AssistantTurnInstrumentation.current
-        let spanStart = trace?.begin()
-        defer { if let trace, let spanStart { trace.end(.model, since: spanStart) } }
+        if !AIConsentStore.hasConsented(engine: selected) {
+            guard !isBackground else { throw AIError.failed("Allow this AI provider in an explicit request before using background inference.") }
+            let waitStart = trace?.begin()
+            let allowed = await AIConsentStore.ensureConsent(for: selected)
+            if let trace, let waitStart { trace.end(.approval, since: waitStart) }
+            try Task.checkCancellation()
+            guard allowed else { throw AIError.failed("AI provider permission was not granted for \(selected.title). No content was sent.") }
+        }
+        try Task.checkCancellation()
         if case .exceeded(let spent, let cap) = AIUsageTracker.shared.checkBudget() {
             throw AIError.failed("Daily AI usage cap reached ($\(String(format: "%.2f", spent)) / $\(String(format: "%.2f", cap))). Raise the cap in Settings → AI Assistant to continue.")
         }
         if isBackground && !AIUsageTracker.shared.canRunBackgroundCall() {
             throw AIError.failed("Daily background AI call cap reached.")
         }
-        let selected = engine ?? preferred
         let (safePrompt, redactedCount) = SecretRedactor.redact(prompt)
-        let engineName = selected?.rawValue ?? "none"
-        let modelName = selected?.model(for: tier) ?? selected?.model ?? "default"
+        let engineName = selected.rawValue
+        let modelName = selected.model(for: tier) ?? selected.model ?? "default"
         let effectiveTimeout: TimeInterval = timeout ?? {
-            if selected?.isAPI == true { return tier == .small ? 45 : 90 }
+            if selected.isAPI { return tier == .small ? 45 : 90 }
             return 120
         }()
         let start = CFAbsoluteTimeGetCurrent()
@@ -311,7 +319,9 @@ enum Assistant {
         for attempt in 0..<2 {
             do {
                 try Task.checkCancellation()
-                let result = try await runRaw(safePrompt, engine: engine, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
+                let roundStart = trace?.begin()
+                defer { if let trace, let roundStart { trace.end(.model, since: roundStart) } }
+                let result = try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
                 try Task.checkCancellation()
                 if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
                 let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
@@ -330,7 +340,7 @@ enum Assistant {
                     systemPrefix: systemPrefix ?? "", userPayload: safePrompt,
                     responsePreview: String(result.prefix(1200)), redactedSecretsCount: redactedCount
                 ))
-                if let selected { await AssistantProviderStatus.shared.record(selected, notice: nil) }
+                await AssistantProviderStatus.shared.record(selected, notice: nil)
                 return result
             } catch {
                 if Task.isCancelled {
@@ -356,7 +366,7 @@ enum Assistant {
             estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
         ))
         let notice = AssistantProviderNotice.parse(errText)
-        if let selected { await AssistantProviderStatus.shared.record(selected, notice: notice) }
+        await AssistantProviderStatus.shared.record(selected, notice: notice)
         throw AIError.failed(notice.message)
     }
 
