@@ -68,12 +68,16 @@ with tempfile.TemporaryDirectory(prefix='ackmail-execution-test-') as directory:
     consent = str(Path(directory) / "consent-test")
     run(["swiftc", "Sources/Boop/AIConsentCoordinator.swift", "Tests/assistant_consent_driver.swift", "-o", consent])
     run([consent])
+    outcome = str(Path(directory) / 'outcome-test')
+    run(['swiftc', 'Sources/Boop/ToolOutcome.swift', 'Tests/assistant_outcome_driver.swift', '-o', outcome])
+    run([outcome])
     policy = str(Path(directory) / 'request-policy-test')
     run(['swiftc', 'Sources/Boop/AssistantRequestPolicy.swift', 'Tests/assistant_request_policy_driver.swift', '-o', policy])
     run([policy])
 
 for flag in ('--featuretest', '--ftstest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase3test', '--phase4test', '--phase5test', '--phase6test', '--phase7test', '--chatcancellationtest', '--agentworkflowtest'):
     run([BINARY, flag])
+run([sys.executable, '-B', 'Tests/assistant_outcomes_test.py', BINARY])
 run([BINARY, '--acptest', str(Path('Tests/acp_mock.py').resolve())])
 run([BINARY, '--clitest', str(Path('Tests/cli_mock.py').resolve())])
 requests = [

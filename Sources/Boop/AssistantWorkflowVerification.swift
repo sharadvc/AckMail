@@ -133,7 +133,7 @@ import Foundation
         fifth.regenerate(from: answer.id)
         try await wait { !fifth.busy || fifth.pendingApproval != nil }
         guard fifth.pendingApproval == nil, model.draft.subject == "Approved fixture" else { throw MailError("Regeneration replayed a mutation") }
-        guard fifth.lines.contains(where: { $0.tool == "compose_draft" && ($0.result ?? "").contains("not sent") }) else { throw MailError("Regeneration erased prior action evidence") }
+        guard fifth.lines.contains(where: { $0.tool == "compose_draft" && $0.outcome?.status == .success && ($0.result ?? "").contains("not sent") }) else { throw MailError("Regeneration erased prior action evidence") }
         print("Workflow: regeneration preserves action evidence and cannot repeat mutations")
         fifth.reviewSchedule("Schedule a fixture email.")
         try await wait { fifth.pendingSchedule != nil || !fifth.busy }
@@ -168,7 +168,7 @@ import Foundation
 
         let cancelledArgs: [String: Any] = ["id": message.id, "read": true]
         let unusedApproval = model.makeAgentApproval("mark_read", cancelledArgs)
-        let cancelled = Task { @MainActor in await model.agentRun("mark_read", cancelledArgs, approval: unusedApproval) }
+        let cancelled = Task { @MainActor in await model.agentRunText("mark_read", cancelledArgs, approval: unusedApproval) }
         cancelled.cancel()
         let cancelledResult = await cancelled.value
         guard cancelledResult.hasPrefix("Request cancelled before tool execution"),
@@ -185,7 +185,7 @@ import Foundation
         receiptChat.resolveApproval(true)
         try await wait { !receiptChat.busy }
         guard model.draft.subject == "Receipt fixture", receiptScript.calls == 1,
-              receiptChat.lines.contains(where: { $0.tool == "compose_draft" && ($0.result ?? "").contains("not sent") }) else {
+              receiptChat.lines.contains(where: { $0.tool == "compose_draft" && $0.outcome?.status == .success && ($0.result ?? "").contains("not sent") }) else {
             throw MailError("Stopping erased an already-completed action result")
         }
         print("Workflow: stopping after native completion preserves the actual action receipt")

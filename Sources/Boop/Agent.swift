@@ -96,7 +96,8 @@ final class ChatModel: ObservableObject {
         var role: Role
         var text: String
         var tool: String? = nil      // tool name for .tool lines
-        var result: String? = nil    // filled in once the tool has run
+        var result: String? = nil    // rendered native result for presentation
+        var outcome: ToolOutcome? = nil
         var sources: [String] = []
 
         init(role: Role, text: String, tool: String? = nil, result: String? = nil, sources: [String] = []) {
@@ -269,7 +270,8 @@ final class ChatModel: ObservableObject {
         lines.map { line in
             var result = line
             if result.role == .tool && result.result == nil {
-                result.result = "Interrupted before a result was recorded."
+                result.outcome = .partial("Interrupted before a result was recorded. Completion is unknown; check the mailbox before retrying.")
+                result.result = result.outcome?.userMessage
             }
             // Older builds could persist Codex's terminal transcript as either
             // an answer or a system note. Never surface that private diagnostic
@@ -355,7 +357,7 @@ final class ChatModel: ObservableObject {
                 self.lines[toolIndex].text = String(decoding: data, as: UTF8.self)
             }
             guard await self.recordCompletedTool(outcome.arguments == nil ? "prepare_schedule" : "schedule_send", result: outcome.result, index: toolIndex, runID: runID) else { return }
-            self.lines.append(Line(role: .assistant, text: outcome.result))
+            self.lines.append(Line(role: .assistant, text: outcome.result.userMessage))
         }
     }
 
@@ -388,13 +390,13 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    private func performScheduleReview(_ supplied: [String: Any], model: AppModel) async -> (result: String, arguments: [String: Any]?) {
+    private func performScheduleReview(_ supplied: [String: Any], model: AppModel) async -> (result: ToolOutcome, arguments: [String: Any]?) {
         var args = supplied
         let userIntent = lines.last(where: { $0.role == .user })?.text ?? ""
         if ScheduleDrafting.needsDraft(args), userIntent != "Schedule an email", (completionFixture != nil || Assistant.canRun(model.aiEngine)) {
             status = "Preparing the email and send time…"
             args = await completeSchedule(args, instruction: userIntent)
-            guard !Task.isCancelled else { return ("Scheduling stopped. No message was scheduled or sent.", nil) }
+            guard !Task.isCancelled else { return (.refused("Scheduling stopped. No message was scheduled or sent."), nil) }
         }
         let scope = requestScope
         let allowed = model.accounts.filter { scope.allows($0.id) }
@@ -406,10 +408,10 @@ final class ChatModel: ObservableObject {
         let request = AssistantScheduleRequest(accountID: sender?.id, to: args["to"] as? String ?? "", subject: args["subject"] as? String ?? "", body: args["body"] as? String ?? "", sendAt: explicitDate ?? relative ?? Date().addingTimeInterval(3600), scope: scope, requestedTime: explicitDate != nil || relative != nil)
         guard !Task.isCancelled, let confirmed = await askSchedule(request), !Task.isCancelled,
               let arguments = confirmed.arguments(accounts: model.accounts) else {
-            return ("Scheduling cancelled or invalid. No message was scheduled or sent. Do not retry without a new user request.", nil)
+            return (.refused("Scheduling cancelled or invalid. No message was scheduled or sent. Do not retry without a new user request."), nil)
         }
         let result = await model.agentRun("schedule_send", arguments, approval: model.makeAgentApproval("schedule_send", arguments))
-        return (result + "\nConfirmed subject: \(confirmed.subject)\nConfirmed message: \(String(confirmed.body.prefix(2000)))", arguments)
+        return (result.withMessage(result.userMessage + "\nConfirmed subject: \(confirmed.subject)\nConfirmed message: \(String(confirmed.body.prefix(2000)))"), arguments)
     }
 
     func send(_ raw: String) {
@@ -589,12 +591,12 @@ final class ChatModel: ObservableObject {
 
     /// Record actual native completion even when Stop arrived during its I/O.
     /// Cancellation prevents further work; it does not erase completed effects.
-    private func recordCompletedTool(_ name: String, result: String, index: Int, runID: UUID) async -> Bool {
-        await toolCompletionFixture?(name, result)
+    private func recordCompletedTool(_ name: String, result: ToolOutcome, index: Int, runID: UUID) async -> Bool {
+        await toolCompletionFixture?(name, result.userMessage)
         guard activeRunID == runID, lines.indices.contains(index) else { return false }
         var line = lines[index]
         recordUntrustedOutput(name)
-        line.tool = name; line.result = result
+        line.tool = name; line.result = result.userMessage; line.outcome = result
         lines[index] = line
         return isCurrentRun(runID)
     }
@@ -652,11 +654,10 @@ final class ChatModel: ObservableObject {
                 self.status = progress
             }
             guard isCurrentRun(runID), lines.indices.contains(index) else { return }
-            lines[index].result = result
-            guard result.hasPrefix("Prepared move plan "),
-                  let planID = result.components(separatedBy: " ").dropFirst(3).first?.trimmingCharacters(in: .punctuationCharacters),
-                  UUID(uuidString: planID) != nil else {
-                lines.append(Line(role: .assistant, text: result))
+            lines[index].result = result.userMessage
+            lines[index].outcome = result
+            guard result.status == .success, let planID = result.affectedIDs.first, UUID(uuidString: planID) != nil else {
+                lines.append(Line(role: .assistant, text: result.userMessage))
                 return
             }
             let action: [String: Any] = ["plan_id": planID]
@@ -676,7 +677,7 @@ final class ChatModel: ObservableObject {
                 self.status = progress
             }
             guard await recordCompletedTool("execute_move_plan", result: outcome, index: actionIndex, runID: runID) else { return }
-            lines.append(Line(role: .assistant, text: outcome))
+            lines.append(Line(role: .assistant, text: outcome.userMessage))
             return
         }
         guard completionFixture != nil || Assistant.canRun(model.aiEngine) else {
@@ -710,7 +711,7 @@ final class ChatModel: ObservableObject {
             switch line.role {
             case .user: return "User: \(line.text)"
             case .assistant: return "Assistant: \(line.text)"
-            case .tool: return "AckMail tool \(line.tool ?? "unknown") arguments: \(line.text)\nResult: \(String((line.result ?? "(interrupted)").prefix(2000)))"
+            case .tool: return "AckMail tool \(line.tool ?? "unknown") arguments: \(line.text)\nResult: \(line.outcome.map { $0.withMessage(String($0.userMessage.prefix(2000))).modelText } ?? String((line.result ?? "(interrupted; legacy status unknown)").prefix(2000)))"
             case .system: return "System: \(line.text)"
             }
         }
@@ -737,7 +738,7 @@ final class ChatModel: ObservableObject {
         if AssistantCapabilities.needsBriefing(userPromptText) {
             let lowerPrompt = userPromptText.lowercased()
             var args: [String: Any] = ["limit": 30]
-            var label = "Review recent mail and app activity"
+            var label = "Review recent mail"
             if lowerPrompt.contains("unread") {
                 args["unread_only"] = true
             }
@@ -749,10 +750,10 @@ final class ChatModel: ObservableObject {
                 label = "Review last 7 days of mail"
             } else if lowerPrompt.contains("today") && !lowerPrompt.contains("deadline") {
                 args["query"] = AssistantCapabilities.todayQuery(at: requestStartedAt)
-                label = "Review today’s mail and app activity"
+                label = "Review today’s mail"
             } else {
                 args["hours"] = 48
-                label = "Review recent mail and app activity"
+                label = "Review recent mail"
             }
             lines.append(Line(role: .tool, text: label, tool: "review_mail"))
             let index = lines.count - 1
@@ -761,9 +762,10 @@ final class ChatModel: ObservableObject {
                 self.status = progress
             }
             guard isCurrentRun(runID), lines.indices.contains(index) else { return }
-            lines[index].result = result
-            transcript.append("Tool result for review_mail (actual retrieved message contents and activity):\n\(result)")
-            sources = ChatStyle.mailRows(result).filter { model.sourceMessage($0.id) != nil }.map(\.id)
+            lines[index].result = result.userMessage
+            lines[index].outcome = result
+            transcript.append("Tool result for review_mail:\n\(result.modelText)")
+            sources = result.bodyEvidenceIDs
         }
         var retriedToolProtocol = false
         var retriedIncompleteAnswer = false
@@ -896,7 +898,7 @@ final class ChatModel: ObservableObject {
                     let to = MIME.emailAddresses(lines.last(where: { $0.role == .user })?.text ?? "").first ?? ""
                     let outcome = await performScheduleReview(["to": to], model: model)
                     guard isCurrentRun(runID) else { return }
-                    lines.append(Line(role: .assistant, text: outcome.result))
+                    lines.append(Line(role: .assistant, text: outcome.result.userMessage))
                     return
                 }
                 // Some engines occasionally acknowledge the work after reading mail
@@ -927,7 +929,7 @@ final class ChatModel: ObservableObject {
             }
             if let refusal = calls.compactMap({ model.agentRequestRefusal($0.name, $0.args) }).first {
                 for call in calls { lines.append(Line(role: .tool, text: call.raw, tool: call.name)) }
-                for index in (lines.count - calls.count)..<lines.count { lines[index].result = refusal }
+                for index in (lines.count - calls.count)..<lines.count { lines[index].result = refusal; lines[index].outcome = .refused(refusal) }
                 transcript.append("Tool batch refused before execution: " + refusal)
                 continue
             }
@@ -938,10 +940,10 @@ final class ChatModel: ObservableObject {
                 let firstIndex = lines.count
                 lines.append(contentsOf: calls.map { Line(role: .tool, text: $0.raw, tool: $0.name) })
                 status = calls.allSatisfy({ $0.name == "read_message" }) ? "Reading \(calls.count) messages…" : "Running \(calls.count) checks in parallel…"
-                var ordered = Array(repeating: "", count: calls.count)
+                var ordered = Array(repeating: ToolOutcome.failed("Tool did not complete."), count: calls.count)
                 for start in stride(from: 0, to: calls.count, by: 4) {
                     if Task.isCancelled { return }
-                    await withTaskGroup(of: (Int, String).self) { group in
+                    await withTaskGroup(of: (Int, ToolOutcome).self) { group in
                         for index in start..<min(start + 4, calls.count) {
                             let call = calls[index]
                             group.addTask { (index, await model.agentRun(call.name, call.args)) }
@@ -952,19 +954,13 @@ final class ChatModel: ObservableObject {
                 guard isCurrentRun(runID), firstIndex + calls.count <= lines.count else { return }
                 var updatedLines = lines
                 for (index, result) in ordered.enumerated() {
-                    updatedLines[firstIndex + index].result = result
-                    let name = calls[index].name
-                    recordUntrustedOutput(name)
-                    if name == "review_mail" {
-                        for row in ChatStyle.mailRows(result) where model.sourceMessage(row.id) != nil && !sources.contains(row.id) { sources.append(row.id) }
-                    }
-                    if ["read_message", "read_thread", "read_pdf_attachment"].contains(name),
-                       !result.hasPrefix("Could not"), !result.hasPrefix("No message"),
-                       !result.hasPrefix("Reading message bodies"), let id = calls[index].args["id"] as? String,
-                       !sources.contains(id) { sources.append(id) }
+                    updatedLines[firstIndex + index].result = result.userMessage
+                    updatedLines[firstIndex + index].outcome = result
+                    recordUntrustedOutput(calls[index].name)
+                    for id in result.bodyEvidenceIDs where !sources.contains(id) { sources.append(id) }
                 }
                 lines = updatedLines
-                let labeled = zip(calls, ordered).map { "Tool result for \($0.name):\n\($1)" }.joined(separator: "\n\n")
+                let labeled = zip(calls, ordered).map { "Tool result for \($0.name):\n\($1.modelText)" }.joined(separator: "\n\n")
                 transcript.append(labeled)
                 continue
             }
@@ -978,7 +974,8 @@ final class ChatModel: ObservableObject {
                     guard !reviewedScheduleThisTurn else {
                         let result = "Scheduling was already reviewed in this turn. No duplicate was created. Wait for a new user request."
                         lines[toolIndex].result = result
-                        results.append("Tool result for scheduling: \(result)")
+                        lines[toolIndex].outcome = .refused(result)
+                        results.append("Tool result for scheduling: \(ToolOutcome.refused(result).modelText)")
                         continue
                     }
                     reviewedScheduleThisTurn = true
@@ -987,16 +984,16 @@ final class ChatModel: ObservableObject {
                     guard activeRunID == runID, lines.indices.contains(toolIndex) else { return }
                     if let arguments = outcome.arguments, let data = try? JSONSerialization.data(withJSONObject: arguments), let raw = String(data: data, encoding: .utf8) { lines[toolIndex].text = raw }
                     guard await recordCompletedTool(outcome.arguments == nil ? "prepare_schedule" : "schedule_send", result: outcome.result, index: toolIndex, runID: runID) else { return }
-                    results.append("Tool result for scheduling (these approved details replace the earlier draft):\n\(outcome.result)")
+                    results.append("Tool result for scheduling (these approved details replace the earlier draft):\n\(outcome.result.modelText)")
                     continue
                 }
-                var result: String
+                var result: ToolOutcome
                 if Self.approvalTools.contains(call.name) {
                     status = "Waiting for your approval…"
                     let description = model.agentActionDescription(call.name, actionArgs)
                     guard let key = AssistantCapabilities.key(call.name, actionArgs), reviewedActions.insert(key).inserted else {
                         let duplicate = "This action was already reviewed in this turn. It was not repeated. Wait for a new user request."
-                        lines[toolIndex].result = duplicate; results.append("Tool result for \(call.name):\n\(duplicate)")
+                        lines[toolIndex].result = duplicate; lines[toolIndex].outcome = .refused(duplicate); results.append("Tool result for \(call.name):\n\(ToolOutcome.refused(duplicate).modelText)")
                         continue
                     }
                     let approved = await askApproval(description)
@@ -1008,7 +1005,8 @@ final class ChatModel: ObservableObject {
                             self.status = progress
                         }
                     } else {
-                        lines[toolIndex].result = "The user declined this action. No further tools will run for this request."
+                        lines[toolIndex].outcome = .refused("The user declined this action. No further tools will run for this request.")
+                        lines[toolIndex].result = lines[toolIndex].outcome?.userMessage
                         lines.append(Line(role: .assistant, text: "Action declined. Earlier completed actions remain unchanged."))
                         return
                     }
@@ -1020,15 +1018,8 @@ final class ChatModel: ObservableObject {
                     }
                 }
                 guard await recordCompletedTool(call.name, result: result, index: toolIndex, runID: runID) else { return }
-                if call.name == "review_mail" {
-                    for row in ChatStyle.mailRows(result) where model.sourceMessage(row.id) != nil && !sources.contains(row.id) { sources.append(row.id) }
-                }
-                if ["read_message", "read_thread", "read_pdf_attachment", "review_mail"].contains(call.name), !result.hasPrefix("Could not"), !result.hasPrefix("No message"),
-                   !result.hasPrefix("No PDF"), !result.hasPrefix("Choose an exact"), !result.hasPrefix("PDF unlock cancelled"),
-                   !result.hasPrefix("Reading message bodies"), let id = call.args["id"] as? String, !sources.contains(id) {
-                    sources.append(id)
-                }
-                results.append("Tool result for \(call.name):\n\(result)")
+                for id in result.bodyEvidenceIDs where !sources.contains(id) { sources.append(id) }
+                results.append("Tool result for \(call.name):\n\(result.modelText)")
             }
             transcript.append(results.joined(separator: "\n\n"))
         }
@@ -2004,10 +1995,8 @@ private struct ToolActivityGroupView<Detail: View>: View {
 
     private var hasFailure: Bool {
         lines.contains { line in
-            guard let result = line.result else { return !busy }
-            let text = result.lowercased()
-            return ["could not", "move failed", "no message with", "unknown tool", "interrupted", "the user declined", "no move plan was created"].contains { text.hasPrefix($0) }
-                || text.contains(" failed:") || text.contains("search incomplete")
+            guard line.result != nil else { return !busy }
+            return line.outcome.map { $0.status != .success } ?? false
         }
     }
 
@@ -2921,11 +2910,7 @@ struct ChatView: View {
     @ViewBuilder private func toolCard(_ line: ChatModel.Line) -> some View {
         let tool = line.tool ?? ""
         let rows = line.result.map(ChatStyle.mailRows) ?? []
-        let isFailure = line.result.map { result in
-            let text = result.lowercased()
-            return ["could not", "move failed", "no message with", "unknown tool", "interrupted", "the user declined", "no move plan was created"].contains { text.hasPrefix($0) }
-                || text.contains(" failed:") || text.contains("search incomplete")
-        } ?? false
+        let isFailure = line.outcome.map { $0.status != .success } ?? false
         if tool == "read_message", line.result != nil {
             compactReadTrace(line, failed: isFailure)
         } else {

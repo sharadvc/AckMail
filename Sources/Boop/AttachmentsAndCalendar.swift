@@ -188,9 +188,9 @@ enum CalendarKitBridge {
         }
     }
 
-    static func listEvents(daysAhead: Int = 14) async -> String {
+    static func listEvents(daysAhead: Int = 14) async -> ToolOutcome {
         guard await requestCalendarAccess() else {
-            return "Apple Calendar access is not granted. Enable Calendars access for AckMail in System Settings → Privacy & Security → Calendars."
+            return .refused("Apple Calendar access is not granted. Enable Calendars access for AckMail in System Settings → Privacy & Security → Calendars.")
         }
         return await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
@@ -199,7 +199,7 @@ enum CalendarKitBridge {
                 let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
                 let events = store.events(matching: predicate).sorted { ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast) }
                 if events.isEmpty {
-                    cont.resume(returning: "No Apple Calendar events found in the next \(daysAhead) days.")
+                    cont.resume(returning: .success("No Apple Calendar events found in the next \(daysAhead) days."))
                     return
                 }
                 let lines = events.prefix(40).map { ev -> String in
@@ -208,13 +208,13 @@ enum CalendarKitBridge {
                     let loc = ev.location.flatMap { $0.isEmpty ? nil : " @ " + $0 } ?? ""
                     return "• \(when)\(end): \(ev.title ?? "(Untitled)")\(loc) [\(ev.calendar?.title ?? "Calendar unavailable")]"
                 }
-                cont.resume(returning: "Apple Calendar events (next \(daysAhead) days):\n" + lines.joined(separator: "\n"))
+                cont.resume(returning: .success("Apple Calendar events (next \(daysAhead) days):\n" + lines.joined(separator: "\n")))
             }
         }
     }
 
-    static func freeBusySummary(on date: Date = Date()) async -> String {
-        guard await requestCalendarAccess() else { return "" }
+    static func freeBusySummary(on date: Date = Date()) async -> ToolOutcome {
+        guard await requestCalendarAccess() else { return .refused("Apple Calendar access is not granted.") }
         return await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
                 let start = Calendar.current.startOfDay(for: date)
@@ -222,14 +222,15 @@ enum CalendarKitBridge {
                 let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
                 let busy = store.events(matching: predicate).filter { !$0.isAllDay }.sorted { $0.startDate < $1.startDate }
                 if busy.isEmpty {
-                    cont.resume(returning: "Calendar is completely open on \(date.formatted(date: .abbreviated, time: .omitted)).")
+                    cont.resume(returning: .success("Calendar is completely open on \(date.formatted(date: .abbreviated, time: .omitted))."))
                     return
                 }
                 let slots = busy.map { "\($0.startDate.formatted(date: .omitted, time: .shortened))–\($0.endDate.formatted(date: .omitted, time: .shortened))" }.joined(separator: ", ")
-                cont.resume(returning: "Busy on \(date.formatted(date: .abbreviated, time: .omitted)): \(slots).")
+                cont.resume(returning: .success("Busy on \(date.formatted(date: .abbreviated, time: .omitted)): \(slots)."))
             }
         }
     }
+
 
     /// Must ONLY be called after native single-use AssistantActionApproval!
     static func createEvent(title: String, start: Date, end: Date, location: String?, notes: String?) async throws -> String {

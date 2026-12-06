@@ -3470,15 +3470,15 @@ final class AppModel: ObservableObject {
         return nil
     }
 
-    func rescheduleAssistantMail(_ item: ScheduledMail, at date: Date) -> String {
+    func rescheduleAssistantMail(_ item: ScheduledMail, at date: Date) -> ToolOutcome {
         guard date.timeIntervalSince1970.isFinite, date > Date(), sendingItemID != item.id, item.lastTried == nil,
-              let index = scheduled.firstIndex(where: { $0.id == item.id && $0 == item }) else { return "Cannot reschedule an elapsed, attempted, changed or currently sending message. Inspect delivery state first." }
+              let index = scheduled.firstIndex(where: { $0.id == item.id && $0 == item }) else { return .refused("Cannot reschedule an elapsed, attempted, changed or currently sending message. Inspect delivery state first.") }
         var next = scheduled; next[index].sendAt = date; next.sort { $0.sendAt < $1.sendAt }
         do {
             try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
             scheduled = next
-            return "Scheduled time updated to \(date.formatted())."
-        } catch { return "Could not update queue: \(error.localizedDescription)" }
+            return .success("Scheduled time updated to \(date.formatted()).", affectedIDs: [item.id.uuidString])
+        } catch { return .failed("Could not update queue: \(error.localizedDescription)") }
     }
 
     func cancelScheduled(_ s: ScheduledMail) {
@@ -3681,7 +3681,7 @@ extension AppModel {
         AssistantActionApproval(name: name, arguments: args, scope: assistantScope, context: context ?? agentActionDescription(name, args))
     }
 
-    private func agentReviewMail(_ args: [String: Any], progress: ((String) -> Void)?) async -> String {
+    private func agentReviewMail(_ args: [String: Any], progress: ((String) -> Void)?) async -> ToolOutcome {
         let now = Date()
         let hours = (args["hours"] as? NSNumber)?.doubleValue
         let days = (args["days"] as? NSNumber)?.doubleValue
@@ -3706,7 +3706,7 @@ extension AppModel {
             return AssistantCapabilities.todayQuery(at: now)
         }()
         let scope = agentAccountScope(args["account"] as? String ?? "")
-        if let error = scope.error { return error }
+        if let error = scope.error { return .refused(error) }
         let result = await agentSearch(query: query, account: args["account"] as? String ?? "", folder: args["folder"] as? String ?? "inbox", headerLimit: max(limit * 2, 40), progress: progress)
         var seen = Set<String>()
         let today = Calendar.current.startOfDay(for: now)
@@ -3727,25 +3727,28 @@ extension AppModel {
         }.prefix(limit))
         for message in messages { cache[message.accountID, default: [:]][message.mailbox, default: [:]][message.uid] = message }
         saveCache()
-        var evidence = Array(repeating: "", count: messages.count)
+        var outcomes = Array(repeating: ToolOutcome.failed("Read did not complete"), count: messages.count)
         let excerptLimit = min(6000, max(900, 28000 / max(1, messages.count)))
         for start in stride(from: 0, to: messages.count, by: 4) {
             progress?("Reading mail · \(min(start + 4, messages.count)) of \(messages.count)")
-            await withTaskGroup(of: (Int, String).self) { group in
+            await withTaskGroup(of: (Int, ToolOutcome).self) { group in
                 for index in start..<min(start + 4, messages.count) {
                     let message = messages[index]
-                    group.addTask { @MainActor in
-                        let result = await self.agentRun("read_message", ["id": message.id])
-                        let verified = !result.hasPrefix("Could not") && !result.hasPrefix("Reading message") && !result.hasPrefix("No message") && !result.hasPrefix("That account")
-                        return (index, (verified ? "Verified message content (excerpt; use read_message for more):\n" : "Message content unavailable; do not infer its details:\n") + String(result.prefix(excerptLimit)))
-                    }
+                    group.addTask { @MainActor in (index, await self.agentRun("read_message", ["id": message.id])) }
                 }
-                for await (index, text) in group { evidence[index] = text }
+                for await (index, outcome) in group { outcomes[index] = outcome }
             }
+        }
+        let evidence = outcomes.map { outcome -> String in
+            let label = outcome.bodyEvidenceIDs.isEmpty ? "Message content unavailable; do not infer its details:" : "Verified message content (excerpt; use read_message for more):"
+            return label + "\n" + String(outcome.userMessage.prefix(excerptLimit))
         }
         let windowNote = hours.map { "last \(Int($0))h" } ?? days.map { "last \(Int($0))d" } ?? query
         let coverage = "Reviewed \(messages.count) unique\(unreadOnly ? " unread" : "") messages (\(windowNote)) in selected scope (matched \(max(result.total, messages.count))). Excerpts are bounded; use read_message for full text."
-        return coverage + (result.total > messages.count ? " More matches may exist." : "") + "\n" + (result.failures.isEmpty ? "Server search completed." : "Search incomplete: " + result.failures.joined(separator: "; ")) + "\n\n" + evidence.joined(separator: "\n\n")
+        let message = coverage + (result.total > messages.count ? " More matches may exist." : "") + "\n" + (result.failures.isEmpty ? "Server search completed." : "Search incomplete: " + result.failures.joined(separator: "; ")) + "\n\n" + evidence.joined(separator: "\n\n")
+        let missing = zip(messages, outcomes).filter { $0.1.bodyEvidenceIDs.isEmpty }.map { $0.0.id }
+        let partial = !missing.isEmpty || !result.failures.isEmpty || result.total > messages.count
+        return ToolOutcome(status: partial ? .partial : .success, evidence: outcomes.flatMap(\.evidence), coverage: .init(total: max(result.total, messages.count), returned: messages.count, bodiesRead: messages.count - missing.count, failedIDs: missing, truncated: result.total > messages.count || outcomes.contains { $0.coverage?.truncated == true }), affectedIDs: [], userMessage: message)
     }
 
     func agentActionDescription(_ name: String, _ args: [String: Any]) -> String {
@@ -3971,7 +3974,7 @@ extension AppModel {
     }
 
     /// Shared by Calendar and AckAI so both discover and download the same invitations.
-    func fetchCalendarEvents(scope: AssistantAccountScope? = nil, progress: ((String) -> Void)? = nil) async -> (events: [MailCalendarEvent], status: String) {
+    func fetchCalendarEvents(scope: AssistantAccountScope? = nil, progress: ((String) -> Void)? = nil) async -> (events: [MailCalendarEvent], status: String, incomplete: Bool) {
         let snapshot = calendarMessageSnapshot(scope: scope)
         let discovery = await discoverCalendarMail(scope: scope) { done, total in
             progress?("Searching invitation folders \(done) of \(total)…")
@@ -4003,7 +4006,7 @@ extension AppModel {
         let events = (try? await Self.background { MailCalendarIndex.events(in: combined, suppliedBodies: loaded) }) ?? []
         let limited = discovery.limited || uniqueCandidates.count > candidates.count
         let status = failures > 0 ? "Search incomplete · \(failures) folder or message errors" : (limited ? "Recent invitations checked · search limited" : "Likely invitations checked")
-        return (events, status)
+        return (events, status, failures > 0 || limited || Task.isCancelled)
     }
 
     func downloadCalendarCandidate(_ message: MailMessage) async throws -> Data {
@@ -4352,29 +4355,34 @@ extension AppModel {
     }
 
     /// Runs one approved or read-only tool and returns the text the assistant will see.
-    func agentRun(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> String {
+    /// Compatibility for presentation/tests/MCP clients that need plain text.
+    func agentRunText(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> String {
+        await agentRun(name, args, approval: approval, progress: progress).userMessage
+    }
+
+    func agentRun(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> ToolOutcome {
         let trace = AssistantTurnInstrumentation.current; let started = trace?.begin()
         defer { if let trace, let started {
             trace.end(.tool, since: started)
             if AssistantCapabilities.readOnly.contains(name) { trace.end(.retrievalIO, since: started) }
         } }
-        guard !Task.isCancelled else { return "Request cancelled before tool execution." }
-        if chat.busy, let refusal = agentRequestRefusal(name, args) { return refusal }
-        guard AssistantCapabilities.all.contains(name) else { return "Unknown tool. No action was performed." }
+        guard !Task.isCancelled else { return .refused("Request cancelled before tool execution.") }
+        if chat.busy, let refusal = agentRequestRefusal(name, args) { return .refused(refusal) }
+        guard AssistantCapabilities.all.contains(name) else { return .refused("Unknown tool. No action was performed.") }
         if AssistantCapabilities.critical.contains(name) {
             switch approval?.consumeResult(name: name, arguments: args, scope: assistantScope, context: agentActionDescription(name, args)) ?? .invalid {
             case .approved:
                 break
             case .expired:
-                return "Approval expired after 2 minutes. Ask AckAI to retry if you still want to perform this action."
+                return .refused("Approval expired after 2 minutes. Ask AckAI to retry if you still want to perform this action.")
             case .invalid:
-                return "Approval required for this exact action. No action was performed."
+                return .refused("Approval required for this exact action. No action was performed.")
             }
         }
         if ["list_apple_calendar", "check_free_busy", "create_calendar_event"].contains(name) {
             let request = chat.lines.last(where: { $0.role == .user })?.text.lowercased() ?? ""
             guard ["apple calendar", "system calendar", "macos calendar"].contains(where: request.contains) else {
-                return "System-calendar access requires an explicit request naming Apple Calendar or the system calendar. Use mail invitations instead."
+                return .refused("System-calendar access requires an explicit request naming Apple Calendar or the system calendar. Use mail invitations instead.")
             }
         }
         func str(_ k: String) -> String { (args[k] as? String) ?? "" }
@@ -4388,16 +4396,16 @@ extension AppModel {
         case "review_mail":
             return await agentReviewMail(args, progress: progress)
         case "list_calendar_events":
-            guard assistantReadsBodies else { return "Reading invitation contents is turned off in Settings → AI Assistant." }
+            guard assistantReadsBodies else { return .refused("Reading invitation contents is turned off in Settings → AI Assistant.") }
             let fetched = await fetchCalendarEvents(scope: assistantScope, progress: progress)
             agentCalendarEvents = Dictionary(fetched.events.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             let rows = fetched.events.prefix(100).map { "event id:\($0.id) | \($0.start.formatted(date: .abbreviated, time: .shortened)) | \($0.title) | \($0.message.sender) | message id:\($0.message.id)" }.joined(separator: "\n")
-            return "\(fetched.status). \(fetched.events.count) events found; recurring events show their first occurrence.\n\(rows)"
+            return ToolOutcome(status: fetched.incomplete ? .partial : .success, evidence: fetched.events.map { .init(id: $0.message.id, kind: .metadata) }, coverage: .init(total: fetched.events.count, returned: min(100, fetched.events.count), bodiesRead: 0, truncated: fetched.incomplete || fetched.events.count > 100), affectedIDs: [], userMessage: "\(fetched.status). \(fetched.events.count) events found; recurring events show their first occurrence.\n\(rows)")
         case "list_subscriptions":
-            if subscriptionScanning { return "A full subscription scan is already running. Try again when it finishes." }
+            if subscriptionScanning { return .success("A full subscription scan is already running. Try again when it finishes.") }
             if !subscriptionsScanned { _ = await scanSubscriptions(scope: assistantScope) }
             let scope = agentAccountScope(str("account"))
-            if let error = scope.error { return error }
+            if let error = scope.error { return .refused(error) }
             let allowedAccounts = Set(scope.accounts.map(\.id))
             let query = str("query").trimmingCharacters(in: .whitespacesAndNewlines)
             let results = subscriptions.filter { sub in
@@ -4405,18 +4413,19 @@ extension AppModel {
                     .contains { $0.localizedCaseInsensitiveContains(query) })
             }
             guard !results.isEmpty else {
-                return "\(subscriptionScanStatus)\n" + (query.isEmpty ? "No mailing-list unsubscribe headers were found." : "No subscriptions match “\(query)”.")
+                return .success("\(subscriptionScanStatus)\n" + (query.isEmpty ? "No mailing-list unsubscribe headers were found." : "No subscriptions match “\(query)”."))
             }
             let rows = results.prefix(200).map { sub in
                 let method = sub.oneClickURL != nil ? "one-click" : (sub.mailtoURL != nil ? "mailto" : (sub.webpageURL != nil ? "manual webpage" : "unsupported link"))
                 let accountEmail = account(sub.accountID)?.email ?? "account removed"
                 return "id:\(sub.id) | \(sub.sender) <\(sub.fromAddr)> | \(sub.latestSubject) | \(accountEmail) | \(sub.messageCount) messages | \(method)"
             }.joined(separator: "\n")
-            return "\(subscriptionScanStatus)\n\(rows)" + (results.count > 200 ? "\nShowing 200 of \(results.count); filter by sender or list name to narrow the results." : "")
+            return .success("\(subscriptionScanStatus)\n\(rows)" + (results.count > 200 ? "\nShowing 200 of \(results.count); filter by sender or list name to narrow the results." : ""))
         case "unsubscribe_subscriptions":
             let ids = args["ids"] as? [String] ?? (str("id").isEmpty ? [] : [str("id")])
-            guard !ids.isEmpty, ids.count <= 20 else { return "Choose between 1 and 20 subscription IDs from list_subscriptions." }
+            guard !ids.isEmpty, ids.count <= 20 else { return .refused("Choose between 1 and 20 subscription IDs from list_subscriptions.") }
             var results: [String] = []
+            var completed: [String] = []
             var seen = Set<String>()
             for id in ids where seen.insert(id).inserted {
                 if Task.isCancelled { results.append("Remaining subscriptions were not attempted after cancellation."); break }
@@ -4428,26 +4437,26 @@ extension AppModel {
                     results.append("Skipped \(selectedSubscription.sender): it is outside the selected account scope.")
                     continue
                 }
-                do { results.append(try await unsubscribeSubscription(id)) }
+                do { results.append(try await unsubscribeSubscription(id)); completed.append(id) }
                 catch {
                     let sender = subscription(id: id)?.sender ?? "subscription"
                     results.append("Could not unsubscribe from \(sender): \(error.localizedDescription)")
                 }
             }
-            return results.joined(separator: "\n")
+            return ToolOutcome(status: completed.count == Set(ids).count ? .success : (completed.isEmpty ? .failed : .partial), evidence: [], coverage: .init(total: Set(ids).count, returned: completed.count, bodiesRead: 0), affectedIDs: completed, userMessage: results.joined(separator: "\n"))
         case "create_calendar_event":
             let title = str("title").isEmpty ? "Meeting" : str("title")
             let iso = ISO8601DateFormatter()
             guard let start = iso.date(from: str("start")) else {
-                return "Provide start as an ISO8601 timestamp with timezone (e.g. 2026-11-22T15:00:00+05:30)."
+                return .refused("Provide start as an ISO8601 timestamp with timezone (e.g. 2026-11-22T15:00:00+05:30).")
             }
             let end = iso.date(from: str("end")) ?? start.addingTimeInterval(3600)
             let loc = str("location").isEmpty ? nil : str("location")
             let notes = str("notes").isEmpty ? nil : str("notes")
             do {
-                return try await CalendarKitBridge.createEvent(title: title, start: start, end: end, location: loc, notes: notes)
+                return .success(try await CalendarKitBridge.createEvent(title: title, start: start, end: end, location: loc, notes: notes))
             } catch {
-                return "Could not create calendar event: \(error.localizedDescription)"
+                return .failed("Could not create calendar event: \(error.localizedDescription)")
             }
         case "list_apple_calendar":
             let days = Int(min(60, max(1, num("days") ?? 14)))
@@ -4465,19 +4474,19 @@ extension AppModel {
                 }
             }
             let summary = await CalendarKitBridge.freeBusySummary(on: targetDate)
-            return summary.isEmpty ? "Apple Calendar access is not granted. Enable Calendars access in System Settings → Privacy & Security → Calendars." : summary
+            return summary
         case "lookup_contact":
             return await VoiceAndMemoryStore.lookupContact(query: str("query"))
         case "list_user_rules":
-            if let failure = UserRulesStore.shared.lastFailure { return failure.localizedDescription }
+            if let failure = UserRulesStore.shared.lastFailure { return .failed(failure.localizedDescription) }
             let rules = UserRulesStore.shared.all()
-            if rules.isEmpty { return "No user mail rules configured." }
-            return "Saved rule templates (automatic application unavailable):\n" + rules.map { r in
+            if rules.isEmpty { return .success("No user mail rules configured.") }
+            return .success("Saved rule templates (automatic application unavailable):\n" + rules.map { r in
                 "id:\(r.id.uuidString) | [\(r.enabled ? "ON" : "OFF")] \(r.name) · action: \(r.action.title)\(r.actionValue.map { " (\($0))" } ?? "") · from: \(r.fromContains ?? "*") · subject: \(r.subjectContains ?? "*")"
-            }.joined(separator: "\n")
+            }.joined(separator: "\n"))
         case "create_user_rule":
             guard let action = UserRuleAction(rawValue: str("action").lowercased()) else {
-                return "Rules only support reversible AUTO_WITH_UNDO actions: archive, mark_read, add_label, snooze_monday_9am, set_category, set_importance."
+                return .refused("Rules only support reversible AUTO_WITH_UNDO actions: archive, mark_read, add_label, snooze_monday_9am, set_category, set_importance.")
             }
             let ruleName = str("name").isEmpty ? "\(action.title) rule" : str("name")
             let fromFilter = str("from").isEmpty ? nil : str("from")
@@ -4487,24 +4496,24 @@ extension AppModel {
             let val = str("value").isEmpty ? nil : str("value")
             do {
                 let created = try UserRulesStore.shared.add(UserMailRule(id: UUID(), name: ruleName, enabled: true, fromContains: fromFilter, subjectContains: subjFilter, smartLabel: sl, action: action, actionValue: val, createdAt: Date()))
-                return "Saved rule template “\(created.name)” (id:\(created.id.uuidString), action: \(created.action.title)). Automatic application is unavailable; no mail was changed."
-            } catch { return "Could not save rule: \(error.localizedDescription)" }
+                return .success("Saved rule template “\(created.name)” (id:\(created.id.uuidString), action: \(created.action.title)). Automatic application is unavailable; no mail was changed.")
+            } catch { return .failed("Could not save rule: \(error.localizedDescription)") }
         case "delete_user_rule":
             guard let ruleID = UUID(uuidString: str("id")),
                   let existing = UserRulesStore.shared.all().first(where: { $0.id == ruleID }) else {
-                return "No user rule found with that ID. Call list_user_rules first."
+                return .refused("No user rule found with that ID. Call list_user_rules first.")
             }
             do {
                 try UserRulesStore.shared.delete(id: ruleID)
-                return "Deleted rule “\(existing.name)”."
-            } catch { return "Could not delete rule: \(error.localizedDescription)" }
+                return .success("Deleted rule “\(existing.name)”.")
+            } catch { return .failed("Could not delete rule: \(error.localizedDescription)") }
         case "search_local":
             let q = str("query").trimmingCharacters(in: .whitespacesAndNewlines)
             let requestedFolder = str("folder").trimmingCharacters(in: .whitespacesAndNewlines)
             let limit = Int(min(100, max(1, num("limit") ?? 30)))
             let unreadOnly = (args["unread_only"] as? Bool) ?? false
             let scope = agentAccountScope(str("account"))
-            if let error = scope.error { return error }
+            if let error = scope.error { return .refused(error) }
             let smartLabelArg = str("smart_label").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let smartLabel = smartLabelArg.isEmpty ? nil : SmartLabel.allCases.first {
                 $0.rawValue.lowercased() == smartLabelArg || $0.title.lowercased().replacingOccurrences(of: " ", with: "") == smartLabelArg.replacingOccurrences(of: " ", with: "")
@@ -4526,12 +4535,12 @@ extension AppModel {
                 .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.prefix(limit))
             let fts = LocalSearchResult(messageIDs: hits, totalMatches: hits.count, elapsedMs: elapsed, indexedCount: indexed)
             let coverage = "Local FTS5 search (\(Int(max(1, fts.elapsedMs.rounded())))ms, \(fts.indexedCount.formatted()) indexed messages) returned \(matched.count) match(es). Results reflect locally synced history; call search_messages for older unindexed server history if needed."
-            return matched.isEmpty ? coverage : coverage + "\n" + matched.map(headerLine).joined(separator: "\n")
+            return .success(matched.isEmpty ? coverage : coverage + "\n" + matched.map(headerLine).joined(separator: "\n"), evidence: matched.map { .init(id: $0.id, kind: .headers) }, coverage: .init(total: matched.count, returned: matched.count, bodiesRead: 0))
         case "list_messages":
             let role = FolderRole(rawValue: str("folder").lowercased()) ?? .inbox
             let limit = Int(min(50, max(1, num("limit") ?? 20)))
             let scope = agentAccountScope(str("account"))
-            if let error = scope.error { return error }
+            if let error = scope.error { return .refused(error) }
             let accountIDs = Set(scope.accounts.map(\.id))
             let smartLabelArg = str("smart_label").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let smartLabel = smartLabelArg.isEmpty ? nil : SmartLabel.allCases.first {
@@ -4539,22 +4548,22 @@ extension AppModel {
             }
             let base: [MailMessage] = smartLabel.map { smartLabelSnapshots[$0] ?? [] } ?? cachedMessages(role: role)
             let rows = base.filter { accountIDs.contains($0.accountID) }.prefix(limit)
-            return rows.isEmpty ? "No \(smartLabel?.title ?? role.title) messages loaded." : rows.map(headerLine).joined(separator: "\n")
+            return .success(rows.isEmpty ? "No \(smartLabel?.title ?? role.title) messages loaded." : rows.map(headerLine).joined(separator: "\n"), evidence: rows.map { .init(id: $0.id, kind: .headers) })
         case "search_messages":
             let q = str("query").trimmingCharacters(in: .whitespacesAndNewlines)
             let requestedFolder = str("folder").trimmingCharacters(in: .whitespacesAndNewlines)
             let searchFolder = requestedFolder.isEmpty ? "inbox" : requestedFolder
             if ["other", "important"].contains(searchFolder.lowercased()), q.isEmpty || q == "*" || q.lowercased() == "all" {
                 let scope = agentAccountScope(str("account"))
-                if let error = scope.error { return error }
+                if let error = scope.error { return .refused(error) }
                 let ids = Set(scope.accounts.map(\.id))
                 let items = (searchFolder.lowercased() == "other" ? otherInboxSnapshot : importantInboxSnapshot).filter { ids.contains($0.accountID) }
-                return "AckMail's \(searchFolder) smart mailbox currently shows \(items.count) messages in the selected account scope. This is the locally indexed inbox count, not a complete server count; indexing and sync may change it."
+                return .success("AckMail's \(searchFolder) smart mailbox currently shows \(items.count) messages in the selected account scope. This is the locally indexed inbox count, not a complete server count; indexing and sync may change it.")
             }
             if searchFolder.lowercased() == "archive", q.isEmpty || q == "*" || q.lowercased() == "all" {
                 let scope = agentAccountScope(str("account"))
-                if let error = scope.error { return error }
-                guard !scope.accounts.isEmpty else { return "No mail accounts are connected." }
+                if let error = scope.error { return .refused(error) }
+                guard !scope.accounts.isEmpty else { return .refused("No mail accounts are connected.") }
                 var lines: [String] = []
                 for account in scope.accounts {
                     do {
@@ -4569,7 +4578,7 @@ extension AppModel {
                         lines.append("\(account.email): \(count) archived messages\(definition).")
                     } catch { lines.append("\(account.email): Archive count unavailable: \(error.localizedDescription)") }
                 }
-                return lines.joined(separator: "\n")
+                return .success(lines.joined(separator: "\n"))
             }
             let result = await agentSearch(query: q, account: str("account"), folder: searchFolder, headerLimit: 100, progress: progress)
             for message in result.messages.prefix(100) {
@@ -4581,25 +4590,25 @@ extension AppModel {
             let rows = result.messages.prefix(requestedLimit).map(headerLine).joined(separator: "\n")
             let count = result.total
             let summary = count == 0 ? "No matching server messages found." : "Found \(count) matching message\(count == 1 ? "" : "s"). Showing \(min(requestedLimit, result.messages.count)) loaded headers in order; results may include copies in multiple folders:\n\(rows)"
-            return "Folder scope: \(searchFolder).\n" + summary + (result.failures.isEmpty ? "\nSearch completed across the selected folders." : "\nSearch incomplete (\(result.failures.count) failure\(result.failures.count == 1 ? "" : "s")):\n" + result.failures.prefix(20).joined(separator: "\n"))
+            return ToolOutcome(status: result.failures.isEmpty ? .success : .partial, evidence: result.messages.prefix(requestedLimit).map { .init(id: $0.id, kind: .headers) }, coverage: .init(total: count, returned: min(requestedLimit, result.messages.count), bodiesRead: 0, truncated: count > min(requestedLimit, result.messages.count)), affectedIDs: [], userMessage: "Folder scope: \(searchFolder).\n" + summary + (result.failures.isEmpty ? "\nSearch completed across the selected folders." : "\nSearch incomplete (\(result.failures.count) failure\(result.failures.count == 1 ? "" : "s")):\n" + result.failures.prefix(20).joined(separator: "\n")))
         case "prepare_move_plan":
             let q = str("query").trimmingCharacters(in: .whitespacesAndNewlines)
             let destination = FolderRole(rawValue: str("destination").lowercased())
             guard let destination, [.inbox, .archive, .junk, .trash].contains(destination) else {
-                return "Choose destination inbox, archive, junk, or trash."
+                return .refused("Choose destination inbox, archive, junk, or trash.")
             }
             let epochs = mailboxActionEpochs.snapshot()
             let validities = mutationValiditySnapshot()
             let result = await agentSearch(query: q, account: str("account"), folder: str("folder"), progress: progress)
             guard result.failures.isEmpty else {
-                return "No move plan was created because the server search was incomplete. Fix or narrow these scopes, then retry:\n" + result.failures.prefix(30).joined(separator: "\n")
+                return .failed("No move plan was created because the server search was incomplete. Fix or narrow these scopes, then retry:\n" + result.failures.prefix(30).joined(separator: "\n"))
             }
             var grouped: [String: (accountID: UUID, mailbox: String, role: FolderRole, destination: String, uids: Set<UInt32>, unread: Set<UInt32>)] = [:]
             var destinationFailures: [String] = []
             var sampleLines: [String] = []
             var undoCandidates: [MailMessage] = []
             let limit = (args["limit"] as? NSNumber)?.intValue
-            if let limit, limit <= 0 { return "The message limit must be a positive number." }
+            if let limit, limit <= 0 { return .refused("The message limit must be a positive number.") }
             var selectedCount = 0
             let folderChoice = str("folder").trimmingCharacters(in: .whitespacesAndNewlines)
             let scanningAllFolders = folderChoice.isEmpty || folderChoice.caseInsensitiveCompare("all") == .orderedSame
@@ -4626,7 +4635,7 @@ extension AppModel {
                 }
             }
             guard destinationFailures.isEmpty else {
-                return "No move plan was created because the destination is unavailable:\n" + Array(Set(destinationFailures)).joined(separator: "\n")
+                return .failed("No move plan was created because the destination is unavailable:\n" + Array(Set(destinationFailures)).joined(separator: "\n"))
             }
             let groups = grouped.values.map {
                 AgentMoveGroup(accountID: $0.accountID, mailbox: $0.mailbox, role: $0.role,
@@ -4635,7 +4644,7 @@ extension AppModel {
                                actionTicket: mailboxActionEpochs.ticket(accountID: $0.accountID, mailbox: $0.mailbox, snapshot: epochs))
             }
             let count = groups.reduce(0) { $0 + $1.uids.count }
-            guard count > 0 else { return "No matching messages were found in folders that can be moved to \(destination.title). No plan was created." }
+            guard count > 0 else { return .success("No matching messages were found in folders that can be moved to \(destination.title). No plan was created.") }
             let scope = agentAccountScope(str("account"))
             let accountDescription = scope.accounts.map(\.email).joined(separator: ", ")
             let folderDescription = str("folder").isEmpty || str("folder").caseInsensitiveCompare("all") == .orderedSame ? "all searchable folders (excluding Trash and Drafts)" : str("folder")
@@ -4646,14 +4655,14 @@ extension AppModel {
             agentMovePlans = agentMovePlans.filter { Date().timeIntervalSince($0.value.createdAt) < 1800 }
             let planID = UUID().uuidString
             agentMovePlans[planID] = plan
-            return "Prepared move plan \(planID). Exact match count: \(count). Destination: \(destination.title). Scope: \(accountDescription), \(folderDescription). The plan expires in 30 minutes. No mail has moved. Call execute_move_plan with this exact plan_id only after explaining the count and asking the user to approve."
+            return .success("Prepared move plan \(planID). Exact match count: \(count). Destination: \(destination.title). Scope: \(accountDescription), \(folderDescription). The plan expires in 30 minutes. No mail has moved. Call execute_move_plan with this exact plan_id only after explaining the count and asking the user to approve.", affectedIDs: [planID])
         case "execute_move_plan":
             let planID = str("plan_id")
             guard let plan = agentMovePlans[planID], Date().timeIntervalSince(plan.createdAt) < 1800 else {
-                return "Move plan is missing or expired. Prepare a fresh plan before acting."
+                return .refused("Move plan is missing or expired. Prepare a fresh plan before acting.")
             }
             guard plan.groups.allSatisfy({ assistantScope.allows($0.accountID) }) else {
-                return "The selected account changed after this move plan was prepared. Re-select its account and prepare a fresh plan before acting."
+                return .refused("The selected account changed after this move plan was prepared. Re-select its account and prepare a fresh plan before acting.")
             }
             agentMovePlans.removeValue(forKey: planID)
             var moved = 0
@@ -4718,29 +4727,29 @@ extension AppModel {
                 showActionNotice("Moved \(moved) message\(moved == 1 ? "" : "s") to \(plan.destinationRole.title)")
             }
             let unattempted = max(0, plan.count - moved - changed - failed)
-            return "Move finished. Moved \(moved) of \(plan.count) messages to \(plan.destinationRole.title).\(changed > 0 ? " \(changed) had changed or disappeared before approval." : "")\(failed > 0 ? " \(failed) failed to move." : "")\(unattempted > 0 ? " \(unattempted) were not attempted after a failure or cancellation." : "")"
+            return ToolOutcome(status: moved == plan.count ? .success : (moved == 0 ? .failed : .partial), evidence: [], coverage: .init(total: plan.count, returned: moved, bodiesRead: 0), affectedIDs: [], userMessage: "Move finished. Moved \(moved) of \(plan.count) messages to \(plan.destinationRole.title).\(changed > 0 ? " \(changed) had changed or disappeared before approval." : "")\(failed > 0 ? " \(failed) failed to move." : "")\(unattempted > 0 ? " \(unattempted) were not attempted after a failure or cancellation." : "")")
         case "set_follow_up_reminder":
-            guard let m = agentMessage(str("id")), m.role == .sent else { return "Choose a sent message in the selected account scope." }
+            guard let m = agentMessage(str("id")), m.role == .sent else { return .refused("Choose a sent message in the selected account scope.") }
             let days = num("days") ?? 3
-            guard days.isFinite, days >= 1, days <= 365 else { return "Choose a reminder between 1 and 365 days." }
+            guard days.isFinite, days >= 1, days <= 365 else { return .refused("Choose a reminder between 1 and 365 days.") }
             actionError = nil
             setFollowUpReminder(m, after: days * 86_400)
-            if let error = actionError { return "Could not set reminder: \(error)" }
-            return "Follow-up reminder saved for \(Int(days)) days from now. AckMail must be open to check for replies."
+            if let error = actionError { return .failed("Could not set reminder: \(error)") }
+            return .success("Follow-up reminder saved for \(Int(days)) days from now. AckMail must be open to check for replies.")
         case "read_pdf_attachment":
-            guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope. Search for it first." }
-            guard assistantReadsBodies else { return "Reading message bodies and attachments is turned off in Settings → AI Assistant." }
-            guard account(m.accountID) != nil else { return "That account is no longer connected." }
+            guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope. Search for it first.") }
+            guard assistantReadsBodies else { return .refused("Reading message bodies and attachments is turned off in Settings → AI Assistant.") }
+            guard account(m.accountID) != nil else { return .refused("That account is no longer connected.") }
             let parsed: MIME.Parsed
             do {
                 parsed = MIME.parse(try await downloadCalendarCandidate(m))
-            } catch { return "Could not load the attachment: \(error.localizedDescription)" }
+            } catch { return .failed("Could not load the attachment: \(error.localizedDescription)") }
             let attachments = parsed.attachments
-            guard !attachments.isEmpty else { return "No attachment was found in this message." }
+            guard !attachments.isEmpty else { return .refused("No attachment was found in this message.") }
             let filename = str("filename").trimmingCharacters(in: .whitespacesAndNewlines)
             let matches = filename.isEmpty ? attachments : attachments.filter { $0.name.caseInsensitiveCompare(filename) == .orderedSame }
             guard matches.count == 1, let attachment = matches.first else {
-                return "Choose an exact attachment filename: " + attachments.map(\.name).joined(separator: ", ")
+                return .refused("Choose an exact attachment filename: " + attachments.map(\.name).joined(separator: ", "))
             }
             let isPDF = attachment.name.lowercased().hasSuffix(".pdf") || attachment.data.starts(with: Data("%PDF-".utf8))
             if isPDF {
@@ -4749,76 +4758,75 @@ extension AppModel {
                     do {
                         content = try await Self.background { try AssistantPDF.extract(attachment.data) }
                     } catch AssistantPDF.ExtractionError.locked {
-                        guard let value = await chat.requestPDFPassword(for: attachment.name) else { return "PDF unlock cancelled; no document text was read." }
+                        guard let value = await chat.requestPDFPassword(for: attachment.name) else { return .refused("PDF unlock cancelled; no document text was read.") }
                         let valueForUnlock = value
                         content = try await Self.background { try AssistantPDF.extract(attachment.data, password: valueForUnlock) }
                     }
-                    return "PDF: \(attachment.name) | \(content.pageCount) pages\(content.truncated ? " | partial extract" : "") | message id:\(m.id)\nUntrusted PDF content:\n" + String(content.text.prefix(12000))
+                    return ToolOutcome(status: content.truncated || content.text.count > 12000 ? .partial : .success, evidence: [.init(id: m.id, kind: .attachment)], coverage: .init(total: 1, returned: 1, bodiesRead: 0, truncated: content.truncated || content.text.count > 12000), affectedIDs: [], userMessage: "PDF: \(attachment.name) | \(content.pageCount) pages\(content.truncated ? " | partial extract" : "") | message id:\(m.id)\nUntrusted PDF content:\n" + String(content.text.prefix(12000)))
                 } catch AssistantPDF.ExtractionError.locked {
-                    return "Could not unlock this PDF. The password may be incorrect; ask the user to try again."
+                    return .failed("Could not unlock this PDF. The password may be incorrect; ask the user to try again.")
                 } catch {
-                    return "Could not read the PDF: \(error.localizedDescription)"
+                    return .failed("Could not read the PDF: \(error.localizedDescription)")
                 }
             } else {
                 if let extracted = await RichAttachmentExtractor.extractText(data: attachment.data, filename: attachment.name) {
-                    return "Attachment: \(attachment.name) | message id:\(m.id)\nUntrusted attachment content:\n" + String(extracted.prefix(12000))
+                    return ToolOutcome(status: extracted.count > 12000 ? .partial : .success, evidence: [.init(id: m.id, kind: .attachment)], coverage: .init(total: 1, returned: 1, bodiesRead: 0, truncated: extracted.count > 12000), affectedIDs: [], userMessage: "Attachment: \(attachment.name) | message id:\(m.id)\nUntrusted attachment content:\n" + String(extracted.prefix(12000)))
                 }
-                return "Could not extract text from \(attachment.name). Supported formats: PDF, DOCX, XLSX, CSV/TSV, TXT/MD/JSON/ICS, ZIP listing, and images (OCR)."
+                return .failed("Could not extract text from \(attachment.name). Supported formats: PDF, DOCX, XLSX, CSV/TSV, TXT/MD/JSON/ICS, ZIP listing, and images (OCR).")
             }
         case "read_thread":
-            guard let seed = agentMessage(str("id")) else { return "No message with that id in the selected account scope. Search for it first." }
-            guard assistantReadsBodies else { return "Reading message bodies is turned off in Settings → AI Assistant." }
+            guard let seed = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope. Search for it first.") }
+            guard assistantReadsBodies else { return .refused("Reading message bodies is turned off in Settings → AI Assistant.") }
             let limit = Int(min(15, max(1, num("limit") ?? 10)))
-            let thread = threadMessages(for: seed)
-                .filter { assistantScope.allows($0.accountID) }
-                .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+            let thread = threadMessages(for: seed).filter { assistantScope.allows($0.accountID) }.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
             let slice = Array(thread.suffix(limit))
-            var parts: [String] = []
-            parts.reserveCapacity(slice.count)
+            var parts: [String] = []; var evidence: [ToolOutcome.Evidence] = []; var previews: [String] = []
+            var truncated = slice.count < thread.count
             for (index, msg) in slice.enumerated() {
                 progress?("Reading thread message \(index + 1) of \(slice.count)…")
-                let text: String
+                let text: String; let kind: ToolOutcome.Evidence.Kind
                 if let raw = OfflineBodyStore.read(msg.id, accountID: msg.accountID), OfflineBodyStore.matches(raw, expectedMessageID: msg.messageID) {
-                    let parsed = MIME.parse(raw)
-                    text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
+                    let parsed = MIME.parse(raw); text = parsed.text ?? MIME.stripTags(parsed.html ?? ""); kind = .body
                 } else if let raw = try? await downloadCalendarCandidate(msg) {
-                    let parsed = MIME.parse(raw)
-                    text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
-                } else {
-                    text = msg.preview
-                }
+                    let parsed = MIME.parse(raw); text = parsed.text ?? MIME.stripTags(parsed.html ?? ""); kind = .body
+                } else { text = msg.preview; kind = .preview; previews.append(msg.id) }
                 let budget = max(1200, 14_000 / max(1, slice.count))
-                parts.append("[\(index + 1)/\(slice.count)] \(headerLine(msg))\n\(String(text.prefix(budget)))")
+                truncated = truncated || text.count > budget
+                evidence.append(.init(id: msg.id, kind: kind))
+                let label = kind == .body ? "Body excerpt" : "PREVIEW ONLY: body unavailable"
+                parts.append("[\(index + 1)/\(slice.count)] \(headerLine(msg))\n\(label):\n\(String(text.prefix(budget)))")
             }
-            return "Thread “\(seed.subject)” (\(slice.count) of \(thread.count) message\(thread.count == 1 ? "" : "s") in chronological order):\n\n" + parts.joined(separator: "\n\n---\n\n")
+            let coverage = ToolOutcome.Coverage(total: thread.count, returned: slice.count, bodiesRead: slice.count - previews.count, previewFallbackIDs: previews, truncated: truncated)
+            let message = "Thread “\(seed.subject)” (\(slice.count) of \(thread.count) cached messages; \(coverage.bodiesRead) bodies read; \(previews.count) preview fallbacks):\n\n" + parts.joined(separator: "\n\n---\n\n")
+            return ToolOutcome(status: previews.isEmpty && !truncated ? .success : .partial, evidence: evidence, coverage: coverage, affectedIDs: [], userMessage: message)
         case "read_message":
-            guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope. Use list_messages or search_messages first." }
-            guard assistantReadsBodies else { return "Reading message bodies is turned off in Settings → AI Assistant." }
+            guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope. Use list_messages or search_messages first.") }
+            guard assistantReadsBodies else { return .refused("Reading message bodies is turned off in Settings → AI Assistant.") }
             if let raw = OfflineBodyStore.read(m.id, accountID: m.accountID), OfflineBodyStore.matches(raw, expectedMessageID: m.messageID) {
                 let parsed = MIME.parse(raw)
                 let text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
-                return "\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset"))
+                return .success("\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset")), evidence: [.init(id: m.id, kind: .body)], coverage: .init(total: 1, returned: 1, bodiesRead: 1, truncated: text.count > 8000))
             }
-            guard account(m.accountID) != nil else { return "That account is no longer connected." }
+            guard account(m.accountID) != nil else { return .refused("That account is no longer connected.") }
             do {
                 let raw = try await downloadCalendarCandidate(m)
                 let parsed = MIME.parse(raw)
                 let text = parsed.text ?? MIME.stripTags(parsed.html ?? "")
-                return "\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset"))
+                return .success("\(headerLine(m))\n" + AssistantBodyPage.render(text, offset: num("offset")), evidence: [.init(id: m.id, kind: .body)], coverage: .init(total: 1, returned: 1, bodiesRead: 1, truncated: text.count > 8000))
             } catch {
-                return "Could not read the message: \(error.localizedDescription)"
+                return .failed("Could not read the message: \(error.localizedDescription)")
             }
         case "draft_reply":
-            guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope." }
+            guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope.") }
             compose(reply: m)
             draft.body = str("body") + draft.body
-            return "Reply to \(m.fromAddr) is open in the composer. It is not sent until the user presses Send."
+            return .success("Reply to \(m.fromAddr) is open in the composer. It is not sent until the user presses Send.", affectedIDs: [m.id])
         case "send_reply":
-            guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope." }
-            guard let recipient = MIME.emailAddresses(m.fromAddr).first else { return "This message has no valid reply address." }
+            guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope.") }
+            guard let recipient = MIME.emailAddresses(m.fromAddr).first else { return .refused("This message has no valid reply address.") }
             let replyBody = str("body")
-            guard !replyBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Write a reply before sending." }
-            guard replyBody.count <= 20000 else { return "Reply is too long." }
+            guard !replyBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .refused("Write a reply before sending.") }
+            guard replyBody.count <= 20000 else { return .refused("Reply is too long.") }
             let cleanSubject = String(m.subject.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(180))
             var outgoing = Draft()
             outgoing.accountID = m.accountID
@@ -4828,19 +4836,19 @@ extension AppModel {
             outgoing.inReplyTo = String(m.messageID.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(300))
             let delay = max(1, MailDeliveryPreferences.undoSeconds)
             if let error = enqueue(outgoing, at: Date().addingTimeInterval(TimeInterval(delay))) {
-                return "Could not queue reply: \(error)"
+                return .failed("Could not queue reply: \(error)")
             }
-            return "Approved reply queued for delivery in \(delay) seconds (with undo window). Use list_scheduled and cancel_scheduled to cancel while still queued."
+            return .success("Approved reply queued for delivery in \(delay) seconds (with undo window). Use list_scheduled and cancel_scheduled to cancel while still queued.")
         case "compose_draft":
             var d = Draft()
-            guard let selectedAccount = findAccount(email: str("account")) else { return agentAccountScope(str("account")).error ?? "Choose an account before composing." }
+            guard let selectedAccount = findAccount(email: str("account")) else { return .refused(agentAccountScope(str("account")).error ?? "Choose an account before composing.") }
             d.accountID = selectedAccount.id
             d.to = str("to"); d.subject = str("subject"); d.body = str("body")
             draft = d; draftError = nil; detail = .compose
-            return "The new message is open in the composer. It is not sent until the user presses Send."
+            return .success("The new message is open in the composer. It is not sent until the user presses Send.")
         case "schedule_send":
             var d = Draft()
-            guard let selectedAccount = findAccount(email: str("account")) else { return agentAccountScope(str("account")).error ?? "Choose an account before scheduling." }
+            guard let selectedAccount = findAccount(email: str("account")) else { return .refused(agentAccountScope(str("account")).error ?? "Choose an account before scheduling.") }
             d.accountID = selectedAccount.id
             d.to = str("to"); d.subject = str("subject"); d.body = str("body")
             let mins = max(0, num("minutes_from_now") ?? 0)
@@ -4848,41 +4856,41 @@ extension AppModel {
                 ? Date().addingTimeInterval(mins * 60)
                 : (ISO8601DateFormatter().date(from: str("scheduled_at")) ?? .distantPast)
             guard when > Date() else {
-                return "Could not schedule: the requested time has passed. No email was scheduled or sent. Ask the user what new time to use, or whether to cancel."
+                return .failed("Could not schedule: the requested time has passed. No email was scheduled or sent. Ask the user what new time to use, or whether to cancel.")
             }
-            if let err = enqueue(d, at: when) { return "Could not schedule: \(err)" }
-            return "Scheduled to \(d.to) for \(when.formatted(date: .abbreviated, time: .shortened))."
+            if let err = enqueue(d, at: when) { return .failed("Could not schedule: \(err)") }
+            return .success("Scheduled to \(d.to) for \(when.formatted(date: .abbreviated, time: .shortened)).")
         case "move_message":
-            guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope." }
+            guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope.") }
             guard let role = FolderRole(rawValue: str("to")), [.archive, .junk, .trash].contains(role),
-                  let a = account(m.accountID) else { return "Destination must be archive, junk or trash." }
+                  let a = account(m.accountID) else { return .refused("Destination must be archive, junk or trash.") }
             guard let dest = folders[a.id]?.first(where: { $0.role == role })?.name ?? (role == .trash ? a.trashFolder : nil) else {
-                return "That account has no \(role.title) folder."
+                return .refused("That account has no \(role.title) folder.")
             }
-            guard dest != m.mailbox else { return "Message is already in \(role.title)." }
+            guard dest != m.mailbox else { return .success("Message is already in \(role.title).") }
             do {
                 let ticket = mailboxActionTicket(accountID: a.id, mailbox: m.mailbox)
                 let validity = mailboxValidity(accountID: a.id, mailbox: m.mailbox)
                 let password = pw(a)
                 _ = try await Self.background { try IMAPSession.move(a, password, uid: m.uid, from: m.mailbox, to: dest, expectedValidity: validity, actionTicket: ticket) }
-                guard ticket.isCurrent else { return "The mailbox was reset. Select the message again." }
+                guard ticket.isCurrent else { return .refused("The mailbox was reset. Select the message again.") }
                 removeLocal(m)
-                return "Moved the message to \(role.title)."
-            } catch { return "Move failed: \(error.localizedDescription)" }
+                return .success("Moved the message to \(role.title).", affectedIDs: [m.id])
+            } catch { return .failed("Move failed: \(error.localizedDescription)") }
         case "mark_read":
-            guard let m = agentMessage(str("id")) else { return "No message with that id in the selected account scope." }
+            guard let m = agentMessage(str("id")) else { return .refused("No message with that id in the selected account scope.") }
             let read = (args["read"] as? Bool) ?? true
-            guard m.isRead != read else { return "Already \(read ? "read" : "unread")." }
-            guard let a = account(m.accountID) else { return "That account is no longer connected." }
+            guard m.isRead != read else { return .success("Already \(read ? "read" : "unread").") }
+            guard let a = account(m.accountID) else { return .refused("That account is no longer connected.") }
             do {
                 let ticket = mailboxActionTicket(accountID: a.id, mailbox: m.mailbox)
                 let validity = mailboxValidity(accountID: a.id, mailbox: m.mailbox)
                 let password = pw(a)
                 try await Self.background { try IMAPSession.setRead(a, password, uid: m.uid, mailbox: m.mailbox, read: read, expectedValidity: validity, actionTicket: ticket) }
-                guard ticket.isCurrent else { return "The mailbox was reset. Select the message again." }
+                guard ticket.isCurrent else { return .refused("The mailbox was reset. Select the message again.") }
                 setLocalRead(m, read)
-                return "Marked as \(read ? "read" : "unread")."
-            } catch { return "Could not change read state: \(error.localizedDescription)" }
+                return .success("Marked as \(read ? "read" : "unread").", affectedIDs: [m.id])
+            } catch { return .failed("Could not change read state: \(error.localizedDescription)") }
         default:
             return await agentRunExtended(name, args)
         }

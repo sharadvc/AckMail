@@ -407,18 +407,30 @@ enum Main {
             dispatchMain()
         }
         #if DEBUG
-        if let index = CommandLine.arguments.firstIndex(of: "--ackai-bench") {
+        if let index = CommandLine.arguments.firstIndex(where: { ["--ackai-bench", "--ackai-search-bench"].contains($0) }) {
             guard CommandLine.arguments.count > index + 3 else { print("Usage: --ackai-bench N PORT OUTPUT.json"); exit(2) }
             let count = Int(CommandLine.arguments[index + 1]) ?? 0
             let port = Int(CommandLine.arguments[index + 2]) ?? 0
             let output = URL(fileURLWithPath: CommandLine.arguments[index + 3])
             Task { @MainActor in
-                do { try await AssistantBenchmark.run(count: count, port: port, output: output); exit(0) }
+                do {
+                    if CommandLine.arguments[index] == "--ackai-search-bench" { try await AssistantBenchmark.search(count: count, port: port, output: output) }
+                    else { try await AssistantBenchmark.run(count: count, port: port, output: output) }
+                    exit(0)
+                }
                 catch { print("Benchmark failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
             }
             dispatchMain()
         }
         #endif
+        if let index = CommandLine.arguments.firstIndex(of: "--assistantoutcometest") {
+            guard CommandLine.arguments.count > index + 1, let port = Int(CommandLine.arguments[index + 1]) else { exit(2) }
+            Task { @MainActor in
+                do { try await AssistantOutcomeVerification.run(port: port); exit(0) }
+                catch { print("Outcome fixture failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains("--agentworkflowtest") {
             Task { @MainActor in
                 do { try await AssistantWorkflowVerification.run(); exit(0) }

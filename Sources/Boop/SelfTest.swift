@@ -359,7 +359,7 @@ enum SelfTest {
             guard Set(model.agentAccountScope("").accounts.map(\.id)) == Set([account.id, other.id]),
                   model.agentAccountScope(third.email).error != nil,
                   !model.agentPrompt(transcript: []).contains(third.email) else { throw MailError("Multi-account scope escaped") }
-            let calendarRefusal = await model.agentRun("list_apple_calendar", [:])
+            let calendarRefusal = await model.agentRunText("list_apple_calendar", [:])
             guard calendarRefusal.contains("requires an explicit request") else { throw MailError("System calendar read escaped request intent") }
             let encodedScope = try JSONEncoder().encode(AssistantAccountScope(accountIDs: [account.id, other.id]))
             let decodedScope = try JSONDecoder().decode(AssistantAccountScope.self, from: encodedScope)
@@ -376,26 +376,26 @@ enum SelfTest {
             guard review.validation(accounts: model.accounts) != nil else { throw MailError("Schedule accepted past time") }
             review.sendAt = Date().addingTimeInterval(86400); review.body = " "
             guard review.validation(accounts: model.accounts) != nil else { throw MailError("Schedule accepted empty body") }
-            let deniedSchedule = await model.agentRun("schedule_send", arguments)
+            let deniedSchedule = await model.agentRunText("schedule_send", arguments)
             guard deniedSchedule.hasPrefix("Approval required"), model.scheduled.isEmpty else { throw MailError("Scheduling bypassed approval") }
             let token = model.makeAgentApproval("schedule_send", arguments)
-            let scheduledResult = await model.agentRun("schedule_send", arguments, approval: token)
+            let scheduledResult = await model.agentRunText("schedule_send", arguments, approval: token)
             guard scheduledResult.hasPrefix("Scheduled"), let approved = model.scheduled.first,
                   approved.subject == "Edited subject", approved.body == "Edited body", approved.accountID == account.id else { throw MailError("Schedule did not persist approved fields") }
-            let replay = await model.agentRun("schedule_send", arguments, approval: token)
+            let replay = await model.agentRunText("schedule_send", arguments, approval: token)
             guard replay.hasPrefix("Approval required"), model.scheduled.count == 1 else { throw MailError("Approval replay duplicated a send") }
             let wrongArguments: [String: Any] = ["account": account.email, "to": "changed@example.com", "subject": "Changed", "body": "changed"]
-            let mismatched = await model.agentRun("send_email", wrongArguments, approval: model.makeAgentApproval("schedule_send", arguments))
+            let mismatched = await model.agentRunText("send_email", wrongArguments, approval: model.makeAgentApproval("schedule_send", arguments))
             guard mismatched.hasPrefix("Approval required") else { throw MailError("Approval was reused for a different operation") }
-            let deniedCancel = await model.agentRun("cancel_scheduled", ["id": approved.id.uuidString, "approved": true])
+            let deniedCancel = await model.agentRunText("cancel_scheduled", ["id": approved.id.uuidString, "approved": true])
             guard deniedCancel.hasPrefix("Approval required"), model.scheduled.count == 1 else { throw MailError("Tool JSON granted itself approval") }
-            let listing = await model.agentRun("list_mail_activity", [:])
+            let listing = await model.agentRunText("list_mail_activity", [:])
             guard listing.contains("Edited subject"), listing.contains("Scheduled sends (1)") else { throw MailError("Assistant cannot inspect its own queue") }
             model.chat.selectedAccountIDs = [other.id]
-            guard !(await model.agentRun("list_scheduled", [:])).contains("Edited subject") else { throw MailError("Scheduled listing escaped account scope") }
+            guard !(await model.agentRunText("list_scheduled", [:])).contains("Edited subject") else { throw MailError("Scheduled listing escaped account scope") }
             model.chat.selectedAccountIDs = nil
             let cancellation: [String: Any] = ["id": approved.id.uuidString]
-            _ = await model.agentRun("cancel_scheduled", cancellation, approval: model.makeAgentApproval("cancel_scheduled", cancellation))
+            _ = await model.agentRunText("cancel_scheduled", cancellation, approval: model.makeAgentApproval("cancel_scheduled", cancellation))
             guard model.scheduled.isEmpty else { throw MailError("Approved queue cancellation failed") }
             let contextToken = AssistantActionApproval(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: account.id), context: "original")
             guard !contextToken.consume(name: "mark_read", arguments: [:], scope: AssistantAccountScope(accountID: other.id), context: "original"),
@@ -442,34 +442,34 @@ enum SelfTest {
             model.accounts = [account]
             model.folders[account.id] = [Folder(name: "INBOX", role: .inbox)]
             model.assistantReadsBodies = true
-            let result = await model.agentRun("review_mail", ["query": "from:sender", "limit": 2])
+            let result = await model.agentRunText("review_mail", ["query": "from:sender", "limit": 2])
             guard result.components(separatedBy: "Verified message content").count == 3,
                   result.contains("End of message.\nHello"), !result.contains("App activity:"),
                   !result.contains("Scheduled sends"), !result.contains("Could not read") else { throw MailError("Review stopped at headers or omitted app activity: \(String(result.prefix(500)))") }
             model.draft.accountID = account.id
             model.draft.body = "DRAFT_PRIVACY_SENTINEL"
-            let activity = await model.agentRun("list_mail_activity", [:])
-            let drafts = await model.agentRun("list_drafts", [:])
+            let activity = await model.agentRunText("list_mail_activity", [:])
+            let drafts = await model.agentRunText("list_drafts", [:])
             guard !activity.contains("DRAFT_PRIVACY_SENTINEL"), drafts.contains("DRAFT_PRIVACY_SENTINEL") else { throw MailError("Generic activity disclosed draft body or explicit draft access broke") }
-            let sparseReview = await model.agentRun("review_mail", ["query": "from:sender", "limit": 40, "unread_only": true])
+            let sparseReview = await model.agentRunText("review_mail", ["query": "from:sender", "limit": 40, "unread_only": true])
             guard !sparseReview.contains("Must not enter filtered review") else { throw MailError("Filtered review included unrelated cached mail") }
             model.assistantReadsBodies = false
-            let privateResult = await model.agentRun("review_mail", ["query": "from:sender", "limit": 2])
+            let privateResult = await model.agentRunText("review_mail", ["query": "from:sender", "limit": 2])
             guard !privateResult.contains("End of message.\nHello"), privateResult.contains("turned off") else { throw MailError("Mail review bypassed body privacy") }
             for tool in AssistantCapabilities.critical {
-                let denied = await model.agentRun(tool, ["approved": true])
+                let denied = await model.agentRunText(tool, ["approved": true])
                 guard denied.hasPrefix("Approval required") else { throw MailError("Missing execution approval gate for \(tool)") }
             }
             let priorLabels = model.labels(for: unrelated)
             let labelArgs: [String: Any] = ["id": unrelated.id, "labels": ["Fault fixture"]]
             setenv("BOOP_FAULT", "fail-directory-fsync", 1)
-            let refusedLabels = await model.agentRun("set_message_labels", labelArgs, approval: model.makeAgentApproval("set_message_labels", labelArgs))
+            let refusedLabels = await model.agentRunText("set_message_labels", labelArgs, approval: model.makeAgentApproval("set_message_labels", labelArgs))
             unsetenv("BOOP_FAULT")
             guard refusedLabels.hasPrefix("Could not update labels"), model.labels(for: unrelated) == priorLabels else {
                 throw MailError("Failed label persistence was reported as success or changed live state")
             }
             let restoreArgs: [String: Any] = ["id": unrelated.id, "labels": priorLabels]
-            let restoredLabels = await model.agentRun("set_message_labels", restoreArgs, approval: model.makeAgentApproval("set_message_labels", restoreArgs))
+            let restoredLabels = await model.agentRunText("set_message_labels", restoreArgs, approval: model.makeAgentApproval("set_message_labels", restoreArgs))
             guard restoredLabels.hasPrefix("Local message labels updated") else { throw MailError("Label persistence did not recover") }
             model.chat = ChatModel(model: model, historyTestKey: Data(repeating: 0x42, count: 32))
             model.chat.lines.append(ChatModel.Line(role: .user, text: "Private history fixture"))

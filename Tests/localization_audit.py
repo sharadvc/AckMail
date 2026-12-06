@@ -6,7 +6,10 @@ root = pathlib.Path(__file__).resolve().parents[1]
 catalog = plistlib.loads((root / 'Assets/Localizations/de.lproj/Localizable.strings').read_bytes())
 baseline = plistlib.loads((root / 'Assets/Localizations/es.lproj/Localizable.strings').read_bytes())
 keys = set(baseline)
-pattern = r'(?:Text|Button|Label|Section|Toggle|Picker|TextField|ContentUnavailableView|Menu|DatePicker|GroupBox|homeCard|sectionLabel|actionButton|\.help|\.accessibilityLabel|\.navigationTitle)\(\s*"((?:[^"\\]|\\.)*)"'
+# Match UI constructors, not identifiers ending in Text (e.g. agentRunText).
+pattern = r'(?<![A-Za-z0-9_])(?:Text|Button|Label|Section|Toggle|Picker|TextField|ContentUnavailableView|Menu|DatePicker|GroupBox|homeCard|sectionLabel|actionButton|\.help|\.accessibilityLabel|\.navigationTitle)\(\s*"((?:[^"\\]|\\.)*)"'
+assert re.search(pattern, 'await model.agentRunText("read_message", [:])') is None
+assert re.search(pattern, 'Text("A UI label")').group(1) == 'A UI label'
 for file in (root / 'Sources/Boop').glob('*.swift'):
     for match in re.finditer(pattern, file.read_text()):
         key = match.group(1)

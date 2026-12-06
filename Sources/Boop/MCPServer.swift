@@ -106,7 +106,7 @@ final class MCPServer {
                 var toolArgs: [String: Any] = ["query": q, "account": account.email, "limit": limit, "unread_only": unreadOnly]
                 if !folder.isEmpty { toolArgs["folder"] = folder }
                 if !smartLabel.isEmpty { toolArgs["smart_label"] = smartLabel }
-                let result = await model.agentRun("search_local", toolArgs)
+                let result = await model.agentRunText("search_local", toolArgs)
                 sections.append("Account: \(account.email)\n\(result)")
             }
             return sections.joined(separator: "\n\n")
@@ -115,7 +115,7 @@ final class MCPServer {
             let limit = min(50, max(1, (args["limit"] as? NSNumber)?.intValue ?? 20))
             var sections: [String] = []
             for account in try selectedAccounts() {
-                let result = await model.agentRun("list_messages", ["folder": folder, "account": account.email, "limit": limit])
+                let result = await model.agentRunText("list_messages", ["folder": folder, "account": account.email, "limit": limit])
                 sections.append("Account: \(account.email)\n\(result)")
             }
             return sections.joined(separator: "\n\n")
@@ -125,7 +125,7 @@ final class MCPServer {
             }
             var sections: [String] = []
             for account in try selectedAccounts() {
-                let result = await model.agentRun("search_messages", ["query": string("query"), "account": account.email])
+                let result = await model.agentRunText("search_messages", ["query": string("query"), "account": account.email])
                 sections.append("Account: \(account.email)\n\(result)")
             }
             return sections.joined(separator: "\n\n")
@@ -133,7 +133,7 @@ final class MCPServer {
             guard let message = model.sourceMessage(string("id")), allowed.contains(where: { $0.id == message.accountID }) else {
                 throw MailError("That message is not available from the selected MCP accounts.")
             }
-            return await model.agentRun("read_message", ["id": message.id])
+            return await model.agentRunText("read_message", ["id": message.id])
         case "draft_reply":
             guard let message = model.sourceMessage(string("id")), allowed.contains(where: { $0.id == message.accountID }) else {
                 throw MailError("That message is not available from the selected MCP accounts.")

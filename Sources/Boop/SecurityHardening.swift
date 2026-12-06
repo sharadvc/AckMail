@@ -135,7 +135,7 @@ enum AIConsentStore {
                     guard NSApp?.isRunning == true else { return false }
                     let alert = NSAlert()
                     alert.messageText = "Allow AckAI to use \(engine.title)?"
-                    alert.informativeText = "Selected account headers, permitted email and attachment excerpts, your messages and standing instructions may be sent to this provider or its configured CLI service. Account selection and body-access settings still apply. No mail change is authorized by this permission. You can reset provider consent in Settings."
+                    alert.informativeText = "Selected account headers, permitted email and attachment excerpts, requested calendar/contact tool results, your messages and standing instructions may be sent to this provider or its configured CLI service. Account selection and body-access settings still apply. No mail change is authorized by this permission. You can reset provider consent in Settings."
                     alert.addButton(withTitle: "Allow for this provider")
                     alert.addButton(withTitle: "Don't allow")
                     return alert.runModal() == .alertFirstButtonReturn

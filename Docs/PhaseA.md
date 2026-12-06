@@ -25,6 +25,14 @@ Validation: deterministic interval union/approval exclusion tests; optional-TTFT
 
 Validation: actual review fixture failed before the fix and passed after it; consent single-flight/denial/revocation/provider-isolation tests; production `Assistant.run` denial fixture verifies no inference or prompt-audit record; warning-free release build (130.25s); full local suite passed after adding the missing German reset-button translation. Native UI presentation is code-verified; manual first-use consent UX and real-provider inference are unverified.
 
+## Step 3: typed native outcomes
+
+Native dispatch, extended tools, mail review and ChatModel now exchange `ToolOutcome` values. The model receives sorted-key JSON; user-facing tool cards retain readable text and persist the structured receipt alongside it. Status is set at the native branch, never inferred from a sentence prefix. A successful body read and a preview fallback have different evidence kinds. Thread coverage explicitly names the cached-message total, returned count, body count, preview fallback IDs and clipping. Review reports failed body IDs and bounded coverage. Bulk move uses actual completion counts to report partial failure. Prepared plan IDs are passed structurally instead of extracted from English text. Legacy history without typed status remains unknown rather than guessed.
+
+Native approval, exact-argument binding, scope and epoch checks remain in place. Stop after native completion retains the typed receipt before terminating further work. Plain-text adapters remain for legacy tests and the existing MCP presentation surface; production chat does not classify those strings.
+
+Tests: `assistant_outcome_driver.swift` exercises JSON round trips and status independent of text; `assistant_outcomes_test.py` invokes actual native dispatch against a disposable three-message server with an unavailable body; `AssistantWorkflowVerification` verifies the typed completed-action receipt after Stop. Real provider coverage remains unverified.
+
 ## Remaining work
 
-Step 3 typed outcomes/coverage; step 4 measured bounded concurrency, LRU and optional model routing. No Phase A speed improvement is claimed yet.
+Step 4 measured bounded concurrency, LRU and optional model routing. No Phase A speed improvement is claimed yet.

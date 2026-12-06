@@ -15,21 +15,23 @@ class Handler(socketserver.StreamRequestHandler):
             if upper.startswith('CAPABILITY'):
                 send('* CAPABILITY IMAP4rev1 UIDPLUS\r\n')
             elif upper.startswith(('SELECT', 'EXAMINE')):
-                send('* 12 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n')
+                send(f'* {getattr(self.server, "message_count", 12)} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n')
             elif upper.startswith('UID SEARCH'):
                 if 'MESSAGE-ID' in upper:
                     match = re.search(r'<(\d+)@example.test>', cmd)
                     send('* SEARCH '+(match.group(1) if match else '')+'\r\n')
-                else: send('* SEARCH '+' '.join(map(str,range(1,13)))+'\r\n')
+                else: send('* SEARCH '+' '.join(map(str,range(1,getattr(self.server,"message_count",12)+1)))+'\r\n')
             elif upper.startswith('UID FETCH'):
                 spec = cmd.split()[2]
-                uids = list(range(1,13)) if ':' in spec else [int(n) for n in spec.split(',')]
+                uids = list(range(1,getattr(self.server,"message_count",12)+1)) if ':' in spec else [int(n) for n in spec.split(',')]
                 for uid in uids:
                     headers = f'From: fixture@example.test\r\nTo: bench@example.test\r\nSubject: Fixture\r\nMessage-ID: <{uid}@example.test>\r\nContent-Type: text/plain\r\n\r\n'
                     if 'RFC822.SIZE' in upper:
                         send(f'* {uid} FETCH (UID {uid} RFC822.SIZE 200)\r\n')
                     elif 'BODY.PEEK[]' in upper:
                         time.sleep(0.015)
+                        if uid in getattr(self.server, 'failed_body_uids', set()):
+                            send(tag+' NO body unavailable\r\n');break
                         body=(headers+'Fixture invoice details.').encode()
                         send(f'* {uid} FETCH (UID {uid} BODY[] {{{len(body)}}}\r\n');send(body);send(')\r\n')
                     else:

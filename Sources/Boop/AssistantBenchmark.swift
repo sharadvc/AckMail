@@ -67,5 +67,38 @@ import Foundation
         print("feature | p50 agent ms | p95 agent ms | p50 total ms | p95 total ms")
         for name in features.keys.sorted() { if let v=features[name] { print("\(name) | \(v.p50AgentMs) | \(v.p95AgentMs) | \(v.p50TotalMs) | \(v.p95TotalMs)") } }
     }
+    static func search(count: Int, port: Int, output: URL) async throws {
+        guard (1...100).contains(count), (1024...65535).contains(port), !FileManager.default.fileExists(atPath: output.path) else { throw MailError("Invalid search benchmark parameters") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ackai-search-benchmark-\(UUID().uuidString)")
+        try PrivateFileStore.secureDirectory(directory)
+        AppModel.testingStoreDirectory = directory
+        LocalSearchIndex.testingDatabaseURL = directory.appendingPathComponent("search.sqlite")
+        OfflineBodyStore.testingRootDirectory = directory.appendingPathComponent("bodies")
+        let accounts = (1...2).map { index -> Account in
+            var account = Account(preset: .custom, email: "bench\(index)@example.test", username: "fixture")
+            account.imapHost = "127.0.0.1"; account.imapPort = port; account.imapSecurity = .none
+            return account
+        }
+        let model = AppModel.phase0bFixture(accounts: accounts, messageCount: 12)
+        for account in accounts { model.folders[account.id] = [Folder(name:"INBOX",role:.inbox),Folder(name:"Archive",role:.archive)] }
+        defer {
+            model.chat.stop(); model.chat.flushHistory(); model.flushComposerDraft()
+            AppModel.testingStoreDirectory = nil; LocalSearchIndex.testingDatabaseURL = nil; OfflineBodyStore.testingRootDirectory = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var samples: [Double] = []
+        for _ in 0..<count {
+            let start = ProcessInfo.processInfo.systemUptime
+            let result = await model.agentRun("search_messages", ["query":"fixture","folder":"all","limit":100])
+            samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            guard result.status == .success, result.coverage?.total == 48, result.evidence.count == 48, Set(result.evidence.map(\.id)).count == 48 else { throw MailError("Search benchmark lost or duplicated results") }
+        }
+        let sorted = samples.sorted()
+        struct Result: Codable { let kind: String; let samplesMs: [Double]; let p50Ms: Double; let p95Ms: Double }
+        let result = Result(kind:"synthetic native search; 2 accounts x 2 folders x 12 headers; loopback 5ms command delay",samplesMs:samples,p50Ms:sorted[Int(ceil(Double(count)*0.5))-1],p95Ms:sorted[Int(ceil(Double(count)*0.95))-1])
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode(result),to:output)
+        print("multi_account_folder_search | \(result.p50Ms) | \(result.p95Ms)")
+    }
+
 }
 #endif

@@ -176,18 +176,18 @@ final class VoiceAndMemoryStore {
     }
 
     /// Read-only Contacts lookup via CNContactStore. Handles permission denial gracefully without blocking.
-    static func lookupContact(query: String) async -> String {
+    static func lookupContact(query: String) async -> ToolOutcome {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "Provide a name or email to look up." }
+        guard !trimmed.isEmpty else { return .refused("Provide a name or email to look up.") }
         let status = CNContactStore.authorizationStatus(for: .contacts)
         if status == .denied || status == .restricted {
-            return "Contacts access is denied. Enable it in System Settings → Privacy & Security → Contacts to look up people."
+            return .refused("Contacts access is denied. Enable it in System Settings → Privacy & Security → Contacts to look up people.")
         }
         if status == .notDetermined {
             let granted = await withCheckedContinuation { cont in
                 CNContactStore().requestAccess(for: .contacts) { ok, _ in cont.resume(returning: ok) }
             }
-            if !granted { return "Contacts permission was not granted." }
+            if !granted { return .refused("Contacts permission was not granted.") }
         }
         return await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
@@ -200,13 +200,15 @@ final class VoiceAndMemoryStore {
                     CNContactEmailAddressesKey as CNKeyDescriptor
                 ]
                 var matches: [CNContact] = []
-                if trimmed.contains("@") {
-                    matches = (try? store.unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: trimmed), keysToFetch: keys)) ?? []
-                } else {
-                    matches = (try? store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: trimmed), keysToFetch: keys)) ?? []
-                }
+                do {
+                    if trimmed.contains("@") {
+                        matches = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: trimmed), keysToFetch: keys)
+                    } else {
+                        matches = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: trimmed), keysToFetch: keys)
+                    }
+                } catch { cont.resume(returning: .failed("Contacts lookup failed: \(error.localizedDescription)")); return }
                 guard !matches.isEmpty else {
-                    cont.resume(returning: "No contact found matching “\(trimmed)”.")
+                    cont.resume(returning: .success("No contact found matching “\(trimmed)”.", coverage: .init(total: 0, returned: 0, bodiesRead: 0)))
                     return
                 }
                 let lines = matches.prefix(8).map { c -> String in
@@ -215,7 +217,7 @@ final class VoiceAndMemoryStore {
                     let emails = c.emailAddresses.map { $0.value as String }.joined(separator: ", ")
                     return "• \(fullName.isEmpty ? "(No name)" : fullName)\(org.isEmpty ? "" : " (\(org))") — \(emails.isEmpty ? "no email" : emails)"
                 }
-                cont.resume(returning: lines.joined(separator: "\n"))
+                cont.resume(returning: .success(lines.joined(separator: "\n"), coverage: .init(total: matches.count, returned: min(8, matches.count), bodiesRead: 0, truncated: matches.count > 8)))
             }
         }
     }
