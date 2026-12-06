@@ -42,9 +42,17 @@ Snooze, manual wake and automatic due-wake now commit their next snapshot before
 
 `Tests/assistant_snooze_storage_test.py` executes the production AppModel methods with isolated model stubs and the real atomic file writer. It failed before the change with “Failed snooze was published as successful”. It now covers failed snooze, durable reload, failed manual and due wake, and recovery. The release build passed without warnings (195.72 seconds), and the full local regression suite passed.
 
+## Codex native-tool isolation (validated)
+
+Codex now ignores user config and executable policy rules and disables shell, execution sessions, apps, plugins, hooks, agents, goals, browser/computer/image tools and web search. Unsupported switches fail closed; there is no weaker retry. Existing authentication remains managed by the CLI.
+
+`Tests/assistant_cli_isolation_test.py` uses a disposable HOME/CODEX_HOME and loopback Responses endpoint, captures the installed CLI's actual request, and rejects every tool except its inert built-in `request_user_input`. The previous production arguments failed this check: they exposed exec_command, write_stdin, view_image, agents, goals and web_search. The new arguments pass with codex-cli 0.173.0 and deliberately invalid user config. No real AI request or credentials are used. The normal CLI fixture also requires the isolation switches. CLI upgrades must be rechecked; an absent installed Codex is explicitly reported as unverified by this optional runtime probe.
+
+The release build passed without warnings (216.68 seconds) and the full local suite passed, including the actual loopback inventory probe. Claude custom hooks and managed policy remain a separate open verification item; Gemini ACP client-side permission denial is covered by the existing ACP fixture.
+
 ## Remaining audit work
 
-- Connect untrusted-read attribution to approvals and test adversarial workflows. Verify that provider CLIs cannot expose unrelated local tools or inherited MCP configuration.
+- Connect untrusted-read attribution to approvals and test adversarial workflows. Finish Claude custom-hook isolation verification; Codex tool inventory is covered above.
 - Replace string outcomes with typed results and a per-turn action ledger.
 - Resolve disconnected automation/autonomy/background settings without advertising nonfunctional behavior.
 - Account-scoped relationship memory, including migration/deletion tests.

@@ -20,6 +20,9 @@ if prompt == 'slow':
         marker.write(str(os.getpid()))
     time.sleep(20)
 if '--output-last-message' in sys.argv:
+    for required in ('--ignore-user-config', '--ignore-rules', 'shell_tool', 'apps', 'plugins', 'hooks', 'goals', 'web_search=disabled'):
+        if required not in sys.argv:
+            sys.exit('Codex isolation argument missing: ' + required)
     if sys.argv[-1] != '-':
         sys.exit('Codex stdin marker missing')
     output_path = sys.argv[sys.argv.index('--output-last-message') + 1]

@@ -109,3 +109,7 @@ Saved rules publish changes only after atomic persistence and directory synchron
 ## AckAI snooze completion boundary
 
 Snooze metadata uses a checked atomic write before publishing the changed reminder snapshot. Small metadata writes follow the existing synchronous reminder path so native tools cannot claim completion before persistence. Failures preserve live reminders and show a typed error. This does not introduce an offline mutation outbox or promise cross-store atomicity. Regression: `Tests/assistant_snooze_storage_test.py`; warning-free release build and full local suite passed.
+
+## Codex subprocess authority
+
+A read-only sandbox still offers shell reads and other native tools. AckAI disables those capabilities and inherited user config instead of relying on model instructions. Unsupported CLI flags fail closed. The loopback request inventory regression must pass after CLI upgrades. Authentication stays in the CLI's own store; the test uses disposable config and no real account. Validated with codex-cli 0.173.0, warning-free release build and the full local suite.

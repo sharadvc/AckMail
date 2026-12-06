@@ -9,6 +9,18 @@ enum Assistant {
         case large
     }
 
+    // AckMail owns tool execution. Never inherit the CLI's tools, MCP or hooks.
+    // Unsupported switches fail closed rather than retrying with weaker isolation.
+    static let codexIsolationArguments: [String] = [
+        "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+        "-s", "read-only", "-c", "web_search=disabled",
+        "--disable", "goals", "--disable", "shell_tool", "--disable", "unified_exec",
+        "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
+        "--disable", "multi_agent", "--disable", "multi_agent_v2",
+        "--disable", "browser_use", "--disable", "browser_use_external",
+        "--disable", "computer_use", "--disable", "view_image", "--disable", "image_generation"
+    ]
+
     enum Engine: String, CaseIterable, Identifiable {
         case claude, codex, gemini
         case openAIAPI, anthropicAPI, geminiAPI
@@ -108,7 +120,7 @@ enum Assistant {
                 let validEfforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
                 let config = validEfforts.contains(effort) ? ["-c", "model_reasoning_effort=\(effort)"] : []
                 let output = outputFile.map { ["--output-last-message", $0] } ?? []
-                return ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", NSTemporaryDirectory()] + config + (m.isEmpty ? [] : ["-m"] + m) + output + [prompt]
+                return Assistant.codexIsolationArguments + ["-C", NSTemporaryDirectory()] + config + (m.isEmpty ? [] : ["-m"] + m) + output + [prompt]
             case .gemini: return (m.isEmpty ? [] : ["-m"] + m) + ["-p", prompt]
             case .openAIAPI, .anthropicAPI, .geminiAPI: return []
             }
