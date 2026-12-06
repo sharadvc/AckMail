@@ -21,7 +21,7 @@ Validation: deterministic interval union/approval exclusion tests; optional-TTFT
 
 `Assistant.run` now checks per-provider consent before prompt auditing or provider execution. Native first-use UI explains transmitted context and does not authorize mail mutations. Denial exits with a visible error. Concurrent requests share one first-use decision per provider; providers do not share grants. Selected provider resolution is frozen across the permission wait. Background calls cannot initiate first-use prompts. Consent wait is excluded from agent time, and model attempt spans now exclude it. Settings can reset provider grants.
 
-`agentReviewMail` no longer invokes activity listing. Generic activity omits draft bodies even when body access is allowed; explicit `list_drafts` still respects the body-access setting.
+`agentReviewMail` no longer invokes activity listing. Generic activity omits draft bodies even when body access is allowed; explicit `list_drafts` still respects the body-access setting. A final native request-policy guard also refuses model-proposed generic activity for unrelated inbox summaries or negated activity requests. Explicit app/mail/AckMail activity requests remain allowed; narrower listings retain their existing scope/privacy gates. The conservative phrase gate recognizes English activity wording and the explicit tool name; ambiguous or differently worded requests may be refused rather than disclosed. Ask “Show my app activity” or request a narrower listing as a workaround.
 
 Validation: actual review fixture failed before the fix and passed after it; consent single-flight/denial/revocation/provider-isolation tests; production `Assistant.run` denial fixture verifies no inference or prompt-audit record; warning-free release build (130.25s); full local suite passed after adding the missing German reset-button translation. Native UI presentation is code-verified; manual first-use consent UX and real-provider inference are unverified.
 
@@ -60,6 +60,8 @@ Same loopback server, debug build, 10 samples/feature, scripted 5ms model rounds
 Artifacts: `Benchmarks/phase-a-after.json`, `Benchmarks/phase-a-search-baseline.json`, `Benchmarks/phase-a-search-after.json`. Reproduce the extra search workload with `python3 -B Tests/run_ackai_search_benchmark.py --iterations 10 --output /absolute/user-owned/directory/new-search.json`. Baseline is measured before the implementation; reproducing it requires the serial code at the step-3 commit. Never overwrite accepted results.
 
 Validation: warning-free release build (129.66s) and full `Tests/local_regressions.py` passed with the new native outcome/search fixtures, small-tier workflow cases, CLI argument override tests and cache/routing policy tests. Native approvals remain required.
+
+Final activity-request follow-up: `assistant_request_policy_driver.swift` failed before the native guard because an unrelated inbox summary could retrieve generic activity. Native workflow tests now verify refusal for unrelated and negated requests and success for an explicit activity request. The final release build was warning-free (108.05s); a fresh full `Tests/local_regressions.py` run against that binary passed, including AssistantWorkflowVerification. No source changed during that final run.
 
 ### Unmeasured and Phase B
 

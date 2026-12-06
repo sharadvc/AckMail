@@ -36,6 +36,16 @@ struct AssistantRequestPolicy {
         }
         let reads: Set<String> = ["search_local", "search_messages", "list_messages", "read_message", "read_thread", "read_pdf_attachment", "review_mail", "list_calendar_events", "list_subscriptions", "prepare_move_plan", "list_mail_activity", "list_scheduled", "list_snoozed", "list_drafts", "get_message_details", "list_follow_up_reminders"]
         if deniesReading && reads.contains(tool) { return "Your request excludes reading mail. This tool was not run." }
+        // Generic activity discloses several unrelated sections. A mail review
+        // is not permission to retrieve drafts, queues, reminders and sync state.
+        if tool == "list_mail_activity" {
+            let requested = contains(["app activity", "mail activity", "ackmail activity", "list_mail_activity"])
+            // Negated mentions do not authorize a generic disclosure. Keep this
+            // conservative; narrower listing tools remain available separately.
+            let negation = #"\b(?:do\s+not|don't|never|without|exclude|no|not)\b(?:\s+[a-z']+){0,4}\s+(?:(?:app|mail|ackmail)\s+activity|list_mail_activity)\b"#
+            let excluded = request.range(of: negation, options: .regularExpression) != nil
+            if !requested || excluded { return "Generic app activity was not requested. Ask explicitly for app activity, or use only the narrower tools needed for the user's request." }
+        }
         let sends: Set<String> = ["send_email", "send_reply", "schedule_send", "prepare_schedule", "respond_to_invitation", "unsubscribe_subscriptions"]
         if sends.contains(tool) && contains(["do not send", "don't send", "never send", "without sending", "draft only", "unsent draft"]) {
             return "Your request excludes sending. This tool was not run."

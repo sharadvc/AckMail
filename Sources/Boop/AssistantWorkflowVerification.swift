@@ -233,6 +233,20 @@ import Foundation
         guard deniedInference, consentPrompts == 1, !AIConsentStore.hasConsented(engine: .openAIAPI),
               PromptAuditLog.shared.recent().count == promptCount else { throw MailError("Inference bypassed denial or retained denied prompt") }
         print("Workflow: inference consent denial aborts before provider execution and prompt logging")
+        for request in ["Summarize my inbox", "Don't show my app activity"] {
+            let incidentalActivity = Script([try tool("list_mail_activity", [:]), "Inbox review only."])
+            let incidentalChat = chat(incidentalActivity)
+            incidentalChat.send(request)
+            try await wait { !incidentalChat.busy }
+            guard incidentalChat.lines.contains(where: { $0.tool == "list_mail_activity" && $0.outcome?.status == .refused }),
+                  !incidentalActivity.payloads.contains(where: { $0.contains("Body omitted from generic activity listing.") }) else { throw MailError("Unrequested activity reached the model") }
+        }
+        let explicitActivity = Script([try tool("list_mail_activity", [:]), "App activity listed."])
+        let activityChat = chat(explicitActivity)
+        activityChat.send("Show my app activity")
+        try await wait { !activityChat.busy }
+        guard activityChat.lines.contains(where: { $0.tool == "list_mail_activity" && $0.outcome?.status == .success }) else { throw MailError("Explicit activity request was refused") }
+        print("Workflow: generic activity requires an explicit user request; inbox summaries cannot authorize it")
         let oldRouting = UserDefaults.standard.object(forKey: "ackmail.aiSmallPlanning")
         UserDefaults.standard.set(true, forKey: "ackmail.aiSmallPlanning")
         defer {
