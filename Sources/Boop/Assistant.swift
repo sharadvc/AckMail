@@ -137,6 +137,7 @@ enum Assistant {
             }
         }
     }
+
     private final class FlagBox {
         private let lock = NSLock()
         private var storage = false
@@ -267,11 +268,11 @@ enum Assistant {
         let start = CFAbsoluteTimeGetCurrent()
         let signpost = PerfTelemetry.shared.beginInterval("AICall")
         let tokensIn = AIUsageTracker.estimateTokens((systemPrefix ?? "") + safePrompt)
-        let ttftRecorded = FlagBox()
+        let firstToken = AssistantFirstTokenClock()
 
         let wrappedOnToken: (@Sendable (String) -> Void)? = onToken.map { cb in
             { @Sendable chunk in
-                if !ttftRecorded.value { ttftRecorded.value = true }
+                firstToken.record(milliseconds: (CFAbsoluteTimeGetCurrent() - start) * 1000)
                 cb(chunk)
             }
         }
@@ -289,7 +290,7 @@ enum Assistant {
                 let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
                 AIUsageTracker.shared.record(AICallRecord(
                     id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
-                    purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
+                    purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds ?? elapsedMs, totalMs: elapsedMs,
                     tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
                     estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
                 ))
@@ -319,7 +320,7 @@ enum Assistant {
         let errText = lastError?.localizedDescription ?? "Unknown AI error"
         AIUsageTracker.shared.record(AICallRecord(
             id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
-            purpose: purpose, isBackground: isBackground, ttftMs: elapsedMs, totalMs: elapsedMs,
+            purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds ?? elapsedMs, totalMs: elapsedMs,
             tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
             estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
         ))

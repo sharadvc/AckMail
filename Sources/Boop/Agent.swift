@@ -715,12 +715,12 @@ final class ChatModel: ObservableObject {
             }
         }
 
-        let turnStarted = Date()
-        var executedToolCount = 0
+        var turnBudget = AssistantTurnBudget(start: ProcessInfo.processInfo.systemUptime,
+            seconds: 300, calls: 24, bytes: 128_000)
         for _ in 0..<12 {
             if Task.isCancelled { return }
-            guard Date().timeIntervalSince(turnStarted) < 300,
-                  transcript.reduce(0, { $0 + $1.utf8.count }) <= 128_000 else {
+            guard turnBudget.reserve(calls: 0, bytes: transcript.reduce(0, { $0 + $1.utf8.count }),
+                                     now: ProcessInfo.processInfo.systemUptime) else {
                 lines.append(Line(role: .system, text: "Stopped at the request time or context budget. Check completed tool results before continuing."))
                 return
             }
@@ -765,11 +765,11 @@ final class ChatModel: ObservableObject {
             guard isCurrentRun(runID) else { return }
             streamingText = ""
             let calls = Self.parseTools(reply)
-            guard calls.count <= 24 - executedToolCount else {
-                lines.append(Line(role: .system, text: "Stopped: this request exceeded its 24-tool budget. No tools from the last response were executed."))
+            guard turnBudget.reserve(calls: calls.count, bytes: transcript.reduce(0, { $0 + $1.utf8.count }),
+                                     now: ProcessInfo.processInfo.systemUptime) else {
+                lines.append(Line(role: .system, text: "Stopped at the request tool, time or context budget. No tools from the last response were executed."))
                 return
             }
-            executedToolCount += calls.count
             guard !calls.isEmpty else {
                 let wantsSchedule = Self.requestsNewSchedule(lines.last(where: { $0.role == .user })?.text ?? "")
                 if wantsSchedule, !reviewedScheduleThisTurn {

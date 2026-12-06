@@ -16,6 +16,10 @@ Goal: complete the AckAI audit findings without broadening a user's request or w
 
 Validation: release build passed without warnings; `Tests/local_regressions.py` passed, including `--featuretest`, `--modeltest` and `--reviewtest`. A direct predicate check failed before the fix and passed afterward. The review fixture seeds unrelated cached mail and verifies it is excluded; it also verifies cleared history cannot be restored by a later save.
 
+## Execution budget and timing slice (validated)
+
+`AssistantTurnBudget` checks monotonic time, call capacity, and context size without consuming capacity on refusal. `AssistantFirstTokenClock` records the first streamed token instead of total completion time. `Tests/assistant_execution_driver.swift` covers boundaries and first-token retention. The warning-free release build and full expanded local suite passed, now including phase 3/4/5 helper tests.
+
 ## Remaining audit work
 
 - Native request policy covering intent, exclusions, targets, and external data.

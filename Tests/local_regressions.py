@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 
 BINARY = '.build/release/AckMail'
 subprocess.run([sys.executable, '-B', 'Tests/log_privacy_test.py'], check=True)
@@ -60,7 +61,12 @@ def with_fixture(script, ports, test):
             fixture.wait(timeout=5)
 
 
-for flag in ('--featuretest', '--ftstest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase6test', '--phase7test', '--chatcancellationtest'):
+with tempfile.TemporaryDirectory(prefix='ackmail-execution-test-') as directory:
+    driver = str(Path(directory) / 'execution-test')
+    run(['swiftc', 'Sources/Boop/AssistantExecution.swift', 'Tests/assistant_execution_driver.swift', '-o', driver])
+    run([driver])
+
+for flag in ('--featuretest', '--ftstest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase3test', '--phase4test', '--phase5test', '--phase6test', '--phase7test', '--chatcancellationtest'):
     run([BINARY, flag])
 run([BINARY, '--acptest', str(Path('Tests/acp_mock.py').resolve())])
 run([BINARY, '--clitest', str(Path('Tests/cli_mock.py').resolve())])
