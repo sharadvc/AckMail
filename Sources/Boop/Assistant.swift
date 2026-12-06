@@ -119,14 +119,24 @@ enum Assistant {
             // Boop runs its own tool loop, so the CLI needs no tools, MCP servers, plugins or saved sessions.
             // That cuts a few seconds of start-up per call. --bare is not used because it drops login.
             case .claude:
-                return (m.isEmpty ? [] : ["--model"] + m)
-                    + Assistant.claudeIsolationArguments + ["--settings", Assistant.claudeIsolationSettings, "-p"] + (prompt.isEmpty ? [] : [prompt])
+                var arguments: [String] = []
+                if !m.isEmpty { arguments.append("--model"); arguments.append(contentsOf: m) }
+                arguments.append(contentsOf: Assistant.claudeIsolationArguments)
+                arguments.append(contentsOf: ["--settings", Assistant.claudeIsolationSettings, "-p"])
+                if !prompt.isEmpty { arguments.append(prompt) }
+                return arguments
             case .codex:
                 let effort = UserDefaults.standard.string(forKey: "codexEffort") ?? ""
                 let validEfforts = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
                 let config = validEfforts.contains(effort) ? ["-c", "model_reasoning_effort=\(effort)"] : []
                 let output = outputFile.map { ["--output-last-message", $0] } ?? []
-                return Assistant.codexIsolationArguments + ["-C", NSTemporaryDirectory()] + config + (m.isEmpty ? [] : ["-m"] + m) + output + [prompt]
+                var arguments: [String] = Assistant.codexIsolationArguments
+                arguments.append(contentsOf: ["-C", NSTemporaryDirectory()])
+                arguments.append(contentsOf: config)
+                if !m.isEmpty { arguments.append("-m"); arguments.append(contentsOf: m) }
+                arguments.append(contentsOf: output)
+                arguments.append(prompt)
+                return arguments
             case .gemini: return (m.isEmpty ? [] : ["-m"] + m) + ["-p", prompt]
             case .openAIAPI, .anthropicAPI, .geminiAPI: return []
             }

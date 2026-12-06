@@ -19,3 +19,7 @@ Build 7. No real mailbox was used for these checks.
 The dedicated Dovecot VM and test containers were removed. Runtime logs and per-case Dovecot JSON reports were generated under `/tmp/ackmail-1.0.4-*`; these files are local diagnostics, not release assets. The release packaging script independently verifies signatures, metadata, Rust loading, headless entry points, extracted ZIP integrity and checksum. The artifact test requires the embedded source revision to match the packaging checkout.
 
 GitHub CI and published assets must be checked on the release commit. Local results above do not imply hosted CI or a real-provider certification. The final published status is available on the repository's Actions page and v1.0.4 release page.
+
+## Hosted compiler correction
+
+The first hosted run, `47634550712`, failed while type-checking the Codex argument-array concatenation. Local compilation accepted it. Argument construction now uses explicitly typed sequential appends, preserving every isolation flag and argument order. `Tests/assistant_cli_arguments_test.py` compiles the production construction method and checks model selection, prompt markers, sandbox/isolation and output-path ordering. Both loopback CLI probes passed again. The corrected local release build took 181.25 seconds with zero warnings, and the full local regression suite passed again. The subsequent hosted run must pass before publishing.
