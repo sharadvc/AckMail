@@ -65,8 +65,11 @@ with tempfile.TemporaryDirectory(prefix='ackmail-execution-test-') as directory:
     driver = str(Path(directory) / 'execution-test')
     run(['swiftc', 'Sources/Boop/AssistantExecution.swift', 'Tests/assistant_execution_driver.swift', '-o', driver])
     run([driver])
+    policy = str(Path(directory) / 'request-policy-test')
+    run(['swiftc', 'Sources/Boop/AssistantRequestPolicy.swift', 'Tests/assistant_request_policy_driver.swift', '-o', policy])
+    run([policy])
 
-for flag in ('--featuretest', '--ftstest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase3test', '--phase4test', '--phase5test', '--phase6test', '--phase7test', '--chatcancellationtest'):
+for flag in ('--featuretest', '--ftstest', '--modeltest', '--backuptest', '--summarytest', '--historytest', '--phase2test', '--phase3test', '--phase4test', '--phase5test', '--phase6test', '--phase7test', '--chatcancellationtest', '--agentworkflowtest'):
     run([BINARY, flag])
 run([BINARY, '--acptest', str(Path('Tests/acp_mock.py').resolve())])
 run([BINARY, '--clitest', str(Path('Tests/cli_mock.py').resolve())])

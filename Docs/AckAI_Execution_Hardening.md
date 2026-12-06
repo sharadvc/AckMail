@@ -24,10 +24,15 @@ Validation: release build passed without warnings; `Tests/local_regressions.py` 
 
 Rules now throw typed storage failures and publish only after atomic writes. Organization is migrated to an atomic JSON snapshot included in backups; failures roll back live values. Corrupt files are preserved. Native label failure/recovery is exercised in `--reviewtest`; focused storage scripts cover migration, reload and disk faults. The tool parser rejects prose/examples and partially malformed batches, including Unicode and literal closing tags inside JSON. The warning-free release build and full local suite passed.
 
+## Native request policy and scripted workflows (validated)
+
+Native exclusions are checked before approval/execution. Continuation requests retain the previous explicit constraints. Message/pin identities are frozen per turn, and narrow selected-message requests cannot expand to other targets. Prompt assembly no longer performs incidental FTS retrieval or discloses the last-opened body for unrelated requests. Declining an action ends the turn. Regeneration is answer-only and preserves prior action evidence; editing also preserves earlier results.
+
+`--agentworkflowtest` exercises seven production-loop scenarios using synthetic model responses, a private SQLite/body/cache directory, disabled background mail and loopback-only account endpoints. It covers mutation refusal, no-read disclosure prevention, UI selection changes, quoted examples, decline, regeneration and subsequent scheduling. The model seam also covers scheduling helpers and context summaries, so these fixtures do not invoke a real AI provider. The first workflow failed before policy wiring. Release build passed without warnings and the full local regression suite passed.
+
 ## Remaining audit work
 
-- Native request policy covering intent, exclusions, targets, and external data. Protocol correction must not turn quoted examples or honest refusals into extra mail reads.
-- Connect untrusted-read attribution to approvals and test adversarial workflows.
+- Connect untrusted-read attribution to approvals and test adversarial workflows. Verify that provider CLIs cannot expose unrelated local tools or inherited MCP configuration.
 - Replace string outcomes with typed results and a per-turn action ledger.
 - Resolve disconnected automation/autonomy/background settings without advertising nonfunctional behavior.
 - Account-scoped relationship memory, including migration/deletion tests.

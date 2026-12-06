@@ -406,6 +406,13 @@ enum Main {
             Task { @MainActor in await SelfTest.queueTest(); exit(0) }
             dispatchMain()
         }
+        if CommandLine.arguments.contains("--agentworkflowtest") {
+            Task { @MainActor in
+                do { try await AssistantWorkflowVerification.run(); exit(0) }
+                catch { print("Agent workflow fixture failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains("--reviewtest") {
             Task { @MainActor in await SelfTest.reviewTest(); exit(0) }
             dispatchMain()

@@ -169,8 +169,19 @@ final class ChatModel: ObservableObject {
     private let historyTestKey: Data?
     private var terminationObserver: NSObjectProtocol?
     private static let approvalTools = AssistantCapabilities.critical
+    private var answerOnlyRun = false
+    private(set) var requestMessageIDs = Set<String>()
+    private(set) var requestOpenMessageID: String?
+    private(set) var requestPinnedMessageIDs: [String] = []
+    var executionPolicy: AssistantRequestPolicy {
+        AssistantRequestPolicy(request: AssistantRequestPolicy.effectiveRequest(lines.filter { $0.role == .user }.map(\.text)), answerOnly: answerOnlyRun)
+    }
 
-    init(model: AppModel, historyTestKey: Data? = nil) {
+    typealias CompletionFixture = @MainActor (String) async throws -> String
+    private let completionFixture: CompletionFixture?
+
+    init(model: AppModel, historyTestKey: Data? = nil, completionFixture: CompletionFixture? = nil) {
+        self.completionFixture = AppModel.testingStoreDirectory == nil ? nil : completionFixture
         self.model = model
         self.historyTestKey = historyTestKey
         let base = AppModel.testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop", isDirectory: true)
@@ -336,7 +347,9 @@ final class ChatModel: ObservableObject {
         Current instruction: \(instruction)
         """
         do {
-            let response = try await Assistant.run(prompt, engine: model.aiEngine, timeout: 60)
+            let response: String
+            if let completionFixture { response = try await completionFixture(prompt) }
+            else { response = try await Assistant.run(prompt, engine: model.aiEngine, timeout: 60) }
             let allowed = Set(MIME.emailAddresses(context + "\n" + instruction + "\n" + (args["to"] as? String ?? "")).map { $0.lowercased() })
             return ScheduleDrafting.merging(args, response: response, allowedRecipients: allowed)
         } catch {
@@ -349,7 +362,7 @@ final class ChatModel: ObservableObject {
     private func performScheduleReview(_ supplied: [String: Any], model: AppModel) async -> (result: String, arguments: [String: Any]?) {
         var args = supplied
         let userIntent = lines.last(where: { $0.role == .user })?.text ?? ""
-        if ScheduleDrafting.needsDraft(args), userIntent != "Schedule an email", Assistant.canRun(model.aiEngine) {
+        if ScheduleDrafting.needsDraft(args), userIntent != "Schedule an email", (completionFixture != nil || Assistant.canRun(model.aiEngine)) {
             status = "Preparing the email and send time…"
             args = await completeSchedule(args, instruction: userIntent)
             guard !Task.isCancelled else { return ("Scheduling stopped. No message was scheduled or sent.", nil) }
@@ -402,11 +415,27 @@ final class ChatModel: ObservableObject {
         streamingText = ""
         activeTask = nil
         activeRunID = nil
+        answerOnlyRun = false
     }
 
     private func startTrackedRun(status initialStatus: String, operation: @escaping @MainActor (UUID) async -> Void) {
         guard !busy else { return }
         let runID = UUID()
+        guard pinnedMessageIDs.count <= 20 else {
+            lines.append(Line(role: .system, text: "Pin at most 20 messages per request, or use a scoped mail search."))
+            return
+        }
+        requestPinnedMessageIDs = pinnedMessageIDs.filter { model?.agentMessage($0) != nil }
+        requestOpenMessageID = model?.lastOpenedMessageID
+        if case .message(let id) = model?.detail { requestOpenMessageID = id }
+        if let id = requestOpenMessageID, model?.agentMessage(id) == nil { requestOpenMessageID = nil }
+        if executionPolicy.restrictsToSelectedMessages {
+            if executionPolicy.request.contains("these emails") { requestOpenMessageID = nil }
+            else if requestPinnedMessageIDs.count == 1 { requestOpenMessageID = requestPinnedMessageIDs.first }
+            else if requestPinnedMessageIDs.count > 1 { requestOpenMessageID = nil; requestPinnedMessageIDs = [] }
+        }
+        requestMessageIDs = Set(requestPinnedMessageIDs)
+        if let id = requestOpenMessageID { requestMessageIDs.insert(id) }
         activeRunID = runID
         isStopping = false
         busy = true
@@ -418,7 +447,8 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    private func startRun() {
+    private func startRun(answerOnly: Bool = false) {
+        answerOnlyRun = answerOnly
         startTrackedRun(status: "Preparing your mail…") { [weak self] runID in
             await self?.run(runID: runID)
         }
@@ -445,8 +475,9 @@ final class ChatModel: ObservableObject {
         guard lines.indices.contains(userIdx), lines[userIdx].role == .user else { return }
         let submittedAt = Date()
         requestStartedAt = Date(timeIntervalSince1970: floor(submittedAt.timeIntervalSince1970 / 60) * 60)
-        lines = Array(lines.prefix(userIdx + 1))
-        startRun()
+        let original = lines[userIdx].text
+        lines.append(Line(role: .user, text: "Regenerate the answer to this request: " + original + "\nRevise the answer only. Do not repeat existing actions."))
+        startRun(answerOnly: true)
     }
 
     func editAndResend(lineID: UUID, newText: String) {
@@ -456,9 +487,8 @@ final class ChatModel: ObservableObject {
         guard lines.indices.contains(idx), lines[idx].role == .user else { return }
         let submittedAt = Date()
         requestStartedAt = Date(timeIntervalSince1970: floor(submittedAt.timeIntervalSince1970 / 60) * 60)
-        var kept = Array(lines.prefix(idx))
-        kept.append(Line(role: .user, text: trimmed))
-        lines = kept
+        lines.append(Line(role: .system, text: "Editing a request does not undo earlier completed actions. Their results remain in this conversation."))
+        lines.append(Line(role: .user, text: trimmed))
         startRun()
     }
 
@@ -574,7 +604,7 @@ final class ChatModel: ObservableObject {
             lines.append(Line(role: .assistant, text: outcome))
             return
         }
-        guard Assistant.canRun(model.aiEngine) else {
+        guard completionFixture != nil || Assistant.canRun(model.aiEngine) else {
             lines.append(Line(role: .system, text: model.aiEngine?.isAPI == true
                 ? "Add an API key for \((model.aiEngine?.title ?? "selected provider")) in Settings → AI Assistant."
                 : "No AI provider is configured. Set up a local tool or add an API key in Settings → AI Assistant."))
@@ -724,8 +754,12 @@ final class ChatModel: ObservableObject {
                 lines.append(Line(role: .system, text: "Stopped at the request time or context budget. Check completed tool results before continuing."))
                 return
             }
-            let bundle = await model.agentPromptBundleAsync(transcript: transcript, referenceDate: requestStartedAt, pinnedMessageIDs: pinnedMessageIDs)
+            let bundle = await model.agentPromptBundleAsync(transcript: transcript, referenceDate: requestStartedAt, pinnedMessageIDs: requestPinnedMessageIDs)
             guard isCurrentRun(runID) else { return }
+            guard turnBudget.reserve(calls: 0, bytes: bundle.combined.utf8.count, now: ProcessInfo.processInfo.systemUptime) else {
+                lines.append(Line(role: .system, text: "The request context is too large or expired. Reduce attachments or pinned messages before retrying."))
+                return
+            }
             status = "Thinking…"
             streamingText = ""
             let coalescer = StreamCoalescer()
@@ -737,6 +771,9 @@ final class ChatModel: ObservableObject {
             }
             let reply: String
             do {
+                if let completionFixture {
+                    reply = try await completionFixture(bundle.userPayload)
+                } else {
                 reply = try await Assistant.run(
                     bundle.userPayload,
                     engine: model.aiEngine,
@@ -748,6 +785,7 @@ final class ChatModel: ObservableObject {
                         coalescer.append(chunk, onFlush: flushStream)
                     }
                 )
+                }
             } catch {
                 coalescer.finish()
                 guard isCurrentRun(runID) else { return }
@@ -755,7 +793,7 @@ final class ChatModel: ObservableObject {
                 if !retriedContextWindow && SummaryBudget.isContextFailure(error.localizedDescription) {
                     retriedContextWindow = true
                     status = "Summarizing earlier turns…"
-                    transcript = await Self.summarizeOlderTurns(transcript, engine: model.aiEngine)
+                    transcript = await Self.summarizeOlderTurns(transcript, engine: model.aiEngine, completionFixture: completionFixture)
                     continue
                 }
                 lines.append(Line(role: .system, text: error.localizedDescription))
@@ -796,18 +834,11 @@ final class ChatModel: ObservableObject {
                     transcript.append("System: You already have the mail results needed for this request. Your last response was only a progress acknowledgement, not the answer. Do not make another promise or request more time. Reply now with the complete, concise final answer grounded in the retrieved mail. Cite the relevant messages and state any partial coverage or uncertainty.")
                     continue
                 }
-                // Models vary between straight and typographic apostrophes.
-                // Normalise before checking protocol failures so “aren’t
-                // available” receives the same corrective retry as “aren't”.
-                let lower = reply.lowercased().replacingOccurrences(of: "’", with: "'")
-                let refersToTools = lower.contains("tool") || lower.contains("ackmail")
-                let directRefusal = ["from the loaded emails alone", "no such review results", "need to search and read", "doesn't include full message content", "messages reviewed so far", "can't complete the review", "cannot complete the review"].contains { lower.contains($0) }
-                let claimsUnavailable = directRefusal || (refersToTools && ["can't access", "cannot access", "can't continue", "cannot continue", "don't have access", "do not have access", "not available", "isn't available", "aren't available", "unavailable", "no access", "no ackmail tool response", "no tool response", "don't show scheduled"].contains { lower.contains($0) })
-                let malformedCall = lower.contains("<tool")
-                if claimsUnavailable || malformedCall {
+                let malformedCall = reply.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<tool")
+                if malformedCall {
                     if !retriedToolProtocol {
                         retriedToolProtocol = true
-                        transcript.append("System: AckMail executes the tool blocks described above itself. They are not native CLI tools. Your last response did not provide a valid tool block. Use review_mail to retrieve message bodies and list_mail_activity for schedules and reminders. Read mail yourself; do not ask the user to open it. If a tool is needed, output only a correctly formatted <tool name=\"search_messages\">{\"query\":\"...\"}</tool> or another listed tool with valid JSON. Use the user's actual request and account scope. Do not invent a tool result.")
+                        transcript.append("System: The tool envelope was malformed. Correct only the intended tool syntax or answer directly. Do not broaden the request or retry refused actions.")
                         continue
                     }
                     lines.append(Line(role: .system, text: "The selected AI did not produce a usable AckMail tool request. Check the tool results above for completed or failed actions before retrying."))
@@ -816,6 +847,12 @@ final class ChatModel: ObservableObject {
                 lines.append(Line(role: .assistant, text: reply, sources: sources))
                 transcript.append("Assistant: \(reply)")
                 return
+            }
+            if let refusal = calls.compactMap({ model.agentRequestRefusal($0.name, $0.args) }).first {
+                for call in calls { lines.append(Line(role: .tool, text: call.raw, tool: call.name)) }
+                for index in (lines.count - calls.count)..<lines.count { lines[index].result = refusal }
+                transcript.append("Tool batch refused before execution: " + refusal)
+                continue
             }
             transcript.append("Assistant: \(reply)")
             // Any batch of independent read-only tools can overlap their I/O and network waits.
@@ -893,7 +930,9 @@ final class ChatModel: ObservableObject {
                             self.status = progress
                         }
                     } else {
-                        result = "The user declined this action. Do not retry it."
+                        lines[toolIndex].result = "The user declined this action. No further tools will run for this request."
+                        lines.append(Line(role: .assistant, text: "Action declined. Earlier completed actions remain unchanged."))
+                        return
                     }
                 } else {
                     status = "Working…"
@@ -991,7 +1030,7 @@ final class ChatModel: ObservableObject {
 
     /// Every <tool> block in the reply, in order.
     /// Summarizes older turns instead of dropping them when context overflows.
-    static func summarizeOlderTurns(_ transcript: [String], engine: Assistant.Engine?) async -> [String] {
+    static func summarizeOlderTurns(_ transcript: [String], engine: Assistant.Engine?, completionFixture: CompletionFixture? = nil) async -> [String] {
         guard transcript.count > 4 else {
             return transcript.map { String($0.prefix(2_400)) }
         }
@@ -1000,7 +1039,10 @@ final class ChatModel: ObservableObject {
         let recent = Array(transcript[splitIndex...].map { String($0.prefix(2_200)) })
         let summaryPrompt = "Summarize the key facts, message IDs, senders, and decisions from these earlier conversation turns in <= 6 concise bullets:\n\n\(String(older.prefix(6_000)))"
         let digest: String
-        if let aiDigest = try? await Assistant.run(summaryPrompt, engine: engine, timeout: 25, purpose: "turn_summary", isBackground: true, tier: .small) {
+        let generated: String?
+        if let completionFixture { generated = try? await completionFixture(summaryPrompt) }
+        else { generated = try? await Assistant.run(summaryPrompt, engine: engine, timeout: 25, purpose: "turn_summary", isBackground: true, tier: .small) }
+        if let aiDigest = generated {
             digest = "Summary of earlier turns:\n\(aiDigest)"
         } else {
             digest = "Summary of earlier turns:\n" + transcript[..<splitIndex].prefix(8).map { "• " + String($0.prefix(160)) }.joined(separator: "\n")
