@@ -63,7 +63,10 @@ extension AppModel {
         case "list_labels":
             return "Available local labels: " + mailOrganization.labels.joined(separator: ", ") + ". Labels and category corrections are local to AckMail."
         case "sync_mail":
-            for account in scope.accounts { await retrySync(for: account) }
+            for account in scope.accounts {
+                if Task.isCancelled { break }
+                await retrySync(for: account)
+            }
             return await agentRun("get_sync_status", args)
         case "navigate":
             switch str("section") {

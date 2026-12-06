@@ -179,9 +179,15 @@ final class ChatModel: ObservableObject {
 
     typealias CompletionFixture = @MainActor (String) async throws -> String
     private let completionFixture: CompletionFixture?
+    typealias ToolCompletionFixture = @MainActor (String, String) async -> Void
+    private let toolCompletionFixture: ToolCompletionFixture?
+    private let turnTimeout: TimeInterval
+    private var deadlineTask: Task<Void, Never>?
 
-    init(model: AppModel, historyTestKey: Data? = nil, completionFixture: CompletionFixture? = nil) {
+    init(model: AppModel, historyTestKey: Data? = nil, completionFixture: CompletionFixture? = nil, turnTimeout: TimeInterval = 300, toolCompletionFixture: ToolCompletionFixture? = nil) {
+        self.turnTimeout = AppModel.testingStoreDirectory != nil && turnTimeout.isFinite ? min(300, max(0.05, turnTimeout)) : 300
         self.completionFixture = AppModel.testingStoreDirectory == nil ? nil : completionFixture
+        self.toolCompletionFixture = AppModel.testingStoreDirectory == nil ? nil : toolCompletionFixture
         self.model = model
         self.historyTestKey = historyTestKey
         let base = AppModel.testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop", isDirectory: true)
@@ -322,10 +328,16 @@ final class ChatModel: ObservableObject {
         prepareRequestScope()
         requestStartedAt = Date()
         lines.append(Line(role: .user, text: intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Schedule an email" : intent))
+        lines.append(Line(role: .tool, text: "Native schedule review", tool: "prepare_schedule"))
+        let toolIndex = lines.count - 1
         startTrackedRun(status: "Review your scheduled email…") { [weak self] runID in
             guard let self else { return }
             let outcome = await self.performScheduleReview([:], model: model)
-            guard self.isCurrentRun(runID) else { return }
+            if self.activeRunID == runID, self.lines.indices.contains(toolIndex),
+               let arguments = outcome.arguments, let data = try? JSONSerialization.data(withJSONObject: arguments) {
+                self.lines[toolIndex].text = String(decoding: data, as: UTF8.self)
+            }
+            guard await self.recordCompletedTool(outcome.arguments == nil ? "prepare_schedule" : "schedule_send", result: outcome.result, index: toolIndex, runID: runID) else { return }
             self.lines.append(Line(role: .assistant, text: outcome.result))
         }
     }
@@ -415,6 +427,7 @@ final class ChatModel: ObservableObject {
         streamingText = ""
         activeTask = nil
         activeRunID = nil
+        deadlineTask?.cancel(); deadlineTask = nil
         answerOnlyRun = false
     }
 
@@ -440,6 +453,12 @@ final class ChatModel: ObservableObject {
         isStopping = false
         busy = true
         status = initialStatus
+        deadlineTask = Task { [weak self, turnTimeout] in
+            do { try await Task.sleep(nanoseconds: UInt64(turnTimeout * 1_000_000_000)) } catch { return }
+            guard let self, self.activeRunID == runID, !self.isStopping else { return }
+            self.lines.append(Line(role: .system, text: "Request timed out. No further tools will start. An approved action already underway may still finish; check its result."))
+            self.stop()
+        }
         activeTask = Task { [weak self] in
             guard let self else { return }
             defer { self.finishRun(runID) }
@@ -464,7 +483,7 @@ final class ChatModel: ObservableObject {
         streamingText = ""
         status = "Stopping…"
         if lines.last?.role != .assistant && lines.last?.role != .system {
-            lines.append(Line(role: .system, text: "Stopping. Any approved action already underway may still complete."))
+            lines.append(Line(role: .system, text: "Stopping AckAI. Previously approved or queued actions may still complete. Use Scheduled to cancel queued mail."))
         }
     }
 
@@ -533,6 +552,17 @@ final class ChatModel: ObservableObject {
         approval = nil
     }
 
+    /// Record actual native completion even when Stop arrived during its I/O.
+    /// Cancellation prevents further work; it does not erase completed effects.
+    private func recordCompletedTool(_ name: String, result: String, index: Int, runID: UUID) async -> Bool {
+        await toolCompletionFixture?(name, result)
+        guard activeRunID == runID, lines.indices.contains(index) else { return false }
+        var line = lines[index]
+        line.tool = name; line.result = result
+        lines[index] = line
+        return isCurrentRun(runID)
+    }
+
     private func askApproval(_ description: String) async -> Bool {
         pendingApproval = description
         return await withCheckedContinuation { c in approval = c }
@@ -599,8 +629,7 @@ final class ChatModel: ObservableObject {
                 guard let self, self.activeRunID == runID, !self.isStopping else { return }
                 self.status = progress
             }
-            guard isCurrentRun(runID), lines.indices.contains(actionIndex) else { return }
-            lines[actionIndex].result = outcome
+            guard await recordCompletedTool("execute_move_plan", result: outcome, index: actionIndex, runID: runID) else { return }
             lines.append(Line(role: .assistant, text: outcome))
             return
         }
@@ -746,7 +775,7 @@ final class ChatModel: ObservableObject {
         }
 
         var turnBudget = AssistantTurnBudget(start: ProcessInfo.processInfo.systemUptime,
-            seconds: 300, calls: 24, bytes: 128_000)
+            seconds: turnTimeout, calls: 24, bytes: 128_000)
         for _ in 0..<12 {
             if Task.isCancelled { return }
             guard turnBudget.reserve(calls: 0, bytes: transcript.reduce(0, { $0 + $1.utf8.count }),
@@ -906,9 +935,9 @@ final class ChatModel: ObservableObject {
                     reviewedScheduleThisTurn = true
                     status = "Review the date, time and message…"
                     let outcome = await performScheduleReview(call.args, model: model)
-                    guard isCurrentRun(runID), lines.indices.contains(toolIndex) else { return }
+                    guard activeRunID == runID, lines.indices.contains(toolIndex) else { return }
                     if let arguments = outcome.arguments, let data = try? JSONSerialization.data(withJSONObject: arguments), let raw = String(data: data, encoding: .utf8) { lines[toolIndex].text = raw }
-                    lines[toolIndex].result = outcome.result
+                    guard await recordCompletedTool(outcome.arguments == nil ? "prepare_schedule" : "schedule_send", result: outcome.result, index: toolIndex, runID: runID) else { return }
                     results.append("Tool result for scheduling (these approved details replace the earlier draft):\n\(outcome.result)")
                     continue
                 }
@@ -941,7 +970,7 @@ final class ChatModel: ObservableObject {
                         self.status = progress
                     }
                 }
-                guard isCurrentRun(runID), lines.indices.contains(toolIndex) else { return }
+                guard await recordCompletedTool(call.name, result: result, index: toolIndex, runID: runID) else { return }
                 if call.name == "review_mail" {
                     for row in ChatStyle.mailRows(result) where model.sourceMessage(row.id) != nil && !sources.contains(row.id) { sources.append(row.id) }
                 }
@@ -950,7 +979,6 @@ final class ChatModel: ObservableObject {
                    !result.hasPrefix("Reading message bodies"), let id = call.args["id"] as? String, !sources.contains(id) {
                     sources.append(id)
                 }
-                lines[toolIndex].result = result
                 results.append("Tool result for \(call.name):\n\(result)")
             }
             transcript.append(results.joined(separator: "\n\n"))
@@ -3242,7 +3270,7 @@ struct ChatView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(chat.isStopping)
-                    .help(chat.isStopping ? "Stopping AckAI" : "Stop AckAI")
+                    .help(chat.isStopping ? "Stopping AckAI" : "Stop AckAI. This does not recall approved or queued mail.")
                     .accessibilityLabel("Stop AckAI")
                 } else {
                     Button(action: send) {

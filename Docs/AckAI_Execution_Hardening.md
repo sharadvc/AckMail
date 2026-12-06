@@ -30,13 +30,18 @@ Native exclusions are checked before approval/execution. Continuation requests r
 
 `--agentworkflowtest` exercises seven production-loop scenarios using synthetic model responses, a private SQLite/body/cache directory, disabled background mail and loopback-only account endpoints. It covers mutation refusal, no-read disclosure prevention, UI selection changes, quoted examples, decline, regeneration and subsequent scheduling. The model seam also covers scheduling helpers and context summaries, so these fixtures do not invoke a real AI provider. The first workflow failed before policy wiring. Release build passed without warnings and the full local regression suite passed.
 
+## Deadlines and cancellation receipts (validated)
+
+Each active request has a cancellation deadline, including model calls and native approval waits. Approved in-flight operations may finish safely; later batches do not start after cancellation. Completed native results are recorded before the stopping check, including direct native scheduling and resumed move plans. Stop does not undo completed effects or recall queued mail.
+
+`--agentworkflowtest` now covers model timeout, approval timeout, cancelled native mutation entry and a deterministic Stop immediately after a real native draft operation. The latter failed before completion recording was moved ahead of the cancellation check. Debug workflows, warning-free release build and the full local suite passed.
+
 ## Remaining audit work
 
 - Connect untrusted-read attribution to approvals and test adversarial workflows. Verify that provider CLIs cannot expose unrelated local tools or inherited MCP configuration.
 - Replace string outcomes with typed results and a per-turn action ledger.
 - Resolve disconnected automation/autonomy/background settings without advertising nonfunctional behavior.
 - Account-scoped relationship memory, including migration/deletion tests.
-- Accurate first-token timing and bounded whole-turn cancellation.
 - Missing task tools: star/unstar, reply-all, CC/BCC, attachments on new sends, and native undo.
 - End-to-end scripted model evaluation of partial completion, refusal, cancellation, regeneration, and retry.
 - Run final release build and full local suite at committed HEAD; inspect diff and prepare for push.

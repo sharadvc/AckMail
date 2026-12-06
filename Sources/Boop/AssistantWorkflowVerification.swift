@@ -8,8 +8,10 @@ import Foundation
         var calls = 0
         var payloads: [String] = []
         var afterCall: ((Int) -> Void)?
+        var delayNanoseconds: UInt64 = 0
         init(_ responses: [String]) { self.responses = responses }
-        func complete(_ prompt: String) throws -> String {
+        func complete(_ prompt: String) async throws -> String {
+            if delayNanoseconds > 0 { try await Task.sleep(nanoseconds: delayNanoseconds) }
             let index = calls; calls += 1
             payloads.append(prompt)
             afterCall?(index)
@@ -69,7 +71,7 @@ import Foundation
         try OfflineBodyStore.write(Data("Message-ID: <other-workflow@example.test>\r\nContent-Type: text/plain\r\n\r\nSECOND_UNREQUESTED_SENTINEL".utf8), for: otherMessage.id, accountID: account.id)
         let key = Data(repeating: 0x51, count: 32)
         func chat(_ script: Script) -> ChatModel {
-            let chat = ChatModel(model: model, historyTestKey: key, completionFixture: { try script.complete($0) })
+            let chat = ChatModel(model: model, historyTestKey: key, completionFixture: { try await script.complete($0) })
             model.chat = chat; chat.newChat()
             return chat
         }
@@ -143,6 +145,50 @@ import Foundation
         try await wait { !fifth.busy }
         guard model.scheduled.count == 1, approved.calls == 5 else { throw MailError("Regeneration mode leaked into a new schedule request") }
         print("Workflow: a new native schedule remains available after regeneration")
+        let slow = Script(["This late answer must be ignored."])
+        slow.delayNanoseconds = 1_000_000_000
+        let timed = ChatModel(model: model, historyTestKey: key, completionFixture: { try await slow.complete($0) }, turnTimeout: 0.05)
+        model.chat = timed; timed.newChat()
+        timed.send("Explain templates.")
+        try await wait { !timed.busy }
+        guard timed.lines.contains(where: { $0.text.contains("Request timed out") }), !timed.lines.contains(where: { $0.text.contains("late answer") }) else { throw MailError("Turn deadline did not cancel model work") }
+        print("Workflow: turn deadline cancels model work and ignores late output")
+
+        let awaiting = Script([try tool("compose_draft", draftArgs)])
+        let approvalTimeout = ChatModel(model: model, historyTestKey: key, completionFixture: { try await awaiting.complete($0) }, turnTimeout: 0.2)
+        model.chat = approvalTimeout; approvalTimeout.newChat()
+        let beforeDraft = model.draft.subject
+        approvalTimeout.send("Draft a reply.")
+        try await wait { approvalTimeout.pendingApproval != nil || !approvalTimeout.busy }
+        guard approvalTimeout.pendingApproval != nil else { throw MailError("Timeout fixture never reached approval") }
+        try await wait { !approvalTimeout.busy }
+        guard approvalTimeout.pendingApproval == nil, model.draft.subject == beforeDraft,
+              approvalTimeout.lines.contains(where: { $0.text.contains("Request timed out") }) else { throw MailError("Turn deadline left approval alive or changed draft") }
+        print("Workflow: approval deadline closes without authorizing an action")
+
+        let cancelledArgs: [String: Any] = ["id": message.id, "read": true]
+        let unusedApproval = model.makeAgentApproval("mark_read", cancelledArgs)
+        let cancelled = Task { @MainActor in await model.agentRun("mark_read", cancelledArgs, approval: unusedApproval) }
+        cancelled.cancel()
+        let cancelledResult = await cancelled.value
+        guard cancelledResult.hasPrefix("Request cancelled before tool execution"),
+              model.sourceMessage(message.id)?.isRead == false else { throw MailError("Cancelled native tool changed mail") }
+        print("Workflow: cancelled native mutation is refused before network execution")
+        var receiptArgs = draftArgs; receiptArgs["subject"] = "Receipt fixture"
+        let receiptScript = Script([try tool("compose_draft", receiptArgs)])
+        weak var observed: ChatModel?
+        let receiptChat = ChatModel(model: model, historyTestKey: key, completionFixture: { try await receiptScript.complete($0) }, toolCompletionFixture: { _, _ in observed?.stop() })
+        observed = receiptChat; model.chat = receiptChat; receiptChat.newChat()
+        receiptChat.send("Draft this email.")
+        try await wait { receiptChat.pendingApproval != nil || !receiptChat.busy }
+        guard receiptChat.pendingApproval != nil else { throw MailError("Receipt fixture did not request approval") }
+        receiptChat.resolveApproval(true)
+        try await wait { !receiptChat.busy }
+        guard model.draft.subject == "Receipt fixture", receiptScript.calls == 1,
+              receiptChat.lines.contains(where: { $0.tool == "compose_draft" && ($0.result ?? "").contains("not sent") }) else {
+            throw MailError("Stopping erased an already-completed action result")
+        }
+        print("Workflow: stopping after native completion preserves the actual action receipt")
         print("Deterministic AckAI workflow fixtures passed; no external AI or mail service used")
     }
 }

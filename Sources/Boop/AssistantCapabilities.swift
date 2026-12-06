@@ -6,7 +6,7 @@ enum AssistantCapabilities {
         "search_local", "list_messages", "search_messages", "read_message", "read_thread", "read_pdf_attachment", "review_mail",
         "list_calendar_events", "list_apple_calendar", "check_free_busy", "list_subscriptions", "prepare_move_plan", "list_mail_activity",
         "list_scheduled", "list_follow_up_reminders", "list_snoozed", "list_labels", "list_drafts",
-        "get_message_details", "get_sync_status", "sync_mail", "navigate", "list_user_rules", "lookup_contact"
+        "get_message_details", "get_sync_status", "list_user_rules", "lookup_contact"
     ]
     static let critical: Set<String> = [
         "execute_move_plan", "unsubscribe_subscriptions", "draft_reply", "send_reply", "compose_draft",
@@ -15,7 +15,8 @@ enum AssistantCapabilities {
         "set_message_labels", "set_importance", "set_category", "forward_message", "respond_to_invitation", "save_reply_draft",
         "create_user_rule", "delete_user_rule", "create_calendar_event"
     ]
-    static let all = readOnly.union(critical).union(["prepare_schedule"])
+    static let sideEffects: Set<String> = ["sync_mail", "navigate"]
+    static let all = readOnly.union(critical).union(sideEffects).union(["prepare_schedule"])
     static let toolGuide = """
     Additional native tools (mail tools respect the selected account scope):
     AckMail's Calendar shows meeting invitations found in email. For daily plans, briefs and calendar questions, use mail and list_calendar_events by default. Invitations are not a complete availability calendar: do not infer free/busy availability or claim access to all of the user's events. macOS system-calendar integration is separate, requires permission, and is used only when the user explicitly asks for system-calendar access. Never silently substitute it for AckMail's mail invitation calendar.

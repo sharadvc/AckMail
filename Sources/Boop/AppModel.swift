@@ -4326,6 +4326,12 @@ extension AppModel {
         if Task.isCancelled { return "Request cancelled before tool execution." }
         if let account = args["account"] as? String, !account.isEmpty,
            let error = agentAccountScope(account).error { return error }
+        if name == "navigate", !["open", "navigate", "show"].contains(where: chat.executionPolicy.request.contains) {
+            return "Navigation was not requested. No view was changed."
+        }
+        if name == "sync_mail", !["sync", "refresh", "check for new"].contains(where: chat.executionPolicy.request.contains) {
+            return "A refresh was not requested. No sync was started."
+        }
         if chat.executionPolicy.restrictsToSelectedMessages {
             let messageTools: Set<String> = ["read_message", "read_pdf_attachment", "get_message_details", "draft_reply", "send_reply", "move_message", "mark_read", "set_message_labels", "set_importance", "set_category", "forward_message", "save_reply_draft", "set_follow_up_reminder", "snooze_message"]
             guard messageTools.contains(name), let id = args["id"] as? String,
@@ -4335,11 +4341,12 @@ extension AppModel {
         }
         let destructive = (name == "move_message" && args["to"] as? String == "trash") ||
             (name == "execute_move_plan" && (args["plan_id"] as? String).flatMap { agentMovePlans[$0] }?.destinationRole == .trash)
-        return chat.executionPolicy.refusal(tool: name, isMutation: AssistantCapabilities.critical.contains(name), destructive: destructive)
+        return chat.executionPolicy.refusal(tool: name, isMutation: AssistantCapabilities.critical.contains(name) || AssistantCapabilities.sideEffects.contains(name), destructive: destructive)
     }
 
     /// Runs one approved or read-only tool and returns the text the assistant will see.
     func agentRun(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> String {
+        guard !Task.isCancelled else { return "Request cancelled before tool execution." }
         if chat.busy, let refusal = agentRequestRefusal(name, args) { return refusal }
         guard AssistantCapabilities.all.contains(name) else { return "Unknown tool. No action was performed." }
         if AssistantCapabilities.critical.contains(name) {
@@ -4400,6 +4407,7 @@ extension AppModel {
             var results: [String] = []
             var seen = Set<String>()
             for id in ids where seen.insert(id).inserted {
+                if Task.isCancelled { results.append("Remaining subscriptions were not attempted after cancellation."); break }
                 guard let selectedSubscription = subscription(id: id) else {
                     results.append("Skipped an unknown or stale subscription ID.")
                     continue
@@ -4642,6 +4650,7 @@ extension AppModel {
             let undoByID = Dictionary(plan.undoCandidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var movedForUndo: [MailMessage] = []
             for group in plan.groups {
+                if Task.isCancelled { break }
                 progress?("Moving messages in \(group.mailbox) · \(moved) of \(plan.count) moved")
                 guard let account = account(group.accountID) else { failed += group.uids.count; continue }
                 let password = pw(account)
@@ -4653,6 +4662,7 @@ extension AppModel {
                     changed += group.uids.count - valid.count
                     guard !valid.isEmpty else { continue }
                     for start in stride(from: 0, to: valid.count, by: 1000) {
+                        if Task.isCancelled { break }
                         let batch = Array(valid[start..<min(start + 1000, valid.count)])
                         do {
                             let outcome = try await Self.background {
@@ -4696,7 +4706,7 @@ extension AppModel {
                 showActionNotice("Moved \(moved) message\(moved == 1 ? "" : "s") to \(plan.destinationRole.title)")
             }
             let unattempted = max(0, plan.count - moved - changed - failed)
-            return "Move finished. Moved \(moved) of \(plan.count) messages to \(plan.destinationRole.title).\(changed > 0 ? " \(changed) had changed or disappeared before approval." : "")\(failed > 0 ? " \(failed) failed to move." : "")\(unattempted > 0 ? " \(unattempted) were not attempted after a failure." : "")"
+            return "Move finished. Moved \(moved) of \(plan.count) messages to \(plan.destinationRole.title).\(changed > 0 ? " \(changed) had changed or disappeared before approval." : "")\(failed > 0 ? " \(failed) failed to move." : "")\(unattempted > 0 ? " \(unattempted) were not attempted after a failure or cancellation." : "")"
         case "set_follow_up_reminder":
             guard let m = agentMessage(str("id")), m.role == .sent else { return "Choose a sent message in the selected account scope." }
             let days = num("days") ?? 3
