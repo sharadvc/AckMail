@@ -67,3 +67,7 @@ A second live trial completed four thread turns, then stopped on a provider-busy
 Live-only Codex JSONL completion metadata supplies reported token counts separately from heuristic budget fields. Only numeric `turn.completed` usage is retained by the collector; transcripts are never used as assistant answers. Missing completion usage remains unavailable, not zero usage. `codex_benchmark_usage_test.py` covers numeric event selection, absent/malformed data and negative counters. Monetary cost remains estimated, including for subscription-backed CLI usage.
 
 Current execution: the guarded large-model live run is active; it starts only after the full suite passes. B0 remains incomplete until its final artifact and evaluation report exist. No routing comparison or improvement is claimed.
+
+## Interim thread workload (not full B0 completion)
+
+The first 30 large-model thread attempts completed successfully at the provider, but only 29 passed the mechanical full-body coverage workload check. This is not a semantic success rate. Raw thread timing is p50 20079.7 ms / p95 22622.9 ms, excluding approval wait. CLI TTFT is unavailable. Estimated workload cost is $0.7036; reported token usage is 2337691 input / 3444 output. These numbers have no after arm, so delta and improvement are unmeasured. Evidence: `Benchmarks/phase-b0-thread-interim.json`; the full study and corpus remain in progress.

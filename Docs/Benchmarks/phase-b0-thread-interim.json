@@ -1,0 +1,17 @@
+{
+  "status": "INCOMPLETE study; thread feature only, not a qualified whole-study baseline",
+  "source": "phase-b0-codex-off.json.progress.json",
+  "sourceCommit": "022778b",
+  "provider": "codex",
+  "model": "gpt-6.2-sol",
+  "routing": false,
+  "attempts": 30,
+  "providerSuccessfulTurns": 30,
+  "mechanicalGoalSatisfied": 29,
+  "p50AgentMs": 20079.6796249997,
+  "p95AgentMs": 22622.905291660572,
+  "ttft": null,
+  "estimatedCostUSD": 0.7036250000000001,
+  "reportedTokensIn": 2337691,
+  "reportedTokensOut": 3444
+}
