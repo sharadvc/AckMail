@@ -1,6 +1,6 @@
 # Phase B0: live baseline and evaluation
 
-Status: IN PROGRESS. The initial live trial was interrupted normally after discovering fixture preference setters could persist temporary settings. Its partial data and binary metadata are retained under `Benchmarks/Rejected/`, not certified as the baseline. Fixture setters now skip persistence while a private test store is active; `fixture_preferences_test.py` failed before and passes after that fix. No B1/B2/B3 behavior is enabled. No live quality or speed improvement is established yet.
+Status: IN PROGRESS. The initial live trial was interrupted normally after discovering fixture preference setters could persist temporary settings. Its partial data and binary metadata are retained under `Benchmarks/Rejected/`, not certified as the baseline. Fixture setters now skip persistence while a private test store is active; `fixture_preferences_test.py` failed before and passes after that fix. No B1/B2/B3 behavior is enabled; the B1 registry/adapter foundation exists but is not wired into inference. No live quality or speed improvement is established yet.
 
 ## Retention
 
@@ -66,8 +66,18 @@ A second live trial completed four thread turns, then stopped on a provider-busy
 
 Live-only Codex JSONL completion metadata supplies reported token counts separately from heuristic budget fields. Only numeric `turn.completed` usage is retained by the collector; transcripts are never used as assistant answers. Missing completion usage remains unavailable, not zero usage. `codex_benchmark_usage_test.py` covers numeric event selection, absent/malformed data and negative counters. Monetary cost remains estimated, including for subscription-backed CLI usage.
 
-Current execution: the guarded large-model live run is active; it starts only after the full suite passes. B0 remains incomplete until its final artifact and evaluation report exist. No routing comparison or improvement is claimed.
+Current execution: the guarded large-model run resumed after the new full suite passed; its earlier stopped partial is retained. B0 remains incomplete until its final artifact and evaluation report exist. No routing comparison or improvement is claimed.
 
 ## Interim thread workload (not full B0 completion)
 
 The first 30 large-model thread attempts completed successfully at the provider, but only 29 passed the mechanical full-body coverage workload check. This is not a semantic success rate. Raw thread timing is p50 20079.7 ms / p95 22622.9 ms, excluding approval wait. CLI TTFT is unavailable. Estimated workload cost is $0.7036; reported token usage is 2337691 input / 3444 output. These numbers have no after arm, so delta and improvement are unmeasured. Evidence: `Benchmarks/phase-b0-thread-interim.json`; the full study and corpus remain in progress.
+
+## Resuming after provider failure
+
+The large-model run stopped after three consecutive missing-final-message failures from Codex: 30 successful thread turns, 30 successful search turns and seven successful inbox-review turns (10 inbox attempts). Drafting and the eval corpus had not run. This was not a budget stop. The original partial is retained; it is not a completed baseline.
+
+The runner now accepts `--resume PATH` only when a fingerprint matches provider, large/small models, routing, requested N, corpus bytes and the relevant inference-source files. Samples/calls/workload checks must remain aligned. Completed feature trials are retained, failed attempts stay in distributions, and the daily native budget gate is still checked before inference. This avoids rerunning completed features and spending the budget twice. `phase_b_resume_test.py` proves mismatched provenance is refused before a native process or inference starts.
+
+Our legacy partial was explicitly migrated after checking every fingerprinted inference file against `022778b`. `phase-b0-codex-resume-input.json` retains those original samples plus the fingerprint. The new harness itself changed only checkpoint recovery; model prompts and native tool behavior for the retained samples are unchanged. Samples span separate execution windows and retain individual call timestamps; report that limitation rather than treating the run as a single continuous session.
+
+Verification of checkpoint recovery and the unwired B1 foundation: debug build passed; release build passed without warnings (107.99 seconds); `python3 -B Tests/local_regressions.py` passed, including the new protocol, registry and resume-provenance tests. The truncated-response test failed before the guard and passes afterward. The resumed process uses a disposable loopback mailbox and the unchanged $5 process-local daily cap, plus a conservative cumulative-study stop below $5 including earlier attempts.

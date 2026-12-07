@@ -1,0 +1,11 @@
+{
+  "binarySHA256": "864cbbbb736098bdb2962e1bd64002c71d89326adfa57dd490bcc0f01a9f04a3",
+  "inferenceIdentity": "46ce282d47907abad656eaf66d079fa2a4a4bebeb199a46498b0563dbe054ec2",
+  "coreVerifiedAgainst": "022778b",
+  "sourceState": "B0 fingerprinted resume plus unwired B1 registry/protocol foundation",
+  "build": "debug",
+  "os": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "recordedUTC": "2026-12-07T05:46:40.509361+00:00",
+  "dailyEstimatedCapUSD": 5,
+  "routing": false
+}

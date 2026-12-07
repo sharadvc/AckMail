@@ -76,13 +76,25 @@ import Foundation
         var refusedProposals: [String: Int] = [:]
 
         struct Progress: Codable {
-            let kind: String; let requestedIterations: Int
+            let kind: String; let requestedIterations: Int; let identity: String
             let samples: [String:[AssistantTurnTrace.Report]]
             let modelCalls: [String:[[AICallRecord]]]
             let trials: [String:[Trial]]
         }
+        let identity = ProcessInfo.processInfo.environment["BOOP_ACKAI_BENCH_IDENTITY"] ?? "synthetic"
+        if live, let path = ProcessInfo.processInfo.environment["BOOP_ACKAI_BENCH_RESUME"] {
+            let prior = try JSONDecoder().decode(Progress.self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+            guard prior.identity == identity, prior.requestedIterations == count,
+                  Set(prior.samples.keys).isSubset(of:Set(tasks.map { $0.0 })),
+                  prior.samples.allSatisfy({ key,value in prior.modelCalls[key]?.count == value.count && prior.trials[key]?.count == value.count }) else {
+                throw MailError("Resume provenance or sample alignment differs. No inference performed.")
+            }
+            samples = prior.samples; calls = prior.modelCalls; trials = prior.trials
+        }
         for (feature, request, call) in tasks {
-            var attempts = 0, successfulProviderTurns = 0, consecutiveFailures = 0
+            var attempts = samples[feature]?.count ?? 0
+            var successfulProviderTurns = calls[feature]?.filter { !$0.isEmpty && $0.allSatisfy { $0.succeeded } }.count ?? 0
+            var consecutiveFailures = 0
             while successfulProviderTurns < count && attempts < count + (live ? 10 : 0) {
                 attempts += 1
                 model.lastOpenedMessageID = seed.id
@@ -131,7 +143,7 @@ import Foundation
                 samples[feature, default: []].append(report)
                 if live {
                     calls[feature,default:[]].append(AIUsageTracker.shared.recent(limit:50).filter { $0.timestamp >= started })
-                    try PrivateFileStore.writeAtomically(JSONEncoder().encode(Progress(kind:"INCOMPLETE live progress, not a baseline",requestedIterations:count,samples:samples,modelCalls:calls,trials:trials)),to:output.appendingPathExtension("progress.json"))
+                    try PrivateFileStore.writeAtomically(JSONEncoder().encode(Progress(kind:"INCOMPLETE live progress, not a baseline",requestedIterations:count,identity:identity,samples:samples,modelCalls:calls,trials:trials)),to:output.appendingPathExtension("progress.json"))
                     let turnCalls = calls[feature]?.last ?? []
                     let ok = !turnCalls.isEmpty && turnCalls.allSatisfy { $0.succeeded }
                     if ok { successfulProviderTurns += 1; consecutiveFailures = 0 }
