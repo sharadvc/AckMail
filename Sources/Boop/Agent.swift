@@ -866,9 +866,6 @@ final class ChatModel: ObservableObject {
             }
             let bundle = await model.agentPromptBundleAsync(transcript: transcript, referenceDate: requestStartedAt, pinnedMessageIDs: requestPinnedMessageIDs)
             guard isCurrentRun(runID) else { return }
-            #if DEBUG
-            if AppModel.testingStoreDirectory != nil { fixturePromptObserver?(bundle.combined) }
-            #endif
             guard turnBudget.reserve(calls: 0, bytes: bundle.combined.utf8.count, now: ProcessInfo.processInfo.systemUptime) else {
                 lines.append(Line(role: .system, text: "The request context is too large or expired. Reduce attachments or pinned messages before retrying."))
                 return
@@ -885,10 +882,12 @@ final class ChatModel: ObservableObject {
             let tier: Assistant.ModelTier = routing.useSmall ? .small : .large
             let routingNote = routing.useSmall ? "\nSmall planning/read-only round: if the request or evidence exceeds your confidence, return exactly <escalate/> with no tool calls. Never guess or broaden the request. Native tool results are JSON with explicit status, evidence and coverage; partial/refused/failed outcomes must not be presented as completed success." : ""
             let reply: String
+            let requestEvidence = AppModel.testingStoreDirectory != nil ? AssistantFixtureRequestEvidence() : nil
             nativeResultStart = lines.count
             do {
                 #if DEBUG
                 defer {
+                    for request in requestEvidence?.take() ?? [] { fixturePromptObserver?(request) }
                     if AppModel.testingStoreDirectory != nil, let nativeSession {
                         let audit = nativeSession.takeProposalAudit()
                         if !audit.isEmpty { fixtureResponseObserver?(audit) }
@@ -899,10 +898,12 @@ final class ChatModel: ObservableObject {
                 if let nativeCompletionFixture, let nativeSession {
                     let span = turnTrace?.begin()
                     defer { if let trace = turnTrace, let span { trace.end(.model,since:span) } }
+                    requestEvidence?.capture(bundle.combined)
                     reply = try await nativeCompletionFixture(nativeSession,bundle.userPayload,bundle.systemPrefix)
                 } else if let completionFixture {
                     let span = turnTrace?.begin()
                     defer { if let trace = turnTrace, let span { trace.end(.model, since: span) } }
+                    requestEvidence?.capture(bundle.userPayload)
                     reply = try await completionFixture(bundle.userPayload)
                 } else {
                 reply = try await Assistant.run(
@@ -913,6 +914,7 @@ final class ChatModel: ObservableObject {
                     systemPrefix: bundle.systemPrefix + routingNote,
                     promptBreakdown: bundle.breakdown,
                     nativeSession: nativeSession,
+                    requestEvidence: requestEvidence,
                     onToken: { chunk in
                         coalescer.append(chunk, onFlush: flushStream)
                     }

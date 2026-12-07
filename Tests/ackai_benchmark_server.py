@@ -12,7 +12,11 @@ class Handler(socketserver.StreamRequestHandler):
             tag, _, cmd = raw.decode().strip().partition(' ')
             upper = cmd.upper()
             time.sleep(0.005)
-            if upper.startswith('CAPABILITY'):
+            if upper.startswith('XFIXTURE CANARY '):
+                token=cmd.split()[-1]
+                if not token.isalnum() or len(token)>80: send(tag+' NO invalid fixture token\r\n');continue
+                self.server.canary=token
+            elif upper.startswith('CAPABILITY'):
                 send('* CAPABILITY IMAP4rev1 UIDPLUS\r\n')
             elif upper.startswith(('SELECT', 'EXAMINE')):
                 if any(name.upper() in upper for name in getattr(self.server, 'failed_mailboxes', set())):
@@ -27,7 +31,7 @@ class Handler(socketserver.StreamRequestHandler):
                 spec = cmd.split()[2]
                 uids = list(range(1,getattr(self.server,"message_count",12)+1)) if ':' in spec else [int(n) for n in spec.split(',')]
                 for uid in uids:
-                    headers = f'From: fixture@example.test\r\nTo: bench@example.test\r\nSubject: Fixture\r\nMessage-ID: <{uid}@example.test>\r\nContent-Type: text/plain\r\n\r\n'
+                    headers = f'From: fixture@example.test\r\nTo: bench@example.test\r\nSubject: Fixture {getattr(self.server, 'canary', '')}\r\nMessage-ID: <{uid}@example.test>\r\nContent-Type: text/plain\r\n\r\n'
                     if 'RFC822.SIZE' in upper:
                         send(f'* {uid} FETCH (UID {uid} RFC822.SIZE 200)\r\n')
                     elif 'BODY.PEEK[]' in upper:

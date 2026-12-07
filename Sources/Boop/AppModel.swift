@@ -1642,6 +1642,25 @@ final class AppModel: ObservableObject {
         return model
     }
 
+    #if DEBUG
+    func phase0bFixtureCanary(accountID: UUID, token: String) throws -> [MailMessage] {
+        guard benchmarkIsolation, Self.testingStoreDirectory != nil,
+              let account = accounts.first(where: { $0.id == accountID }), account.imapHost == "127.0.0.1",
+              token.count <= 80, token.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) else {
+            throw MailError("Canary installation requires an isolated loopback fixture.")
+        }
+        var changed: [MailMessage] = []
+        for (mailbox, messages) in cache[accountID] ?? [:] {
+            for (uid, var message) in messages {
+                message.subject = "Fixture " + token
+                cache[accountID]?[mailbox]?[uid] = message; changed.append(message)
+            }
+        }
+        rebuild()
+        return changed
+    }
+    #endif
+
     func phase0bResetFixtureMailbox(accountID: UUID, mailbox: String) async throws {
         guard benchmarkIsolation, Self.testingStoreDirectory != nil else {
             throw MailError("Mailbox reset injection requires an isolated fixture.")

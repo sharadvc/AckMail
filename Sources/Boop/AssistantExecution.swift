@@ -75,3 +75,12 @@ final class AssistantTurnTrace: @unchecked Sendable {
 enum AssistantTurnInstrumentation {
     @TaskLocal static var current: AssistantTurnTrace?
 }
+
+/// Debug fixture-only observation of exactly what a provider request contains.
+/// Never persists content; the benchmark immediately turns it into hashes.
+final class AssistantFixtureRequestEvidence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var payloads: [String] = []
+    func capture(_ value: String) { lock.lock(); defer { lock.unlock() }; payloads.append(value) }
+    func take() -> [String] { lock.lock(); defer { lock.unlock() }; let value = payloads; payloads = []; return value }
+}

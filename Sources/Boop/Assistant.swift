@@ -279,6 +279,7 @@ enum Assistant {
                     tier: ModelTier = .large, systemPrefix: String? = nil,
                     promptBreakdown: PromptSectionBreakdown? = nil,
                     nativeSession: AssistantNativeToolSession? = nil,
+                    requestEvidence: AssistantFixtureRequestEvidence? = nil,
                     onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
         guard let selected = engine ?? preferred else { throw AIError.noEngine }
@@ -327,10 +328,10 @@ enum Assistant {
                 defer { if let trace, let roundStart { trace.end(.model, since: roundStart) } }
                 #if DEBUG
                 let result = try await CodexBenchmarkUsage.$current.withValue(benchmarkUsage) {
-                    try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken, nativeSession: nativeSession)
+                    try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken, nativeSession: nativeSession, requestEvidence: requestEvidence)
                 }
                 #else
-                let result = try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken, nativeSession: nativeSession)
+                let result = try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken, nativeSession: nativeSession, requestEvidence: requestEvidence)
                 #endif
                 try Task.checkCancellation()
                 if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
@@ -397,17 +398,20 @@ enum Assistant {
 
     private static func runRaw(_ prompt: String, engine: Engine?, timeout: TimeInterval = 90,
                                tier: ModelTier = .large, systemPrefix: String? = nil,
-                               onToken: (@Sendable (String) -> Void)? = nil, nativeSession: AssistantNativeToolSession? = nil) async throws -> String {
+                               onToken: (@Sendable (String) -> Void)? = nil, nativeSession: AssistantNativeToolSession? = nil, requestEvidence: AssistantFixtureRequestEvidence? = nil) async throws -> String {
         let timeout = timeout.isFinite ? min(150, max(5, timeout)) : 90
         guard let e = engine ?? preferred else { throw AIError.noEngine }
         if e.isAPI {
             guard let keyID = e.apiKeyID, let key = Keychain.get(keyID), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AIError.failed("Add an API key for \(e.title) in Settings → AI Assistant. The key is stored in macOS Keychain.")
             }
-            return try await runAPI(prompt, engine: e, key: key, timeout: timeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken, nativeSession: nativeSession)
+            return try await runAPI(prompt, engine: e, key: key, timeout: timeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken, nativeSession: nativeSession, requestEvidence: requestEvidence)
         }
         let prompt = systemPrefix.map { $0 + "\n\n" + prompt } ?? prompt
         guard let exe = path(for: e) else { throw AIError.failed("\(e.title) is selected but is not installed or could not be found in PATH.") }
+        #if DEBUG
+        requestEvidence?.capture(prompt)
+        #endif
         let childEnvironment = cliEnvironment(executable: exe)
         if e == .gemini {
             return try await GeminiACPClient.shared.runPrompt(
@@ -604,7 +608,7 @@ enum Assistant {
 
     private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval,
                                tier: ModelTier = .large, systemPrefix: String? = nil,
-                               onToken: (@Sendable (String) -> Void)? = nil, nativeSession: AssistantNativeToolSession? = nil, fixtureEndpoint: URL? = nil) async throws -> String {
+                               onToken: (@Sendable (String) -> Void)? = nil, nativeSession: AssistantNativeToolSession? = nil, fixtureEndpoint: URL? = nil, requestEvidence: AssistantFixtureRequestEvidence? = nil) async throws -> String {
         guard let url = fixtureEndpoint ?? engine.endpointURL, let host = url.host else { throw AIError.failed("Invalid endpoint for \(engine.title).") }
         let model = engine.model(for: tier) ?? engine.model ?? ""
         guard !model.isEmpty else { throw AIError.failed("Enter a model ID for \(engine.title) in Settings → AI Assistant.") }
@@ -644,6 +648,9 @@ enum Assistant {
             payload = try nativeSession.payload(prompt:prompt,system:systemPrefix,model:model)
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        #if DEBUG
+        if let data = request.httpBody { requestEvidence?.capture(String(decoding:data,as:UTF8.self)) }
+        #endif
         let auditID = ConnectionAudit.begin(host: host, port: 443, purpose: "AckAI · \(engine.title)")
         let started = Date()
         do {

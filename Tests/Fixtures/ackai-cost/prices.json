@@ -1,0 +1,18 @@
+{
+  "description": "Editable planning assumptions, not a provider price quote. Codex subscription billing may differ. Replace with your own prices before approving spend.",
+  "dailyCapUSD": 5,
+  "taskCount": 175,
+  "tokensPerTask": {"input": 70000, "output": 500},
+  "retryReserve": 0.25,
+  "defaultProvider": "codex",
+  "defaultModes": ["text-large", "text-small"],
+  "providers": {
+    "codex": {
+      "modes": {"text-large": "gpt-6.2-sol", "text-small": "gpt-6-luna"},
+      "pricesPerMillion": {
+        "gpt-6.2-sol": {"input": 2.5, "output": 10},
+        "gpt-6-luna": {"input": 2.5, "output": 10}
+      }
+    }
+  }
+}

@@ -170,6 +170,8 @@ final class AIUsageTracker {
         return buckets.values.sorted { $0.dayKey > $1.dayKey }
     }
 
+    func flush() { persistQueue.sync {} }
+
     func recent(limit: Int = 50) -> [AICallRecord] {
         lock.lock()
         defer { lock.unlock() }
@@ -356,6 +358,17 @@ final class PerfTelemetry: @unchecked Sendable {
         guard bucket.totalCalls == 1, bucket.totalBackgroundCalls == 1, bucket.totalTokensIn == 1000, bucket.totalTokensOut == 250, bucket.totalCostUSD > 0 else {
             throw MailError("AIUsageTracker daily bucket failed")
         }
+        let budgetFile = tmp.deletingLastPathComponent().appendingPathComponent("ackmail-budget-\(UUID().uuidString).json")
+        let budgetTracker = AIUsageTracker(fileURL:budgetFile)
+        // The cap value is read from the current process preferences; this does
+        // not change the app setting or consult the user's real usage file.
+        let capped = AICallRecord(id:UUID(),timestamp:Date(),engine:"fixture",model:"fixture",purpose:"budget-test",isBackground:false,ttftMs:nil,totalMs:0,tokensIn:0,tokensOut:0,toolCalls:0,estimatedCostUSD:budgetTracker.dailyCapUSD(),promptBreakdown:nil,succeeded:true,error:nil)
+        budgetTracker.record(capped)
+        guard case .exceeded = budgetTracker.checkBudget() else { throw MailError("Daily cap did not stop new inference") }
+        let tomorrow = Date().addingTimeInterval(86400)
+        guard case .ok = budgetTracker.checkBudget(at:tomorrow) else { throw MailError("Daily budget did not roll over") }
+        budgetTracker.flush()
+        try? FileManager.default.removeItem(at:budgetFile)
         guard AIUsageTracker.estimateCostUSD(engine: "ollama", model: "llama3", tokensIn: 10_000, tokensOut: 5_000) == 0 else {
             throw MailError("Ollama local cost should be 0")
         }

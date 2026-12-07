@@ -9,6 +9,9 @@ import tempfile
 
 BINARY = '.build/release/AckMail'
 subprocess.run([sys.executable, '-B', 'Tests/phase_b_report_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/phase_b_validity_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/phase_b_study_queue_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/ackai_cost_estimator_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/phase_b_resume_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_protocol_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_registry_test.py'], check=True)

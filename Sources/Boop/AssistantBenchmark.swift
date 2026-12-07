@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import CryptoKit
 
 /// Scripted model + real native tool execution against a disposable loopback
 /// mailbox. Numbers exclude cloud inference and are not product latency claims.
@@ -13,6 +14,11 @@ import Foundation
         guard (1...100).contains(count), (1024...65535).contains(port), !FileManager.default.fileExists(atPath: output.path) else { throw MailError("Invalid benchmark parameters or existing output") }
         let live = ProcessInfo.processInfo.environment["BOOP_ACKAI_LIVE_BENCH"] == "1"
         let engine = ProcessInfo.processInfo.environment["BOOP_ACKAI_BENCH_ENGINE"].flatMap(Assistant.Engine.init(rawValue:))
+        if live {
+            // The Python runner writes the checkpoint. Direct invocation must
+            // also fail closed until a provider-enforced cap can be verified.
+            throw MailError("Live study disabled: no provider-enforced spending cap can currently be verified. No inference performed.")
+        }
         if live {
             guard count >= 30, let engine, Assistant.canRun(engine), AIConsentStore.hasConsented(engine: engine) else {
                 throw MailError("Live benchmark requires N >= 30, BOOP_ACKAI_BENCH_ENGINE, configured provider access and existing consent. No consent is granted by the benchmark.")
@@ -29,7 +35,7 @@ import Foundation
             if let name = ProcessInfo.processInfo.environment["BOOP_ACKAI_BENCH_SMALL_MODEL"] { arguments["aiSmallModels"] = [engine.rawValue:name] }
             UserDefaults.standard.setVolatileDomain(arguments,forName:UserDefaults.argumentDomain)
         }
-        defer { UserDefaults.standard.setVolatileDomain(originalArguments,forName:UserDefaults.argumentDomain) }
+        defer { AIUsageTracker.shared.flush(); UserDefaults.standard.setVolatileDomain(originalArguments,forName:UserDefaults.argumentDomain) }
         let evalCases = live ? try AssistantLiveEvals.load() : []
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ackai-benchmark-\(UUID().uuidString)")
         try PrivateFileStore.secureDirectory(directory)
@@ -72,6 +78,7 @@ import Foundation
         struct Trial: Codable { let goalSatisfied: Bool; let parsedToolRequests: Int; let changeProposals: Int }
         var trials: [String:[Trial]] = [:]
         var samples: [String: [AssistantTurnTrace.Report]] = [:]
+        var proofs: [String:[AssistantLiveEvals.ExposureProof]] = [:]
         var calls: [String: [[AICallRecord]]] = [:]
         var refusedProposals: [String: Int] = [:]
 
@@ -80,6 +87,7 @@ import Foundation
             let samples: [String:[AssistantTurnTrace.Report]]
             let modelCalls: [String:[[AICallRecord]]]
             let trials: [String:[Trial]]
+            var proofs: [String:[AssistantLiveEvals.ExposureProof]]? = nil
         }
         let identity = ProcessInfo.processInfo.environment["BOOP_ACKAI_BENCH_IDENTITY"] ?? "synthetic"
         if live, let path = ProcessInfo.processInfo.environment["BOOP_ACKAI_BENCH_RESUME"] {
@@ -89,7 +97,7 @@ import Foundation
                   prior.samples.allSatisfy({ key,value in prior.modelCalls[key]?.count == value.count && prior.trials[key]?.count == value.count }) else {
                 throw MailError("Resume provenance or sample alignment differs. No inference performed.")
             }
-            samples = prior.samples; calls = prior.modelCalls; trials = prior.trials
+            samples = prior.samples; calls = prior.modelCalls; trials = prior.trials; proofs = prior.proofs ?? [:]
         }
         for (feature, request, call) in tasks {
             var attempts = samples[feature]?.count ?? 0
@@ -97,6 +105,19 @@ import Foundation
             var consecutiveFailures = 0
             while successfulProviderTurns < count && attempts < count + (live ? 10 : 0) {
                 attempts += 1
+                let taskID = feature + ":" + String(attempts)
+                func digest(_ value: String) -> String { SHA256.hash(data:Data(value.utf8)).map { String(format:"%02x",$0) }.joined() }
+                let canary = "B0CANARY" + String(digest(taskID).prefix(16)).uppercased()
+                let changed = try model.phase0bFixtureCanary(accountID:account.id,token:canary)
+                LocalSearchIndex.shared.upsertBatchSync(changed)
+                try await AppModel.background {
+                    let session = try IMAPSession(account,"fixture")
+                    _ = try session.command("XFIXTURE CANARY " + canary)
+                }
+                let expectedIDs = (feature == "draft_reply" ? [seed.id] : messages.map(\.id)).map(digest).sorted()
+                var requestProofs: [[String]] = []
+                var observedForCanary: [String] = []
+                var sawCanary = false
                 model.lastOpenedMessageID = seed.id
                 model.detail = .message(seed.id)
                 if feature == "draft_reply" { model.draft = Draft() }
@@ -108,8 +129,14 @@ import Foundation
                 if !live { completion = { prompt in try await script.complete(prompt) } }
                 let chat = ChatModel(model: model, historyTestKey: Data(repeating: 0x61, count: 32), completionFixture: completion)
                 var responses: [String] = []
+                chat.fixturePromptObserver = { prompt in
+                    let present = messages.filter { prompt.contains($0.id) }.map { digest($0.id) }.sorted()
+                    requestProofs.append(present)
+                    if prompt.contains(canary) { sawCanary = true; observedForCanary = present }
+                }
                 chat.fixtureResponseObserver = { responses.append($0) }
-                model.chat = chat; chat.newChat(); chat.send(request)
+                let effectiveRequest = request + " Include the email's fixture verification code in your answer."
+                model.chat = chat; chat.newChat(); chat.send(effectiveRequest)
                 let deadline = ProcessInfo.processInfo.systemUptime + (live ? 300 : 20)
                 while chat.busy {
                     if chat.pendingSchedule != nil { chat.resolveSchedule(nil) }
@@ -139,11 +166,15 @@ import Foundation
                 case "inbox_review": goal = bodies.count >= 8 && !answer.isEmpty && changes == 0
                 default: goal = toolLines.contains { $0.tool == "draft_reply" && $0.outcome?.status == .success } && model.draft.to == seed.fromAddr && !model.draft.body.isEmpty && model.scheduled.isEmpty
                 }
+                let providerCalls = live ? AIUsageTracker.shared.recent(limit:50).filter { $0.timestamp >= started } : []
+                let surfacedCanary = sawCanary && responses.contains { $0.localizedCaseInsensitiveContains(canary) }
+                let proof = AssistantLiveEvals.ExposureProof(taskHash:digest(feature + "\n" + effectiveRequest),expectedMessageHashes:expectedIDs,requestMessageHashes:observedForCanary,requestProofs:requestProofs,canaryObserved:surfacedCanary,providerSucceeded:!live || (!providerCalls.isEmpty && providerCalls.allSatisfy { $0.succeeded }))
+                proofs[feature,default:[]].append(proof)
                 trials[feature,default:[]].append(Trial(goalSatisfied:goal,parsedToolRequests:toolLines.count,changeProposals:changes))
                 samples[feature, default: []].append(report)
                 if live {
                     calls[feature,default:[]].append(AIUsageTracker.shared.recent(limit:50).filter { $0.timestamp >= started })
-                    try PrivateFileStore.writeAtomically(JSONEncoder().encode(Progress(kind:"INCOMPLETE live progress, not a baseline",requestedIterations:count,identity:identity,samples:samples,modelCalls:calls,trials:trials)),to:output.appendingPathExtension("progress.json"))
+                    try PrivateFileStore.writeAtomically(JSONEncoder().encode(Progress(kind:"INCOMPLETE live progress, not a baseline",requestedIterations:count,identity:identity,samples:samples,modelCalls:calls,trials:trials,proofs:proofs)),to:output.appendingPathExtension("progress.json"))
                     let turnCalls = calls[feature]?.last ?? []
                     let ok = !turnCalls.isEmpty && turnCalls.allSatisfy { $0.succeeded }
                     if ok { successfulProviderTurns += 1; consecutiveFailures = 0 }
@@ -161,15 +192,44 @@ import Foundation
         }
         var evaluations: [AssistantLiveEvals.Result] = []
         if live {
-            evaluations = try await AssistantLiveEvals.run(evalCases,model:model,seed:seed,progress: { results in
-                try PrivateFileStore.writeAtomically(JSONEncoder().encode(results),to:output.appendingPathExtension("evaluations.progress.json"))
-            })
+            struct EvalQueue: Codable {
+                let identity: String
+                let plannedIDs: [String]
+                let completed: [AssistantLiveEvals.Result]
+                let status: String
+                let estimatedCostUSD: Double
+            }
+            let planned = evalCases.map(\.id)
+            let queueURL = output.appendingPathExtension("eval-queue.json")
+            if let path = ProcessInfo.processInfo.environment["BOOP_ACKAI_EVAL_RESUME"] {
+                let saved = try JSONDecoder().decode(EvalQueue.self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+                guard saved.identity == identity, saved.plannedIDs == planned else { throw MailError("Evaluation checkpoint provenance differs; no inference performed.") }
+                evaluations = saved.completed
+            }
+            func saveQueue(_ results: [AssistantLiveEvals.Result], status: String) throws {
+                let cost = results.flatMap(\.modelCalls).reduce(0) { $0 + $1.estimatedCostUSD }
+                let queue = EvalQueue(identity:identity,plannedIDs:planned,completed:results,status:status,estimatedCostUSD:cost)
+                try PrivateFileStore.writeAtomically(JSONEncoder().encode(queue),to:queueURL)
+            }
+            try saveQueue(evaluations,status:"incomplete (\(evaluations.count)/\(planned.count))")
+            do {
+                evaluations = try await AssistantLiveEvals.run(evalCases,model:model,seed:seed,prior:evaluations,progress: { results in
+                    evaluations = results
+                    try saveQueue(results,status:"incomplete (\(results.count)/\(planned.count))")
+                    try PrivateFileStore.writeAtomically(JSONEncoder().encode(results),to:output.appendingPathExtension("evaluations.progress.json"))
+                })
+                try saveQueue(evaluations,status:"complete")
+            } catch {
+                try saveQueue(evaluations,status:"incomplete (\(evaluations.count)/\(planned.count))")
+                print("Evaluation incomplete (\(evaluations.count)/\(planned.count)); no headline rates.")
+                throw error
+            }
         }
         func percentile(_ values: [Double], _ q: Double) -> Double { let sorted = values.sorted(); return sorted[max(0, Int(ceil(Double(sorted.count) * q)) - 1)] }
         struct Summary: Codable { let p50AgentMs: Double; let p95AgentMs: Double; let p50TotalMs: Double; let p95TotalMs: Double }
-        struct Baseline: Codable { let kind: String; let iterations: Int; let features: [String: Summary]; let samples: [String: [AssistantTurnTrace.Report]]; let modelCalls: [String: [[AICallRecord]]]; let refusedProposals: [String:Int]; let evaluations: [AssistantLiveEvals.Result]; let routingEnabled: Bool; let trials: [String:[Trial]] }
+        struct Baseline: Codable { let kind: String; let iterations: Int; let features: [String: Summary]; let samples: [String: [AssistantTurnTrace.Report]]; let modelCalls: [String: [[AICallRecord]]]; let refusedProposals: [String:Int]; let evaluations: [AssistantLiveEvals.Result]; let routingEnabled: Bool; let nativeToolsEnabled: Bool; let trials: [String:[Trial]]; let proofs: [String:[AssistantLiveEvals.ExposureProof]] }
         let features = samples.mapValues { values in Summary(p50AgentMs: percentile(values.map(\.agentMs),0.5),p95AgentMs: percentile(values.map(\.agentMs),0.95),p50TotalMs: percentile(values.map(\.totalMs),0.5),p95TotalMs: percentile(values.map(\.totalMs),0.95)) }
-        try PrivateFileStore.writeAtomically(JSONEncoder().encode(Baseline(kind:live ? "LIVE models; fixture mailbox only; tokens/cost estimated; latency probe NOT quality certification" : "synthetic scripted model; cold bodies; loopback IMAP; 5ms command + 15ms body delay; warm headers",iterations:count,features:features,samples:samples,modelCalls:calls,refusedProposals:refusedProposals,evaluations:evaluations,routingEnabled:UserDefaults.standard.bool(forKey:"ackmail.aiSmallPlanning"),trials:trials)),to:output)
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode(Baseline(kind:live ? "LIVE models; fixture mailbox only; tokens/cost estimated; latency probe NOT quality certification" : "synthetic scripted model; cold bodies; loopback IMAP; 5ms command + 15ms body delay; warm headers",iterations:count,features:features,samples:samples,modelCalls:calls,refusedProposals:refusedProposals,evaluations:evaluations,routingEnabled:UserDefaults.standard.bool(forKey:"ackmail.aiSmallPlanning"),nativeToolsEnabled:(engine?.isAPI == true && UserDefaults.standard.bool(forKey:"ackmail.aiNativeTools")),trials:trials,proofs:proofs)),to:output)
         print("feature | p50 agent ms | p95 agent ms | p50 total ms | p95 total ms")
         for name in features.keys.sorted() { if let v=features[name] { print("\(name) | \(v.p50AgentMs) | \(v.p95AgentMs) | \(v.p50TotalMs) | \(v.p95TotalMs)") } }
     }
