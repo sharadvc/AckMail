@@ -20,10 +20,16 @@ for tool in AssistantToolRegistry.tools {
 }
 let expected:Set<String> = EXPECTED
 assert(expected == Set(AssistantToolRegistry.tools.map(\.name)))
+let expectedOrder:[String] = EXPECTED_ORDER
+assert(AssistantToolRegistry.tools.map(\.name) == expectedOrder)
+for provider in AssistantNativeToolProtocol.Provider.allCases {
+ assert(AssistantToolRegistry.tools.map { $0.schema(for:provider)["name"] as? String } == expectedOrder.map(Optional.some))
+}
 print("Tool registry: complete inventory, generated provider schemas/labels/guide, required fields, strict numeric and unknown-field validation passed")
 '''
 # Compare the current execution inventory; no new permissions may appear.
 names=set(json.loads((root/'Tests/Fixtures/ackai_tool_inventory.json').read_text()))
+checks=checks.replace('EXPECTED_ORDER',json.dumps(json.loads((root/'Tests/Fixtures/ackai_tool_order.json').read_text())))
 checks=checks.replace('EXPECTED','['+','.join('"'+x+'"' for x in sorted(names))+']')
 checks += '\nassert(Dictionary(uniqueKeysWithValues:AssistantToolRegistry.tools.map { ($0.name,$0.safety.rawValue) }) == [' + ','.join(json.dumps(k)+':'+json.dumps(v) for k,v in sorted(json.loads((root/'Tests/Fixtures/ackai_tool_inventory.json').read_text()).items())) + '])\n'
 with tempfile.TemporaryDirectory() as directory:

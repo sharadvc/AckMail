@@ -22,6 +22,13 @@ for provider in AssistantNativeToolProtocol.Provider.allCases {
  if provider == .gemini { assert(text.contains("keep-me")) }
  do { _ = try exchange.history(results:[]); assertionFailure("Missing results accepted") } catch {}
  do { _ = try AssistantNativeToolProtocol.decode(try data(call),provider:provider,validate:{_,_ in false}); assertionFailure("Unvalidated call accepted") } catch {}
+ let two = AssistantNativeToolProtocol.Exchange(provider:provider,calls:[
+  .init(id:"first",providerID:"first",name:"read_message",arguments:[:]),
+  .init(id:"second",providerID:"second",name:"read_message",arguments:[:])],assistant:exchange.assistant)
+ let stopped = try two.history(results:[.refused("Cancelled"),.failed("Tool error")])
+ let stoppedText = String(decoding:try data(stopped),as:UTF8.self)
+ assert(stoppedText.contains("first") && stoppedText.contains("second"), "cancel/error result IDs missing")
+ do { _ = try two.history(results:[.refused("Cancelled")]); assertionFailure("Partial batch results accepted") } catch {}
 }
 let duplicate: [String:Any] = ["status":"completed","output":Array(repeating:["type":"function_call","call_id":"a","name":"read_message","arguments":"{}"],count:2)]
 do { _ = try AssistantNativeToolProtocol.decode(try data(duplicate),provider:.openAI,validate:{_,_ in true}); assertionFailure("Duplicate call IDs accepted") } catch {}

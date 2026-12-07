@@ -24,6 +24,12 @@ python3 -B Tests/phase_b_mock_pipeline_test.py
 python3 -B Tests/estimate_ackai_cost.py --config Tests/Fixtures/ackai-cost/prices.json
 ```
 
-## Items 2 and 3
+## Item 2: native-tool audit
 
-Not started. Audit findings must have a separate fix commit if tests expose a bug. Durable receipt behavior must preserve native approval and explicit resume; no automatic mutation replay.
+- The local audit tests equivalent arguments across the three provider formats, single-use approval binding, changed-argument refusal, stable definition order, correlated error results, and sequential approval of two native mutations. The marked mail fixture is checked against system/developer instructions on all three wire formats.
+- Existing approval binding uses sorted JSON bytes; the card shows a human-readable description, not an argument hash. Therefore a displayed-hash-versus-execution-hash assertion cannot pass on the current UI. Changing approval-card UI is outside the requested scope; this gap remains unverified and is not described as a security bypass.
+- The two-read fixture verifies both outcomes are returned, but does not measure overlap. A full cancellation during a turn terminates that turn; the wire adapter refuses incomplete result lists, but this is not evidence that every cancelled call receives a provider result before termination.
+
+## Item 3
+
+Not started. Durable receipt behavior must preserve native approval and explicit resume; no automatic mutation replay.

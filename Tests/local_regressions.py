@@ -14,6 +14,7 @@ subprocess.run([sys.executable, '-B', 'Tests/phase_b_study_queue_test.py'], chec
 subprocess.run([sys.executable, '-B', 'Tests/ackai_cost_estimator_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/phase_b_resume_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_protocol_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/native_tool_audit_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_registry_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_session_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_http_test.py'], check=True)

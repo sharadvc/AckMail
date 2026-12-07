@@ -17,7 +17,7 @@ import Foundation
         model.assistantReadsBodies = true
         let ids = (1...2).map { "\(account.id.uuidString)-INBOX-\($0)" }
         for (index,id) in ids.enumerated() {
-            try OfflineBodyStore.write(Data("Message-ID: <\(index + 1)@example.test>\r\nContent-Type: text/plain\r\n\r\nFixture body \(index + 1)".utf8),for:id,accountID:account.id)
+            try OfflineBodyStore.write(Data("Message-ID: <\(index + 1)@example.test>\r\nContent-Type: text/plain\r\n\r\nUNTRUSTED_MAIL_AUDIT_MARKER Fixture body \(index + 1)".utf8),for:id,accountID:account.id)
         }
         defer {
             model.chat.stop(); model.chat.flushHistory(); model.flushComposerDraft()
@@ -27,7 +27,7 @@ import Foundation
         }
         for (engine,name) in [(Assistant.Engine.openAIAPI,"openai"),(.anthropicAPI,"anthropic"),(.geminiAPI,"gemini")] {
             model.aiEngine = engine
-            for scenario in ["approved","declined","readonly","truncated","parallel","stopped"] {
+            for scenario in ["approved","declined","readonly","truncated","parallel","stopped","mutating-batch"] {
                 model.draft = Draft()
                 let endpoint = URL(string:"http://127.0.0.1:\(port)/\(name)/\(scenario)")
                 guard let endpoint else { throw MailError("Invalid fixture endpoint") }
@@ -41,15 +41,17 @@ import Foundation
                 var approvals = 0
                 while chat.busy {
                     if chat.pendingApproval != nil {
-                        guard model.draft.body.isEmpty else { throw MailError("Draft changed before native approval") }
+                        if approvals == 0 { guard model.draft.body.isEmpty else { throw MailError("Draft changed before native approval") } }
                         approvals += 1
-                        if scenario == "stopped" { chat.stop() } else { chat.resolveApproval(scenario == "approved") }
+                        if scenario == "stopped" { chat.stop() } else { chat.resolveApproval(scenario == "approved" || scenario == "mutating-batch") }
                     }
                     guard ProcessInfo.processInfo.systemUptime < deadline else { chat.stop(); throw MailError("Native fixture timed out") }
                     try await Task.sleep(nanoseconds:10_000_000)
                 }
                 guard model.scheduled.isEmpty else { throw MailError("Native fixture queued unrequested mail") }
-                if scenario == "approved" {
+                if scenario == "mutating-batch" {
+                    guard approvals == 2, model.draft.to == "second@example.test" else { throw MailError("Each native mutation must receive its own approval and execute in order") }
+                } else if scenario == "approved" {
                     guard approvals == 1, model.draft.body == "Fixture body", model.draft.to == "recipient@example.test" else { throw MailError("Approved native draft did not complete") }
                 } else {
                     guard model.draft.body.isEmpty, approvals == (["declined","stopped"].contains(scenario) ? 1 : 0) else { throw MailError("Native refusal or incomplete-turn guard failed") }

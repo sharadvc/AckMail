@@ -15,17 +15,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
    if provider=='openai': assert self.headers['Authorization']=='Bearer fixture-only';schemas=body['tools'];history=body['input']
    elif provider=='anthropic': assert self.headers['x-api-key']=='fixture-only';schemas=body['tools'];history=body['messages']
    else: assert self.headers['x-goog-api-key']=='fixture-only';schemas=body['tools'][0]['functionDeclarations'];history=body['contents']
+   marker='UNTRUSTED_MAIL_AUDIT_MARKER'
+   instruction=body.get('instructions',body.get('system',body.get('systemInstruction','')))
+   assert marker not in json.dumps(instruction), 'Untrusted mail entered a system instruction'
+   if provider=='openai':
+    assert all(marker not in json.dumps(item) for item in history if item.get('role') in ('system','developer'))
+   elif provider=='anthropic':
+    assert all(marker not in json.dumps(item) for item in history if item.get('role') not in ('user','assistant'))
    assert len(schemas)==49, len(schemas)
    if provider=='gemini': assert all('parametersJsonSchema' in s and 'parameters' not in s for s in schemas)
    first=counts[key]==1
    if not first:
     encoded=json.dumps(history)
-    expected='success' if scenario in ('approved','parallel') else 'refused'
+    if scenario=='parallel':
+     if provider=='openai': trusted_placement=[item for item in history if item.get('type')=='function_call_output' or item.get('role')=='user']
+     else: trusted_placement=[item for item in history if item.get('role')=='user']
+     assert marker in json.dumps(trusted_placement), 'Mail was not returned in tool-result or user content'
+    expected='success' if scenario in ('approved','parallel','mutating-batch') else 'refused'
     assert expected in encoded and ('function_call_output' if provider=='openai' else 'tool_result' if provider=='anthropic' else 'functionResponse') in encoded
     assert 'call-1' in encoded
+    if scenario=='mutating-batch': assert 'call-2' in encoded
     if provider=='gemini': assert 'fixture-signature' in encoded
    args={'account':'fixture@example.test','to':'recipient@example.test','subject':'Fixture','body':'Fixture body'}
    specs=[('call-1','compose_draft',args)]
+   if scenario=='mutating-batch':
+    specs=[('call-1','compose_draft',args),('call-2','compose_draft',{**args,'to':'second@example.test'})]
    if scenario=='parallel':
     ids=sorted(set(re.findall(r'[0-9A-Fa-f-]{36}-INBOX-[12]',json.dumps(body))))
     assert len(ids)==2,ids
@@ -51,6 +65,6 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
   print(result.stdout)
   assert not errors,errors
   assert result.returncode==0,result.stderr
-  assert len(counts)==18 and all(n==(1 if scenario in ('truncated','declined','stopped') else 2) for (provider,scenario),n in counts.items()),counts
+  assert len(counts)==21 and all(n==(1 if scenario in ('truncated','declined','stopped') else 2) for (provider,scenario),n in counts.items()),counts
  finally: server.shutdown();thread.join(timeout=5)
-print('Mock-only native API end-to-end: all 18 provider/scenario combinations passed; no live credentials or mail used')
+print('Mock-only native API end-to-end: all 21 provider/scenario combinations passed; no live credentials or mail used')
