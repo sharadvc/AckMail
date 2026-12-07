@@ -145,6 +145,82 @@ import Foundation
         try await wait { !fifth.busy }
         guard model.scheduled.count == 1, approved.calls == 5 else { throw MailError("Regeneration mode leaked into a new schedule request") }
         print("Workflow: a new native schedule remains available after regeneration")
+        fifth.reviewSchedule("Schedule the same fixture email.")
+        try await wait { fifth.pendingSchedule != nil || !fifth.busy }
+        guard fifth.pendingSchedule != nil else { throw MailError("Second schedule review did not open") }
+        fifth.resolveSchedule(reviewed); try await wait { !fifth.busy }
+        guard model.scheduled.count == 1, fifth.lines.contains(where: { ($0.result ?? "").contains("identical action") }) else {
+            throw MailError("An identical scheduled send was queued twice")
+        }
+        print("Workflow: encrypted receipts refuse a duplicate scheduled send")
+        let sendArgs: [String: Any] = ["account":account.email,"to":"recipient@example.test","subject":"Duplicate receipt fixture","body":"Fixture body"]
+        var equivalentSendArgs = sendArgs; equivalentSendArgs["account"] = account.email.uppercased(); equivalentSendArgs["to"] = "RECIPIENT@example.test"
+        let duplicateScript = Script([try tool("send_email",sendArgs), "Queued.", try tool("send_email",equivalentSendArgs), "Checked prior action."])
+        let duplicateChat = chat(duplicateScript)
+        let queuedBefore = model.scheduled.count
+        duplicateChat.send("Send this email to recipient@example.test.")
+        try await wait { duplicateChat.pendingApproval != nil || !duplicateChat.busy }
+        guard duplicateChat.pendingApproval != nil else { throw MailError("First send missed approval") }
+        duplicateChat.resolveApproval(true); try await wait { !duplicateChat.busy }
+        guard model.scheduled.count == queuedBefore + 1 else { throw MailError("First approved send was not queued") }
+        duplicateChat.send("Send this email to recipient@example.test again.")
+        try await wait { duplicateChat.pendingApproval != nil || !duplicateChat.busy }
+        guard duplicateChat.pendingApproval != nil else { throw MailError("Second send missed approval") }
+        duplicateChat.resolveApproval(true); try await wait { !duplicateChat.busy }
+        guard model.scheduled.count == queuedBefore + 1,
+              duplicateChat.lines.contains(where: { ($0.result ?? "").contains("identical action") }) else {
+            throw MailError("A duplicate send was queued across turns")
+        }
+        print("Workflow: encrypted receipts refuse a duplicate send across turns")
+        let event = MailCalendarEvent(id:"rsvp-fixture",title:"Fixture invitation",start:Date().addingTimeInterval(3600),end:nil,allDay:false,location:"",message:message,recurring:false,uid:"fixture-event",recurrenceIDLine:nil,organizerLine:"ORGANIZER:mailto:organizer@example.test",attendeeLines:["ATTENDEE:mailto:\(account.email)"])
+        model.agentCalendarEvents[event.id] = event
+        let rsvpArgs: [String:Any] = ["id":event.id,"status":"accept"]
+        let rsvpScript = Script([try tool("respond_to_invitation",rsvpArgs),"Checked invitation.",try tool("respond_to_invitation",rsvpArgs),"Checked prior attempt."])
+        let rsvpChat = chat(rsvpScript)
+        rsvpChat.send("Accept the fixture invitation.")
+        try await wait { rsvpChat.pendingApproval != nil || !rsvpChat.busy }
+        guard rsvpChat.pendingApproval != nil else { throw MailError("RSVP missed approval") }
+        rsvpChat.resolveApproval(true); try await wait { !rsvpChat.busy }
+        rsvpChat.send("Accept the fixture invitation again.")
+        try await wait { rsvpChat.pendingApproval != nil || !rsvpChat.busy }
+        guard rsvpChat.pendingApproval != nil else { throw MailError("Repeated RSVP missed approval") }
+        rsvpChat.resolveApproval(true); try await wait { !rsvpChat.busy }
+        guard rsvpChat.lines.contains(where: { ($0.result ?? "").contains("identical action") }) else {
+            throw MailError("An uncertain RSVP was attempted twice")
+        }
+        print("Workflow: an uncertain RSVP is not retried across turns")
+        let recoveryScript = Script(["Initial answer.", "Continued without repeating the prior action."])
+        let beforeRestart = chat(recoveryScript)
+        beforeRestart.send("Explain what remains to do."); try await wait { !beforeRestart.busy }
+        beforeRestart.flushHistory()
+        let interruptedRun = UUID()
+        _ = try model.assistantReceiptStore.prepare(accountID: account.id, runID: interruptedRun,
+            conversationID: beforeRestart.activeConversationID, tool: "send_email", argumentsHash: "fixture-hash", idempotencyKey: "interrupted-fixture")
+        let afterRestart = ChatModel(model: model, historyTestKey: key, completionFixture: { try await recoveryScript.complete($0) })
+        model.chat = afterRestart; afterRestart.refreshReceiptRecovery()
+        guard afterRestart.receiptRecovery?.runID == interruptedRun, recoveryScript.calls == 1, !afterRestart.busy else {
+            throw MailError("Restart did not show interrupted work safely")
+        }
+        afterRestart.continueRecoveredRequest(); try await wait { !afterRestart.busy }
+        guard recoveryScript.calls == 2, recoveryScript.payloads.last?.contains("Do not repeat completed, queued or uncertain actions") == true,
+              model.scheduled.count == queuedBefore + 1 else { throw MailError("Explicit recovery repeated or lost prior work") }
+        print("Workflow: interrupted receipt is shown without replay and resumes only on explicit action")
+        let noStepRun = UUID(), noStepScript = Script(["Continued after interruption."])
+        try model.assistantReceiptStore.startRun(accountID: account.id, runID: noStepRun, conversationID: UUID(), request: "Explain the next step.", scopeIDs: [account.id])
+        let noStepChat = ChatModel(model: model, historyTestKey: key, completionFixture: { try await noStepScript.complete($0) })
+        model.chat = noStepChat; noStepChat.refreshReceiptRecovery()
+        guard noStepChat.receiptRecovery?.runID == noStepRun, noStepScript.calls == 0,
+              noStepChat.receiptRecovery?.steps == ["No completed steps recorded"] else { throw MailError("Pre-tool interruption was not recoverable") }
+        noStepChat.continueRecoveredRequest(); try await wait { !noStepChat.busy }
+        guard noStepScript.calls == 1, noStepScript.payloads.first?.contains("Explain the next step") == true else { throw MailError("Pre-tool continuation lost the request") }
+        print("Workflow: a pre-tool interruption needs explicit continuation")
+        guard let queuedFixture = model.scheduled.first(where: { $0.subject == "Duplicate receipt fixture" }) else { throw MailError("Queued fixture missing") }
+        let queuedReceipt = try model.assistantReceiptStore.receipts(accountID: account.id).first { $0.affectedIDs.contains(queuedFixture.id.uuidString) }
+        guard queuedReceipt?.state == .queued else { throw MailError("Queue acceptance was not recorded as queued") }
+        model.cancelScheduled(queuedFixture)
+        let cancelledReceipt = try model.assistantReceiptStore.receipts(accountID: account.id).first { $0.id == queuedReceipt?.id }
+        guard cancelledReceipt?.state == .completed, cancelledReceipt?.outcome == "Cancelled before provider submission" else { throw MailError("Queue cancellation was not recorded") }
+        print("Workflow: queued and cancelled states remain distinct from delivery")
         let slow = Script(["This late answer must be ignored."])
         slow.delayNanoseconds = 1_000_000_000
         let timed = ChatModel(model: model, historyTestKey: key, completionFixture: { try await slow.complete($0) }, turnTimeout: 0.05)
@@ -277,6 +353,17 @@ import Foundation
         try await wait { !mutationChat.busy }
         guard mutationTiers == [.small, .large] else { throw MailError("Post-mutation synthesis was not routed to the large tier") }
         print("Workflow: small read-only routing, parse/confidence escalation and native mutation approval passed")
+        model.accounts = []
+        let noAccount = Script([try tool("create_calendar_event",["title":"Fixture","start":"2030-01-01T00:00:00Z"]),"No action taken."])
+        let noAccountChat = chat(noAccount)
+        noAccountChat.send("Create an event in my system calendar.")
+        try await wait { noAccountChat.pendingApproval != nil || !noAccountChat.busy }
+        guard noAccountChat.pendingApproval != nil else { throw MailError("Accountless mutation missed approval") }
+        noAccountChat.resolveApproval(true); try await wait { !noAccountChat.busy }
+        guard noAccountChat.lines.contains(where: { ($0.result ?? "").contains("Select a connected account") }) else {
+            throw MailError("Accountless mutation bypassed receipt storage")
+        }
+        print("Workflow: accountless mutation cannot bypass receipt storage")
         print("Deterministic AckAI workflow fixtures passed; no external AI or mail service used")
     }
 }

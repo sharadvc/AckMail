@@ -762,6 +762,8 @@ private struct AssistantSettingsView: View {
     @State private var historyCleared = false
     @State private var styleReset = false
     @State private var debugAuditCapture = false
+    @State private var confirmReceiptDeletion = false
+    @State private var receiptStatus = ""
 
     var body: some View {
         SettingsPageContainer(title: "AckAI", subtitle: "Configure AI engines, autonomy tiers, background agent, usage caps, and privacy.") {
@@ -913,7 +915,29 @@ private struct AssistantSettingsView: View {
                     .buttonStyle(.bordered)
                     Spacer()
                 }
+                SettingsDivider()
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Action recovery records").font(.system(size: 12.5, weight: .medium))
+                    Text("Encrypted records are scoped to selected AckAI accounts. Removing records also removes their duplicate protection.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                    HStack {
+                        Button("Remove completed records older than 30 days") {
+                            receiptStatus = model.chat.manageReceipts(clearAll: false) ?? "Older completed records removed."
+                        }.buttonStyle(.bordered).disabled(model.chat.busy)
+                        Button("Clear action records", role: .destructive) { confirmReceiptDeletion = true }
+                            .buttonStyle(.bordered).disabled(model.chat.busy)
+                    }
+                    if !receiptStatus.isEmpty { Text(receiptStatus).font(.system(size: 11)).foregroundStyle(Theme.secondary) }
+                }
             }
+        }
+        .alert("Clear action records?", isPresented: $confirmReceiptDeletion) {
+            Button("Cancel", role: .cancel) { }
+            Button("Clear records", role: .destructive) {
+                receiptStatus = model.chat.manageReceipts(clearAll: true) ?? "Action records cleared."
+            }
+        } message: {
+            Text("This removes recovery history and duplicate protection for the selected AckAI accounts. Check queued or uncertain actions before continuing.")
         }
     }
 

@@ -1840,5 +1840,23 @@ in einer Minute bereit.</string>
 	<string>Native API-Werkzeuge (experimentell)</string>
 	<key>Off by default. Uses provider-native schemas for API engines and registry validation for CLI tools. API mode uses the selected large model without token streaming; small-model planning is suspended. Quality and latency are not certified.</key>
 	<string>Standardmäßig deaktiviert. Verwendet native Schemas für API-Anbieter und Registervalidierung für CLI-Werkzeuge. Im API-Modus wird das ausgewählte große Modell ohne Token-Streaming verwendet; die Planung mit einem kleinen Modell pausiert. Qualität und Latenz sind nicht bestätigt.</string>
+	<key>Action recovery records</key>
+	<string>Datensätze zur Aktionswiederherstellung</string>
+	<key>Clear action records</key>
+	<string>Aktionsdatensätze löschen</string>
+	<key>Clear records</key>
+	<string>Datensätze löschen</string>
+	<key>Continue request</key>
+	<string>Anfrage fortsetzen</string>
+	<key>Encrypted records are scoped to selected AckAI accounts. Removing records also removes their duplicate protection.</key>
+	<string>Verschlüsselte Datensätze sind auf die ausgewählten AckAI-Konten beschränkt. Beim Löschen der Datensätze wird auch ihr Duplikatschutz entfernt.</string>
+	<key>Previous request needs review</key>
+	<string>Vorherige Anfrage muss überprüft werden</string>
+	<key>Remove completed records older than 30 days</key>
+	<string>Abgeschlossene Datensätze löschen, die älter als 30 Tage sind</string>
+	<key>The request may still be active elsewhere. Prepared or uncertain actions may have completed; check them before continuing. Queued mail is not confirmed delivered.</key>
+	<string>Die Anfrage ist möglicherweise andernorts noch aktiv. Vorbereitete oder ungewisse Aktionen wurden möglicherweise abgeschlossen; überprüfe sie, bevor du fortfährst. Die Zustellung von E-Mails in der Warteschlange ist nicht bestätigt.</string>
+	<key>This removes recovery history and duplicate protection for the selected AckAI accounts. Check queued or uncertain actions before continuing.</key>
+	<string>Dadurch werden der Wiederherstellungsverlauf und der Duplikatschutz für die ausgewählten AckAI-Konten entfernt. Überprüfe Aktionen in der Warteschlange oder mit ungewissem Status, bevor du fortfährst.</string>
 </dict>
 </plist>

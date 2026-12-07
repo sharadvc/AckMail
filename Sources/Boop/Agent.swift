@@ -153,6 +153,16 @@ final class ChatModel: ObservableObject {
     @Published private(set) var history: [Conversation] = []
     @Published private(set) var activeConversationID = UUID()
     @Published private(set) var historyError: String?
+    struct ReceiptRecovery {
+        let runID: UUID
+        let conversationID: UUID?
+        let accountIDs: [UUID]
+        let request: String?
+        let scopeIDs: [UUID]?
+        let steps: [String]
+    }
+    @Published private(set) var receiptRecovery: ReceiptRecovery?
+    @Published private(set) var receiptError: String?
     @Published private(set) var documentName: String?
     @Published private(set) var documentNotice: String?
     @Published private(set) var passwordPDFName: String?
@@ -162,6 +172,7 @@ final class ChatModel: ObservableObject {
     private var pdfPasswordContinuation: CheckedContinuation<String?, Never>?
     private var activeTask: Task<Void, Never>?
     private var activeRunID: UUID?
+    var receiptRunID: UUID? { activeRunID }
     /// The request's local-time reference. Relative scheduled times stay anchored
     /// here while the model responds and the user reviews the approval card.
     private var requestStartedAt = Date()
@@ -268,6 +279,78 @@ final class ChatModel: ObservableObject {
     }
 
     func flushHistory() { historyQueue.sync {} }
+
+    func refreshReceiptRecovery() {
+        guard !busy, let model else { return }
+        let allowed = model.accounts.filter { selectedAccountIDs?.contains($0.id) ?? true }
+        var candidates: [(AssistantReceiptStore.Run, UUID, [AssistantReceiptStore.Receipt])] = []
+        do {
+            for account in allowed {
+                var receipts = try model.assistantReceiptStore.receipts(accountID: account.id)
+                let queueIDs = Set(model.scheduled.filter { $0.accountID == account.id }.map { $0.id.uuidString })
+                for receipt in receipts where receipt.state == .queued && (receipt.affectedIDs.isEmpty || Set(receipt.affectedIDs).isDisjoint(with: queueIDs)) {
+                    try model.assistantReceiptStore.finish(accountID: account.id, id: receipt.id, state: .uncertain,
+                        outcome: "Queue entry missing; check delivery before retrying")
+                }
+                receipts = try model.assistantReceiptStore.receipts(accountID: account.id)
+                let runs = try model.assistantReceiptStore.runs(accountID: account.id)
+                for run in runs where !run.reviewed {
+                    let steps = receipts.filter { $0.runID == run.id }
+                    if run.endedAt == nil || run.interrupted || steps.contains(where: { $0.state == .prepared || $0.state == .uncertain }) {
+                        candidates.append((run, account.id, steps))
+                    }
+                }
+            }
+            guard let latest = candidates.max(by: { $0.0.startedAt < $1.0.startedAt }) else { receiptRecovery = nil; receiptError = nil; return }
+            let matches = candidates.filter { $0.0.id == latest.0.id }
+            let ordered = matches.flatMap { match in
+                let accountName = model.account(match.1)?.email ?? "Account"
+                return match.2.map { (receipt: $0, accountName: accountName) }
+            }.sorted { $0.receipt.createdAt < $1.receipt.createdAt }
+            let steps = ordered.map { item in
+                let receipt = item.receipt
+                let detail = receipt.outcome.map { " (\($0))" } ?? ""
+                return "\(item.accountName) · \(receipt.tool.replacingOccurrences(of: "_", with: " ")): \(receipt.state.rawValue)\(detail)"
+            }
+            receiptRecovery = ReceiptRecovery(runID: latest.0.id, conversationID: latest.0.conversationID,
+                                              accountIDs: matches.map { $0.1 }, request: latest.0.request,
+                                              scopeIDs: latest.0.scopeIDs, steps: steps.isEmpty ? ["No completed steps recorded"] : steps)
+            receiptError = nil
+        } catch {
+            receiptRecovery = nil; receiptError = "Could not read action recovery records. Check previous actions before retrying."
+        }
+    }
+
+    func continueRecoveredRequest() {
+        guard !busy, let model, let recovery = receiptRecovery else { return }
+        let conversation = recovery.conversationID.flatMap { id in history.first(where: { $0.id == id }) }
+        guard let request = recovery.request ?? conversation?.lines.last(where: { $0.role == .user })?.text, !request.isEmpty else {
+            receiptError = "The original request is unavailable. Check the action results and describe what remains."; return
+        }
+        let scope = AssistantAccountScope(accountIDs: selectedAccountIDs ?? Set(model.accounts.map(\.id)))
+        let savedScope = recovery.scopeIDs.map { AssistantAccountScope(accountIDs: Set($0)) } ?? conversation?.scope
+        guard savedScope == scope else {
+            receiptError = "Select the original accounts before continuing this request."; return
+        }
+        do {
+            for id in recovery.accountIDs { try model.assistantReceiptStore.markReviewed(accountID: id, runID: recovery.runID) }
+        } catch { receiptError = "Could not update the recovery record. No request was started."; return }
+        receiptRecovery = nil; receiptError = nil
+        // This is a fresh request with fresh target validation and normal native approvals.
+        send("Continue this earlier request: \(request)\nRecorded steps: \(recovery.steps.joined(separator: "; ")). Check uncertain actions first. Do not repeat completed, queued or uncertain actions; ask for fresh approval for any new change.")
+    }
+
+    func manageReceipts(clearAll: Bool) -> String? {
+        guard !busy, let model else { return "Stop the current request before changing action receipts." }
+        let allowed = model.accounts.filter { selectedAccountIDs?.contains($0.id) ?? true }
+        do {
+            for account in allowed {
+                if clearAll { try model.assistantReceiptStore.delete(accountID: account.id) }
+                else { try model.assistantReceiptStore.prune(accountID: account.id, olderThan: Date().addingTimeInterval(-30 * 86_400)) }
+            }
+            refreshReceiptRecovery(); return nil
+        } catch { return "Could not change all action receipts. Existing records were retained where possible." }
+    }
 
     private static func restoredLines(_ lines: [Line]) -> [Line] {
         lines.map { line in
@@ -443,6 +526,10 @@ final class ChatModel: ObservableObject {
 
     private func finishRun(_ id: UUID) {
         guard activeRunID == id else { return }
+        let interrupted = isStopping || lines.last?.role == .system
+        if model?.finishAssistantReceiptRun(id, interrupted: interrupted) == false {
+            lines.append(Line(role: .system, text: "Could not finish saving the recovery record. Check completed actions before retrying."))
+        }
         if let trace = turnTrace {
             let report = trace.report()
             lastTurnMetrics = report
@@ -459,6 +546,7 @@ final class ChatModel: ObservableObject {
         activeRunID = nil
         deadlineTask?.cancel(); deadlineTask = nil
         answerOnlyRun = false
+        refreshReceiptRecovery()
     }
 
     private func startTrackedRun(status initialStatus: String, operation: @escaping @MainActor (UUID) async -> Void) {
@@ -483,6 +571,22 @@ final class ChatModel: ObservableObject {
         if (executionPolicy.usesOpenMessage && requestOpenMessageID != nil) || !requestPinnedMessageIDs.isEmpty || !attachedFiles.isEmpty ||
             lines.contains(where: { $0.role == .tool && $0.result != nil && AssistantCapabilities.readOnly.contains($0.tool ?? "") }) {
             turnTaint.recordUntrustedRead(sender: "Context", subject: "mail, attachments or prior tool output")
+        }
+        if let model {
+            let accountIDs = model.accounts.filter { requestScope.allows($0.id) }.map(\.id).sorted { $0.uuidString < $1.uuidString }
+            let request = lines.last(where: { $0.role == .user })?.text ?? ""
+            var started: [UUID] = []
+            do {
+                for accountID in accountIDs {
+                    try model.assistantReceiptStore.startRun(accountID: accountID, runID: runID, conversationID: activeConversationID, request: request, scopeIDs: accountIDs)
+                    started.append(accountID)
+                }
+            } catch {
+                for accountID in started { try? model.assistantReceiptStore.endRun(accountID: accountID, runID: runID, interrupted: true) }
+                lines.append(Line(role: .system, text: "Could not save this request's recovery record. No tool was started."))
+                refreshReceiptRecovery()
+                return
+            }
         }
         let trace = AssistantTurnTrace()
         turnTrace = trace
@@ -2231,6 +2335,21 @@ struct ChatView: View {
                     .background(Theme.warning.opacity(0.09))
             }
             header
+            if let error = chat.receiptError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundStyle(Theme.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 8)
+            }
+            if let recovery = chat.receiptRecovery, !chat.busy {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Previous request needs review").font(.system(size: 12, weight: .semibold))
+                    Text(recovery.steps.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                    Text("The request may still be active elsewhere. Prepared or uncertain actions may have completed; check them before continuing. Queued mail is not confirmed delivered.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.secondary)
+                    Button("Continue request") { chat.continueRecoveredRequest() }.buttonStyle(.bordered)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    .background(Theme.warning.opacity(0.08)).padding(.horizontal, 18)
+            }
             if chat.lines.isEmpty {
                 emptyChat
             } else {
@@ -2269,7 +2388,9 @@ struct ChatView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onAppear { focused = true }
+        .onAppear { focused = true; chat.refreshReceiptRecovery() }
+        .onChange(of: chat.selectedAccountIDs) { _, _ in chat.refreshReceiptRecovery() }
+        .onChange(of: model.accounts.map(\.id)) { _, _ in chat.refreshReceiptRecovery() }
         .task {
             automaticEngine = (try? await AppModel.background { Assistant.preferred }) ?? nil
             if let selected = model.aiEngine, !Assistant.canRun(selected) {

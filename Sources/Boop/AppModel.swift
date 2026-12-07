@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 import Network
@@ -3503,12 +3504,14 @@ final class AppModel: ObservableObject {
         } catch { return .failed("Could not update queue: \(error.localizedDescription)") }
     }
 
-    func cancelScheduled(_ s: ScheduledMail) {
+    func cancelScheduled(_ s: ScheduledMail, receiptOutcome: String = "Cancelled before provider submission") {
         guard sendingItemID != s.id else { return }
         let next = scheduled.filter { $0.id != s.id }
         do {
             try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
             scheduled = next
+            do { try assistantReceiptStore.finishQueued(accountID: s.accountID, affectedID: s.id.uuidString, state: .completed, outcome: receiptOutcome) }
+            catch { actionError = "The queue changed, but its assistant recovery record could not be updated. Check the message before retrying." }
             if pendingSendID == s.id { pendingSendID = nil }
         } catch { actionError = "Could not update send queue: \(error.localizedDescription)" }
     }
@@ -3561,7 +3564,7 @@ final class AppModel: ObservableObject {
             do {
                 try await Self.background { try SMTP.send(a, p, from: a.email, to: to + cc + bcc, raw: raw) }
                 sendingItemID = nil
-                cancelScheduled(item)
+                cancelScheduled(item, receiptOutcome: "Accepted by the mail server; final delivery is not confirmed")
                 // Gmail saves SMTP submissions itself. Other providers generally
                 // require the client to upload a copy to the Sent mailbox.
                 if a.preset != .gmail {
@@ -3575,6 +3578,8 @@ final class AppModel: ObservableObject {
                 Task { await refresh(accountID: a.id) }
             } catch {
                 sendingItemID = nil
+                do { try assistantReceiptStore.finishQueued(accountID: item.accountID, affectedID: item.id.uuidString, state: .uncertain, outcome: "Submission failed or was interrupted; check delivery before retrying") }
+                catch { actionError = "Could not update the assistant recovery record. Check delivery before retrying." }
                 if let i = scheduled.firstIndex(where: { $0.id == item.id }) {
                     scheduled[i].lastError = error.localizedDescription
                     scheduled[i].lastTried = Date()
@@ -3695,6 +3700,10 @@ final class AppModel: ObservableObject {
 // MARK: - Assistant tools
 // The chat runs these. Anything that sends or moves mail is approved by the user in the chat first.
 extension AppModel {
+    var assistantReceiptStore: AssistantReceiptStore {
+        let base = Self.testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop", isDirectory: true)
+        return AssistantReceiptStore(directory: base.appendingPathComponent("assistant-receipts", isDirectory: true), overrideKeyData: Self.testingStoreDirectory == nil ? nil : Data(repeating: 0x71, count: 32))
+    }
     func sourceMessage(_ id: String) -> MailMessage? { cachedMessage(id) ?? snoozed[id]?.message }
     func subscription(id: String) -> MailSubscription? { subscriptions.first { $0.id == id } }
 
@@ -4393,6 +4402,65 @@ extension AppModel {
     }
 
     func agentRun(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> ToolOutcome {
+        guard chat.busy, let runID = chat.receiptRunID else {
+            return await agentRunUnrecorded(name, args, approval: approval, progress: progress)
+        }
+        let requested = args["account"] as? String ?? ""
+        let allowed = agentAccountScope(requested).accounts
+        let target = args["id"] as? String ?? ""
+        let targetAccount = agentMessage(target)?.accountID ?? agentCalendarEvents[target]?.message.accountID ?? scheduled.first(where: { $0.id.uuidString == target })?.accountID
+        let scoped = targetAccount.map { id in allowed.filter { $0.id == id } } ?? allowed
+        guard !scoped.isEmpty else {
+            if AssistantCapabilities.critical.contains(name) || AssistantCapabilities.sideEffects.contains(name) {
+                return .refused("Select a connected account before starting an action that needs a recovery record.")
+            }
+            return await agentRunUnrecorded(name, args, approval: approval, progress: progress)
+        }
+        guard let canonical = AssistantCapabilities.key(name, args) else { return .refused("Could not record this action safely. No tool was started.") }
+        let hash = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
+        let store = assistantReceiptStore
+        let deduplicated = ["send_email", "send_reply", "schedule_send", "respond_to_invitation"].contains(name)
+        guard let duplicateKey = AssistantReceiptStore.idempotencyKey(tool: name, arguments: args) else {
+            return .refused("Could not identify this action safely. No tool was started.")
+        }
+        var prepared: [(UUID, UUID)] = []
+        do {
+            for account in scoped {
+                let key = deduplicated ? duplicateKey : UUID().uuidString
+                let receipt = try store.prepare(accountID: account.id, runID: runID, conversationID: chat.activeConversationID, tool: name, argumentsHash: hash, idempotencyKey: key)
+                prepared.append((account.id, receipt.id))
+            }
+        } catch {
+            for (accountID, id) in prepared { try? store.finish(accountID: accountID, id: id, state: .refused, outcome: "No tool was started.") }
+            return .refused("This action could not be safely recorded, or an identical action is already recorded. Check prior activity before retrying.")
+        }
+        let result = await agentRunUnrecorded(name, args, approval: approval, progress: progress)
+        let state: AssistantReceiptStore.State
+        switch result.status {
+        case .refused: state = .refused
+        case .failed, .partial: state = AssistantCapabilities.readOnly.contains(name) ? .completed : .uncertain
+        case .success: state = ["send_email", "send_reply", "schedule_send"].contains(name) ? .queued : .completed
+        }
+        let receiptOutcome = name == "respond_to_invitation" && result.status == .success
+            ? "Accepted by the mail server; final delivery is not confirmed" : result.status.rawValue
+        var saved = true
+        for (accountID, id) in prepared {
+            do { try store.finish(accountID: accountID, id: id, state: state, outcome: receiptOutcome, affectedIDs: result.affectedIDs) }
+            catch { saved = false }
+        }
+        return saved ? result : result.withMessage(result.userMessage + "\nThe recovery record could not be updated. Check this action before retrying.")
+    }
+
+    func finishAssistantReceiptRun(_ runID: UUID, interrupted: Bool) -> Bool {
+        var saved = true
+        for account in accounts where chat.requestScope.allows(account.id) {
+            do { try assistantReceiptStore.endRun(accountID: account.id, runID: runID, interrupted: interrupted) }
+            catch { saved = false }
+        }
+        return saved
+    }
+
+    private func agentRunUnrecorded(_ name: String, _ args: [String: Any], approval: AssistantActionApproval? = nil, progress: ((String) -> Void)? = nil) async -> ToolOutcome {
         let trace = AssistantTurnInstrumentation.current; let started = trace?.begin()
         defer { if let trace, let started {
             trace.end(.tool, since: started)

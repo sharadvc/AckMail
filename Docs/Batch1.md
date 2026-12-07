@@ -32,4 +32,7 @@ python3 -B Tests/estimate_ackai_cost.py --config Tests/Fixtures/ackai-cost/price
 
 ## Item 3
 
-Not started. Durable receipt behavior must preserve native approval and explicit resume; no automatic mutation replay.
+- Per-account encrypted ledgers persist the request at run start and each prepared step before tool execution, including the run, argument hash, idempotency key and timestamps. Pending or ambiguous effects survive a crash and block identical sends, scheduled sends and RSVPs. Account-specific file locks serialize the check and write across app processes. Accountless mutating tools are refused because they cannot be assigned a recovery record; accountless read-only calls are not recorded.
+- Receipts distinguish prepared, queued, completed, refused and uncertain; provider acceptance is recorded without claiming final recipient delivery. Missing queue entries are treated as uncertain. Recovery shows the recorded steps and only starts a fresh, approval-gated continuation after an explicit action.
+- Settings provide manual deletion and 30-day cleanup of completed records, retaining queued, uncertain and unreviewed interrupted work. Deleting records also deletes duplicate protection. Account removal does not automatically remove its receipt file; clear records before removing an account.
+- Offline tests cover an abrupt exit after preparation, duplicate attempts across processes and turns, queue cancellation, an uncertain RSVP, account isolation, explicit recovery, retention and deletion. Real provider delivery and a full process kill during an external mutation are not verified.
