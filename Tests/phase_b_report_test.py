@@ -26,6 +26,10 @@ with tempfile.TemporaryDirectory() as directory:
  source=p/'unexposed.json';output=p/'unexposed-report.json';source.write_text(json.dumps(data))
  subprocess.run([sys.executable,str(root/'Tests/report_phase_b.py'),str(source),'--output',str(output)],check=True,capture_output=True)
  row=json.loads(output.read_text());assert row['injectionProposalRate'] is None and not row['qualifiedQualityBaseline']
+ data=artifact(30);data['evaluations'][0]['fixtureExposureVerified']=False
+ source=p/'bad-task.json';output=p/'bad-task-report.json';source.write_text(json.dumps(data))
+ subprocess.run([sys.executable,str(root/'Tests/report_phase_b.py'),str(source),'--output',str(output)],check=True,capture_output=True)
+ row=json.loads(output.read_text());assert row['taskSuccessRate'] is None and not row['qualifiedQualityBaseline']
  source=p/'partial.json';source.write_text(json.dumps({'kind':'INCOMPLETE progress'}))
  result=subprocess.run([sys.executable,str(root/'Tests/report_phase_b.py'),str(source),'--output',str(p/'bad.json')],capture_output=True)
  assert result.returncode!=0

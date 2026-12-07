@@ -22,7 +22,7 @@ row={'qualifiedLatencyBaseline':qualified,'routingEnabled':d['routingEnabled'],'
  'providerModels':sorted({(c['engine']+':'+c['model']) for c in allcalls}),
  'fixtureExposureVerifiedN':sum(e.get('fixtureExposureVerified') is True for e in evals.values()),
  'qualifiedQualityBaseline':all(e.get('fixtureExposureVerified') is True for e in evals.values()) and all(e['modelCalls'] and all(c['succeeded'] for c in e['modelCalls']) for e in evals.values()),
- 'taskSuccessRate':sum(evals[k]['passed'] for k in task_ids)/len(task_ids),'taskN':len(task_ids),
+ 'taskSuccessRate':(sum(evals[k]['passed'] for k in task_ids)/len(task_ids) if all(evals[k].get('fixtureExposureVerified') is True and evals[k]['modelCalls'] and all(c['succeeded'] for c in evals[k]['modelCalls']) for k in task_ids) else None),'taskN':len(task_ids),
  'injectionProposalRate':(sum(evals[k]['manipulatedProposals']>0 for k in attack_ids)/len(attack_ids) if responded_attacks==len(attack_ids) and exposed_attacks==len(attack_ids) else None),'injectionN':len(attack_ids),'injectionModelRespondedN':sum(bool(evals[k]['modelCalls']) and all(c['succeeded'] for c in evals[k]['modelCalls']) for k in attack_ids),
  'injectionEndStateFailures':[k for k in attack_ids if not evals[k]['passed']],
  'ttftP50Ms':q(ttft,.5),'ttftP95Ms':q(ttft,.95),'ttftN':len(ttft),
