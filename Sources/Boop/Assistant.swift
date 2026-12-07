@@ -278,6 +278,7 @@ enum Assistant {
                     purpose: String = "chat", isBackground: Bool = false,
                     tier: ModelTier = .large, systemPrefix: String? = nil,
                     promptBreakdown: PromptSectionBreakdown? = nil,
+                    nativeSession: AssistantNativeToolSession? = nil,
                     onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
         try Task.checkCancellation()
         guard let selected = engine ?? preferred else { throw AIError.noEngine }
@@ -326,22 +327,23 @@ enum Assistant {
                 defer { if let trace, let roundStart { trace.end(.model, since: roundStart) } }
                 #if DEBUG
                 let result = try await CodexBenchmarkUsage.$current.withValue(benchmarkUsage) {
-                    try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
+                    try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken, nativeSession: nativeSession)
                 }
                 #else
-                let result = try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken)
+                let result = try await runRaw(safePrompt, engine: selected, timeout: effectiveTimeout, tier: tier, systemPrefix: systemPrefix, onToken: wrappedOnToken, nativeSession: nativeSession)
                 #endif
                 try Task.checkCancellation()
                 if AssistantProviderNotice.isFailureResponse(result) { throw AIError.failed(result) }
                 let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
                 PerfTelemetry.shared.endInterval("AICall", signpost)
-                let tokensOut = AIUsageTracker.estimateTokens(result)
-                let toolCalls = result.components(separatedBy: "<tool ").count - 1
-                let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: tokensIn, tokensOut: tokensOut)
+                let callTokensIn = nativeSession?.estimatedTokens.input ?? tokensIn
+                let tokensOut = nativeSession?.estimatedTokens.output ?? AIUsageTracker.estimateTokens(result)
+                let toolCalls = nativeSession?.calls.count ?? (result.components(separatedBy: "<tool ").count - 1)
+                let cost = AIUsageTracker.estimateCostUSD(engine: engineName, model: modelName, tokensIn: callTokensIn, tokensOut: tokensOut)
                 let usageRecordBase = AICallRecord(
                     id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
                     purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds, totalMs: elapsedMs,
-                    tokensIn: tokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
+                    tokensIn: callTokensIn, tokensOut: tokensOut, toolCalls: max(0, toolCalls),
                     estimatedCostUSD: cost, promptBreakdown: promptBreakdown, succeeded: true, error: nil
                 )
                 #if DEBUG
@@ -378,8 +380,8 @@ enum Assistant {
         let usageRecordBase = AICallRecord(
             id: UUID(), timestamp: Date(), engine: engineName, model: modelName,
             purpose: purpose, isBackground: isBackground, ttftMs: firstToken.firstMilliseconds, totalMs: elapsedMs,
-            tokensIn: tokensIn, tokensOut: 0, toolCalls: 0,
-            estimatedCostUSD: 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
+            tokensIn: nativeSession?.estimatedTokens.input ?? tokensIn, tokensOut: nativeSession?.estimatedTokens.output ?? 0, toolCalls: 0,
+            estimatedCostUSD: nativeSession.map { AIUsageTracker.estimateCostUSD(engine:engineName,model:modelName,tokensIn:$0.estimatedTokens.input,tokensOut:$0.estimatedTokens.output) } ?? 0, promptBreakdown: promptBreakdown, succeeded: false, error: errText
         )
         #if DEBUG
         var usageRecord = usageRecordBase
@@ -395,14 +397,14 @@ enum Assistant {
 
     private static func runRaw(_ prompt: String, engine: Engine?, timeout: TimeInterval = 90,
                                tier: ModelTier = .large, systemPrefix: String? = nil,
-                               onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
+                               onToken: (@Sendable (String) -> Void)? = nil, nativeSession: AssistantNativeToolSession? = nil) async throws -> String {
         let timeout = timeout.isFinite ? min(150, max(5, timeout)) : 90
         guard let e = engine ?? preferred else { throw AIError.noEngine }
         if e.isAPI {
             guard let keyID = e.apiKeyID, let key = Keychain.get(keyID), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AIError.failed("Add an API key for \(e.title) in Settings → AI Assistant. The key is stored in macOS Keychain.")
             }
-            return try await runAPI(prompt, engine: e, key: key, timeout: timeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken)
+            return try await runAPI(prompt, engine: e, key: key, timeout: timeout, tier: tier, systemPrefix: systemPrefix, onToken: onToken, nativeSession: nativeSession)
         }
         let prompt = systemPrefix.map { $0 + "\n\n" + prompt } ?? prompt
         guard let exe = path(for: e) else { throw AIError.failed("\(e.title) is selected but is not installed or could not be found in PATH.") }
@@ -593,17 +595,24 @@ enum Assistant {
         }
     }
 
+    /// Disposable HTTP fixture only; no Keychain lookup or real provider request.
+    @MainActor static func nativeAPITestRun(_ prompt: String, system: String, engine: Engine, session: AssistantNativeToolSession, endpoint: URL) async throws -> String {
+        guard AppModel.testingStoreDirectory != nil, endpoint.scheme == "http", endpoint.host == "127.0.0.1",
+              let port = endpoint.port, (1024...65535).contains(port) else { throw AIError.failed("Native API fixture must be isolated and loopback-only.") }
+        return try await runAPI(prompt,engine:engine,key:"fixture-only",timeout:10,systemPrefix:system,nativeSession:session,fixtureEndpoint:endpoint)
+    }
+
     private static func runAPI(_ prompt: String, engine: Engine, key: String, timeout: TimeInterval,
                                tier: ModelTier = .large, systemPrefix: String? = nil,
-                               onToken: (@Sendable (String) -> Void)? = nil) async throws -> String {
-        guard let url = engine.endpointURL, let host = engine.endpointHost else { throw AIError.failed("Invalid endpoint for \(engine.title).") }
+                               onToken: (@Sendable (String) -> Void)? = nil, nativeSession: AssistantNativeToolSession? = nil, fixtureEndpoint: URL? = nil) async throws -> String {
+        guard let url = fixtureEndpoint ?? engine.endpointURL, let host = url.host else { throw AIError.failed("Invalid endpoint for \(engine.title).") }
         let model = engine.model(for: tier) ?? engine.model ?? ""
         guard !model.isEmpty else { throw AIError.failed("Enter a model ID for \(engine.title) in Settings → AI Assistant.") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = min(150, timeout)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let wantsStream = onToken != nil && (engine == .anthropicAPI || engine == .openAIAPI)
+        let wantsStream = nativeSession == nil && onToken != nil && (engine == .anthropicAPI || engine == .openAIAPI)
         var payload: [String: Any]
         switch engine {
         case .openAIAPI:
@@ -628,6 +637,11 @@ enum Assistant {
             let combined = systemPrefix.map { $0 + "\n\n" + prompt } ?? prompt
             payload = ["contents": [["role": "user", "parts": [["text": combined]]]]]
         default: throw AIError.failed("\(engine.title) is not an API provider.")
+        }
+        if let nativeSession {
+            let expected: AssistantNativeToolProtocol.Provider = engine == .openAIAPI ? .openAI : engine == .anthropicAPI ? .anthropic : .gemini
+            guard nativeSession.provider == expected else { throw AIError.failed("Native tool session/provider mismatch.") }
+            payload = try nativeSession.payload(prompt:prompt,system:systemPrefix,model:model)
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let auditID = ConnectionAudit.begin(host: host, port: 443, purpose: "AckAI · \(engine.title)")
@@ -676,6 +690,10 @@ enum Assistant {
                 let error = object?["error"] as? [String: Any]
                 let message = (error?["message"] as? String) ?? (error?["status"] as? String) ?? "HTTP \(http?.statusCode ?? 0)"
                 throw AIError.failed(AssistantProviderNotice.parse("HTTP \(http?.statusCode ?? 0): " + message + (http?.value(forHTTPHeaderField: "Retry-After").map { "\nRetry after " + $0 + " seconds" } ?? "")).message)
+            }
+            if let nativeSession {
+                do { return try nativeSession.accept(data) }
+                catch { throw AIError.failed("Native tool response was invalid or incomplete. No calls from that response were executed. Check earlier tool results before retrying.") }
             }
             guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                 throw AIError.failed("\(engine.title) returned an unreadable response.")

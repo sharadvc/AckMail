@@ -3,7 +3,7 @@ import CoreFoundation
 
 /// Declarative contracts for provider-native calls. Authorization is always native.
 enum AssistantToolRegistry {
-    enum Safety { case readOnly, mutation, sideEffect, review }
+    enum Safety: String { case readOnly, mutation, sideEffect, review }
     enum ValueType: String { case string, integer, number, boolean, strings }
     struct Field {
         let type: ValueType
@@ -46,9 +46,8 @@ enum AssistantToolRegistry {
             case .openAI: return ["type":"function","name":name,"description":description,"parameters":parameters,"strict":false]
             case .anthropic: return ["name":name,"description":description,"input_schema":parameters]
             case .gemini:
-                // Gemini's schema subset does not accept additionalProperties.
-                var value = parameters; value.removeValue(forKey:"additionalProperties")
-                return ["name":name,"description":description,"parameters":value]
+                // Use the JSON Schema field rather than the protobuf/OpenAPI subset.
+                return ["name":name,"description":description,"parametersJsonSchema":parameters]
             }
         }
     }

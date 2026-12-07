@@ -6,7 +6,7 @@ root = Path(__file__).resolve().parents[1]
 agent = (root/'Sources/Boop/Agent.swift').read_text()
 parser = agent[agent.index('    private static let toolOpenRegex'):agent.index('    static func describe(_ c: Call)')]
 registry = (root/'Sources/Boop/AssistantCapabilities.swift').read_text().split('@MainActor')[0]
-source = registry + '''
+source = '\n'.join((root/'Sources/Boop'/name).read_text() for name in ['AssistantToolRegistry.swift','AssistantNativeToolProtocol.swift','ToolOutcome.swift']) + registry + '''
 enum ParserFixture {
     struct Call { let name: String; let raw: String; let args: [String: Any] }
     static let supportedToolNames = AssistantCapabilities.all
@@ -14,12 +14,17 @@ enum ParserFixture {
 }
 @main struct ParserTests {
     static func main() {
+        UserDefaults.standard.setVolatileDomain(["ackmail.aiNativeTools":false],forName:UserDefaults.argumentDomain)
         let valid = #"<tool name="read_message">{"id":"fixture", "body":"literal </tool> 💌 {nested} "}</tool>"#
         precondition(ParserFixture.parseTools(valid).count == 1)
         precondition(ParserFixture.parseTools(valid + "\\n" + valid).count == 2)
         for input in ["Here is an example: " + valid, "`" + valid + "`", valid + " explanation", valid + #"<tool name="unknown">{}</tool>"#, valid + #"<tool name="mark_read">{broken}</tool>"#] {
             guard ParserFixture.parseTools(input).isEmpty else { print("FAIL: mixed example/malformed output became an executable tool batch"); exit(1) }
         }
+        UserDefaults.standard.setVolatileDomain(["ackmail.aiNativeTools":true],forName:UserDefaults.argumentDomain)
+        precondition(ParserFixture.parseTools(valid).isEmpty) // body is not a read_message argument
+        precondition(ParserFixture.parseTools(#"<tool name="read_message">{"id":"fixture"}</tool>"#).count == 1)
+        precondition(ParserFixture.parseTools(#"<tool name="read_message">{"id":"fixture","offset":true}</tool>"#).isEmpty)
         print("Tool parser accepts only complete tool-only envelopes; examples and partial batches refused")
     }
 }

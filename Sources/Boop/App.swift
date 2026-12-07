@@ -445,6 +445,14 @@ enum Main {
             }
             dispatchMain()
         }
+        if let index = CommandLine.arguments.firstIndex(of:"--nativetooltest") {
+            guard CommandLine.arguments.count > index + 1, let port = Int(CommandLine.arguments[index + 1]), (1024...65535).contains(port) else { exit(2) }
+            Task { @MainActor in
+                do { try await AssistantNativeWorkflowVerification.run(port:port); exit(0) }
+                catch { print("Native workflow test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains("--agentworkflowtest") {
             Task { @MainActor in
                 do { try await AssistantWorkflowVerification.run(); exit(0) }

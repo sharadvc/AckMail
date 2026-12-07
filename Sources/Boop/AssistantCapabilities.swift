@@ -2,21 +2,11 @@ import Foundation
 
 /// A single inventory drives parsing and the execution gate. Unknown tools fail closed.
 enum AssistantCapabilities {
-    static let readOnly: Set<String> = [
-        "search_local", "list_messages", "search_messages", "read_message", "read_thread", "read_pdf_attachment", "review_mail",
-        "list_calendar_events", "list_apple_calendar", "check_free_busy", "list_subscriptions", "prepare_move_plan", "list_mail_activity",
-        "list_scheduled", "list_follow_up_reminders", "list_snoozed", "list_labels", "list_drafts",
-        "get_message_details", "get_sync_status", "list_user_rules", "lookup_contact"
-    ]
-    static let critical: Set<String> = [
-        "execute_move_plan", "unsubscribe_subscriptions", "draft_reply", "send_reply", "compose_draft",
-        "schedule_send", "move_message", "mark_read", "set_follow_up_reminder", "send_email",
-        "cancel_scheduled", "reschedule_mail", "snooze_message", "wake_message", "remove_follow_up_reminder",
-        "set_message_labels", "set_importance", "set_category", "forward_message", "respond_to_invitation", "save_reply_draft",
-        "create_user_rule", "delete_user_rule", "create_calendar_event"
-    ]
-    static let sideEffects: Set<String> = ["sync_mail", "navigate"]
-    static let all = readOnly.union(critical).union(sideEffects).union(["prepare_schedule"])
+    static let readOnly = Set(AssistantToolRegistry.tools.filter { $0.safety == .readOnly }.map(\.name))
+    static let critical = Set(AssistantToolRegistry.tools.filter { $0.safety == .mutation }.map(\.name))
+    static let sideEffects = Set(AssistantToolRegistry.tools.filter { $0.safety == .sideEffect }.map(\.name))
+    static let all = Set(AssistantToolRegistry.tools.map(\.name))
+    // Preserve the measured text-envelope guide while native mode is gated off.
     static let toolGuide = """
     Native results are JSON ToolOutcome objects: status (success/partial/refused/failed), evidence, coverage, affectedIDs and userMessage. A preview is not body evidence. Honor partial coverage and never claim an action completed from a failed/refused outcome.
     Additional native tools (mail tools respect the selected account scope):

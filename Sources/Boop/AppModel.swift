@@ -4297,7 +4297,7 @@ extension AppModel {
         For scheduling requests, call prepare_schedule immediately with known details so the native picker opens.
         For bulk moves/deletes, call prepare_move_plan then execute_move_plan (moves to Trash, never permanently deletes).
         """
-        let toolSection = """
+        let legacyToolSection = """
         Tools:
         \(AssistantCapabilities.toolGuide)
         - list_messages {"folder":"inbox|drafts|sent|archive|junk|trash", "smart_label":"optional", "account":"optional", "limit":20}
@@ -4308,6 +4308,9 @@ extension AppModel {
         - draft_reply {"id":"...","body":"..."}, send_reply {"id":"...","body":"..."}, compose_draft {"account":"...","to":"...","subject":"...","body":"..."}, prepare_schedule {"account":"...","to":"...","subject":"...","body":"...","minutes_from_now":60}
         - move_message {"id":"...","to":"archive|junk|trash"}, mark_read {"id":"...","read":true}, set_follow_up_reminder {"id":"...","days":3}
         """
+        let toolSection = UserDefaults.standard.bool(forKey:"ackmail.aiNativeTools")
+            ? "Every mutation needs fresh native approval. Native schemas do not grant permission. Queued and prepared actions are not delivered.\n" + AssistantToolRegistry.tools.map(\.guide).joined(separator:"\n")
+            : legacyToolSection
         let systemPrefix = systemCore + "\n\n" + toolSection
 
         let transcriptJoined = transcript.joined(separator: "\n")

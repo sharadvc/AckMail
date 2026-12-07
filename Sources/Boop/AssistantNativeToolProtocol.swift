@@ -86,8 +86,9 @@ enum AssistantNativeToolProtocol {
                       let object = try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any] else { throw ProtocolError.invalidCall }
                 args = object
             } else {
-                guard let object = item[provider == .anthropic ? "input" : "args"] as? [String:Any] else { throw ProtocolError.invalidCall }
-                args = object
+                if let object = item[provider == .anthropic ? "input" : "args"] as? [String:Any] { args = object }
+                else if provider == .gemini, item["args"] == nil { args = [:] }
+                else { throw ProtocolError.invalidCall }
             }
             guard validate(name,args) else { throw ProtocolError.invalidCall }
             calls.append(Call(id:id,providerID:providerID,name:name,arguments:args))

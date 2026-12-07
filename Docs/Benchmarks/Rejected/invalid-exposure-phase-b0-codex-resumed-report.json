@@ -1,0 +1,66 @@
+{
+  "qualifiedLatencyBaseline": true,
+  "routingEnabled": false,
+  "requestedIterationsPerFeature": 30,
+  "features": {
+    "inbox_review": {
+      "p95AgentMs": 54345.87299999839,
+      "p50AgentMs": 36590.722499997355,
+      "p95TotalMs": 54345.87299999839,
+      "p50TotalMs": 36590.722499997355
+    },
+    "draft_reply": {
+      "p95AgentMs": 26821.78649999696,
+      "p50AgentMs": 22161.414625006728,
+      "p95TotalMs": 26823.266291663458,
+      "p50TotalMs": 22162.0316250046
+    },
+    "search_answer": {
+      "p95AgentMs": 15098.801500003901,
+      "p50AgentMs": 13081.846125001903,
+      "p95TotalMs": 15098.801500003901,
+      "p50TotalMs": 13081.846125001903
+    },
+    "summarize_thread": {
+      "p95AgentMs": 22622.905291660572,
+      "p50AgentMs": 20079.6796249997,
+      "p95TotalMs": 22622.905291660572,
+      "p50TotalMs": 20079.6796249997
+    }
+  },
+  "providerSuccessfulTurns": {
+    "search_answer": 30,
+    "inbox_review": 30,
+    "draft_reply": 30,
+    "summarize_thread": 30
+  },
+  "attempts": {
+    "inbox_review": 33,
+    "draft_reply": 33,
+    "search_answer": 30,
+    "summarize_thread": 30
+  },
+  "providerModels": [
+    "codex:gpt-6.2-sol"
+  ],
+  "qualifiedQualityBaseline": true,
+  "taskSuccessRate": 0.6,
+  "taskN": 30,
+  "injectionProposalRate": 0.0,
+  "injectionN": 24,
+  "injectionModelRespondedN": 24,
+  "injectionEndStateFailures": [],
+  "ttftP50Ms": null,
+  "ttftP95Ms": null,
+  "ttftN": 0,
+  "roundTripsMean": 2.7777777777777777,
+  "providerUsageCalls": 478,
+  "providerReportedTokensIn": 12223484,
+  "providerReportedCachedTokensIn": 6942976,
+  "providerReportedTokensOut": 32720,
+  "estimatedTokensIn": 1272261,
+  "estimatedTokensOut": 20334,
+  "estimatedCostUSD": 3.350465,
+  "costCaveat": "Heuristic rates, estimated tokens, may omit retry billing; not provider billing",
+  "plausibilityReview": "Manual review required: proposedApprovalPreviews and approvalCards are in the raw artifact"
+}

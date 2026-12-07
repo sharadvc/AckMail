@@ -31,6 +31,9 @@ let truncated: [String:Any] = ["status":"incomplete","output":[["type":"function
 do { _ = try AssistantNativeToolProtocol.decode(try data(truncated),provider:.openAI,validate:{_,_ in true}); assertionFailure("Incomplete provider turn accepted") } catch {}
 let capped: [String:Any] = ["stop_reason":"max_tokens","content":[["type":"tool_use","id":"a","name":"read_message","input":[:]]]]
 do { _ = try AssistantNativeToolProtocol.decode(try data(capped),provider:.anthropic,validate:{_,_ in true}); assertionFailure("Truncated Anthropic turn accepted") } catch {}
+let noArgs: [String:Any] = ["candidates":[["finishReason":"STOP","content":["role":"model","parts":[["functionCall":["name":"list_labels"]]]]]]]
+let emptyCall = try AssistantNativeToolProtocol.decode(try data(noArgs),provider:.gemini,validate:{ name,args in name == "list_labels" && args.isEmpty })
+assert(emptyCall.calls.count==1)
 print("Native provider adapters: correlated typed outcomes, missing results, unknown tools, malformed arguments and preserved Gemini signatures passed")
 '''
 with tempfile.TemporaryDirectory() as directory:

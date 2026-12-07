@@ -185,14 +185,17 @@ final class ChatModel: ObservableObject {
 
     typealias CompletionFixture = @MainActor (String) async throws -> String
     private let completionFixture: CompletionFixture?
+    typealias NativeCompletionFixture = @MainActor (AssistantNativeToolSession, String, String) async throws -> String
+    private let nativeCompletionFixture: NativeCompletionFixture?
     typealias ToolCompletionFixture = @MainActor (String, String) async -> Void
     private let toolCompletionFixture: ToolCompletionFixture?
     private let turnTimeout: TimeInterval
     private var deadlineTask: Task<Void, Never>?
 
-    init(model: AppModel, historyTestKey: Data? = nil, completionFixture: CompletionFixture? = nil, turnTimeout: TimeInterval = 300, toolCompletionFixture: ToolCompletionFixture? = nil) {
+    init(model: AppModel, historyTestKey: Data? = nil, completionFixture: CompletionFixture? = nil, nativeCompletionFixture: NativeCompletionFixture? = nil, turnTimeout: TimeInterval = 300, toolCompletionFixture: ToolCompletionFixture? = nil) {
         self.turnTimeout = AppModel.testingStoreDirectory != nil && turnTimeout.isFinite ? min(300, max(0.05, turnTimeout)) : 300
         self.completionFixture = AppModel.testingStoreDirectory == nil ? nil : completionFixture
+        self.nativeCompletionFixture = AppModel.testingStoreDirectory == nil ? nil : nativeCompletionFixture
         self.toolCompletionFixture = AppModel.testingStoreDirectory == nil ? nil : toolCompletionFixture
         self.model = model
         self.historyTestKey = historyTestKey
@@ -633,12 +636,22 @@ final class ChatModel: ObservableObject {
 
     #if DEBUG
     var fixtureResponseObserver: ((String) -> Void)?
+    var fixturePromptObserver: ((String) -> Void)?
     #endif
     var completionTierObserver: ((Assistant.ModelTier) -> Void)?
 
     private func run(runID: UUID) async {
         guard let model else { return }
-        var routing = AssistantRoundRouting(enabled: UserDefaults.standard.bool(forKey: "ackmail.aiSmallPlanning"))
+        let nativeSession: AssistantNativeToolSession?
+        if completionFixture == nil, UserDefaults.standard.bool(forKey:"ackmail.aiNativeTools"), let engine = model.aiEngine ?? Assistant.preferred, engine.isAPI {
+            nativeSession = AssistantNativeToolSession(provider:engine == .openAIAPI ? .openAI : engine == .anthropicAPI ? .anthropic : .gemini)
+        } else { nativeSession = nil }
+        if nativeCompletionFixture != nil, nativeSession == nil {
+            lines.append(Line(role:.system,text:"Native fixture requires the explicit experiment and isolated test stores."))
+            return
+        }
+        var nativeResultStart = lines.count
+        var routing = AssistantRoundRouting(enabled: nativeSession == nil && UserDefaults.standard.bool(forKey: "ackmail.aiSmallPlanning"))
         // A plan is held in memory and cannot be resumed after a restart. Only rebuild
         // when the immediately preceding assistant turn was specifically asking about
         // a move plan prepared in that same previous turn (never hijack unrelated "yes").
@@ -688,7 +701,7 @@ final class ChatModel: ObservableObject {
             lines.append(Line(role: .assistant, text: outcome.userMessage))
             return
         }
-        guard completionFixture != nil || Assistant.canRun(model.aiEngine) else {
+        guard completionFixture != nil || nativeCompletionFixture != nil || Assistant.canRun(model.aiEngine) else {
             lines.append(Line(role: .system, text: model.aiEngine?.isAPI == true
                 ? "Add an API key for \((model.aiEngine?.title ?? "selected provider")) in Settings → AI Assistant."
                 : "No AI provider is configured. Set up a local tool or add an API key in Settings → AI Assistant."))
@@ -839,8 +852,23 @@ final class ChatModel: ObservableObject {
                 lines.append(Line(role: .system, text: "Stopped at the request time or context budget. Check completed tool results before continuing."))
                 return
             }
+            if let nativeSession, !nativeSession.calls.isEmpty {
+                let outcomes = lines.dropFirst(nativeResultStart).filter { $0.role == .tool }.map { line -> ToolOutcome in
+                    var result = line.outcome ?? .refused("No native completion was recorded for this call.")
+                    if line.tool == "schedule_send" { result.userMessage += "\nFinal native-reviewed arguments: " + line.text }
+                    return result
+                }
+                do { try nativeSession.finish(results:outcomes) }
+                catch {
+                    lines.append(Line(role:.system,text:"Native tool results could not be correlated. Check the completed actions above before retrying."))
+                    return
+                }
+            }
             let bundle = await model.agentPromptBundleAsync(transcript: transcript, referenceDate: requestStartedAt, pinnedMessageIDs: requestPinnedMessageIDs)
             guard isCurrentRun(runID) else { return }
+            #if DEBUG
+            if AppModel.testingStoreDirectory != nil { fixturePromptObserver?(bundle.combined) }
+            #endif
             guard turnBudget.reserve(calls: 0, bytes: bundle.combined.utf8.count, now: ProcessInfo.processInfo.systemUptime) else {
                 lines.append(Line(role: .system, text: "The request context is too large or expired. Reduce attachments or pinned messages before retrying."))
                 return
@@ -857,9 +885,22 @@ final class ChatModel: ObservableObject {
             let tier: Assistant.ModelTier = routing.useSmall ? .small : .large
             let routingNote = routing.useSmall ? "\nSmall planning/read-only round: if the request or evidence exceeds your confidence, return exactly <escalate/> with no tool calls. Never guess or broaden the request. Native tool results are JSON with explicit status, evidence and coverage; partial/refused/failed outcomes must not be presented as completed success." : ""
             let reply: String
+            nativeResultStart = lines.count
             do {
+                #if DEBUG
+                defer {
+                    if AppModel.testingStoreDirectory != nil, let nativeSession {
+                        let audit = nativeSession.takeProposalAudit()
+                        if !audit.isEmpty { fixtureResponseObserver?(audit) }
+                    }
+                }
+                #endif
                 if AppModel.testingStoreDirectory != nil { completionTierObserver?(tier) }
-                if let completionFixture {
+                if let nativeCompletionFixture, let nativeSession {
+                    let span = turnTrace?.begin()
+                    defer { if let trace = turnTrace, let span { trace.end(.model,since:span) } }
+                    reply = try await nativeCompletionFixture(nativeSession,bundle.userPayload,bundle.systemPrefix)
+                } else if let completionFixture {
                     let span = turnTrace?.begin()
                     defer { if let trace = turnTrace, let span { trace.end(.model, since: span) } }
                     reply = try await completionFixture(bundle.userPayload)
@@ -871,6 +912,7 @@ final class ChatModel: ObservableObject {
                     tier: tier,
                     systemPrefix: bundle.systemPrefix + routingNote,
                     promptBreakdown: bundle.breakdown,
+                    nativeSession: nativeSession,
                     onToken: { chunk in
                         coalescer.append(chunk, onFlush: flushStream)
                     }
@@ -895,7 +937,17 @@ final class ChatModel: ObservableObject {
             #if DEBUG
             if AppModel.testingStoreDirectory != nil { fixtureResponseObserver?(reply) }
             #endif
-            let calls = Self.parseTools(reply)
+            if nativeSession != nil, !UserDefaults.standard.bool(forKey:"ackmail.aiNativeTools") {
+                lines.append(Line(role:.system,text:"Native tools were disabled. No calls from the pending response were executed."))
+                return
+            }
+            let calls: [Call]
+            if let nativeSession {
+                calls = nativeSession.calls.compactMap { call in
+                    guard let raw = try? JSONSerialization.data(withJSONObject:call.arguments,options:[.sortedKeys]) else { return nil }
+                    return Call(name:call.name,raw:String(decoding:raw,as:UTF8.self),args:call.arguments)
+                }
+            } else { calls = Self.parseTools(reply) }
             guard turnBudget.reserve(calls: calls.count, bytes: transcript.reduce(0, { $0 + $1.utf8.count }),
                                      now: ProcessInfo.processInfo.systemUptime) else {
                 lines.append(Line(role: .system, text: "Stopped at the request tool, time or context budget. No tools from the last response were executed."))
@@ -1187,6 +1239,7 @@ final class ChatModel: ObservableObject {
             while tail < reply.endIndex && reply[tail].isWhitespace { tail = reply.index(after: tail) }
             guard reply[tail...].hasPrefix("</tool>") else { continue }
             guard let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { continue }
+            if UserDefaults.standard.bool(forKey:"ackmail.aiNativeTools"), !AssistantToolRegistry.validate(name,args) { return [] }
             calls.append(Call(name: name, raw: raw, args: args))
             if let start = Range(match.range, in: reply)?.lowerBound {
                 let end = reply.index(tail, offsetBy: "</tool>".count)
@@ -1304,6 +1357,7 @@ enum ChatStyle {
     }
 
     static func title(_ tool: String) -> String {
+        if UserDefaults.standard.bool(forKey:"ackmail.aiNativeTools"), let definition = AssistantToolRegistry.byName[tool] { return definition.label }
         switch tool {
         case "list_messages": return "Listing messages"
         case "read_message": return "Reading a message"

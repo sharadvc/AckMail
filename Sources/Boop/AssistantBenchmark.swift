@@ -100,7 +100,7 @@ import Foundation
                 model.lastOpenedMessageID = seed.id
                 model.detail = .message(seed.id)
                 if feature == "draft_reply" { model.draft = Draft() }
-                try OfflineBodyStore.remove(accountID: account.id)
+                try OfflineBodyStore.invalidate(messageIDs:Set(messages.map(\.id)),accountID:account.id)
                 let script = AssistantWorkflowVerification.Script([call, "Fixture synthesis complete."])
                 script.delayNanoseconds = 5_000_000
                 let started = Date()

@@ -755,6 +755,7 @@ struct SettingsView: View {
 private struct AssistantSettingsView: View {
     @ObservedObject var model: AppModel
     @AppStorage("ackmail.aiSmallPlanning") private var smallPlanning = false
+    @AppStorage("ackmail.aiNativeTools") private var nativeTools = false
     @State private var smallModels = UserDefaults.standard.dictionary(forKey: "aiSmallModels") as? [String: String] ?? [:]
     @State private var testing = false
     @State private var testResult = ""
@@ -797,6 +798,8 @@ private struct AssistantSettingsView: View {
             }
 
             SettingsCard(title: "Model Routing", subtitle: "Optional small-model planning; real-provider answer quality is not yet benchmarked. Native approvals still apply.") {
+                SettingsToggleRow(title: "Native API tools (experimental)", subtitle: "Off by default. Uses provider-native schemas for API engines and registry validation for CLI tools. API mode uses the selected large model without token streaming; small-model planning is suspended. Quality and latency are not certified.", isOn: $nativeTools)
+                    .onChange(of:nativeTools) { _, enabled in if !enabled { model.chat.stop() } }
                 SettingsToggleRow(title: "Use a small model for planning and read-only rounds", subtitle: "Escalates to the selected large model on malformed tool output or an explicit confidence fallback. Off by default.", isOn: $smallPlanning)
                 if smallPlanning, let engine = model.aiEngine ?? Assistant.preferred {
                     TextField("Small model ID (optional)", text: Binding(

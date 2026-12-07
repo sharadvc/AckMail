@@ -1,5 +1,5 @@
 from pathlib import Path
-import subprocess,tempfile,re
+import subprocess,tempfile,re,json
 root=Path(__file__).resolve().parents[1]
 p=root/'Sources/Boop/AssistantToolRegistry.swift'
 assert p.exists(), 'Missing single tool registry'
@@ -23,9 +23,9 @@ assert(expected == Set(AssistantToolRegistry.tools.map(\.name)))
 print("Tool registry: complete inventory, generated provider schemas/labels/guide, required fields, strict numeric and unknown-field validation passed")
 '''
 # Compare the current execution inventory; no new permissions may appear.
-s=(root/'Sources/Boop/AssistantCapabilities.swift').read_text().split('static let toolGuide')[0]
-names=set(re.findall(r'"([a-z_]+)"',s))
+names=set(json.loads((root/'Tests/Fixtures/ackai_tool_inventory.json').read_text()))
 checks=checks.replace('EXPECTED','['+','.join('"'+x+'"' for x in sorted(names))+']')
+checks += '\nassert(Dictionary(uniqueKeysWithValues:AssistantToolRegistry.tools.map { ($0.name,$0.safety.rawValue) }) == [' + ','.join(json.dumps(k)+':'+json.dumps(v) for k,v in sorted(json.loads((root/'Tests/Fixtures/ackai_tool_inventory.json').read_text()).items())) + '])\n'
 with tempfile.TemporaryDirectory() as directory:
  path=Path(directory)/'main.swift'
  path.write_text(p.read_text()+'\n'+(root/'Sources/Boop/AssistantNativeToolProtocol.swift').read_text()+'\n'+(root/'Sources/Boop/ToolOutcome.swift').read_text()+'\n'+checks)
