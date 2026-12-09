@@ -1515,9 +1515,23 @@ enum ChatStyle {
         return ""
     }
 
-    /// Markdown to styled text. Falls back to plain text if the markdown does not parse.
+    /// Markdown to styled text. Strips unsafe URL schemes from model output (OWASP LLM05).
     static func markdown(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+        guard var parsed = try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            return AttributedString(s)
+        }
+        for run in parsed.runs {
+            if let url = run.link {
+                let scheme = url.scheme?.lowercased() ?? ""
+                let safe = (scheme == "https" || scheme == "http")
+                    && (url.host?.isEmpty == false)
+                    && url.user == nil && url.password == nil
+                if !safe {
+                    parsed[run.range].link = nil
+                }
+            }
+        }
+        return parsed
     }
 
     /// Structured block representation for scannable AI summaries and chat responses.
@@ -2388,6 +2402,25 @@ struct ChatView: View {
                     .allowsHitTesting(false)
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            let scheme = url.scheme?.lowercased() ?? ""
+            guard (scheme == "https" || scheme == "http"),
+                  let host = url.host, !host.isEmpty,
+                  url.user == nil, url.password == nil,
+                  let destination = MailLinkPrivacy.cleaned(url) else { return .handled }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Open link from AckAI?"
+            alert.informativeText = "Links in AI responses can come from untrusted emails. Verify the destination before opening.\n\nDestination: \(host)"
+            alert.addButton(withTitle: "Open Link")
+            alert.addButton(withTitle: "Cancel")
+            alert.buttons[0].keyEquivalent = ""
+            alert.buttons[1].keyEquivalent = "\r"
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(destination)
+            }
+            return .handled
+        })
         .onAppear { focused = true; chat.refreshReceiptRecovery() }
         .onChange(of: chat.selectedAccountIDs) { _, _ in chat.refreshReceiptRecovery() }
         .onChange(of: model.accounts.map(\.id)) { _, _ in chat.refreshReceiptRecovery() }

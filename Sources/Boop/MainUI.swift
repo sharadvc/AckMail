@@ -3482,12 +3482,17 @@ struct ReaderPane: View {
             components = copy
         }
         let safeURL = components?.url ?? url
+        guard let scheme = safeURL.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+              let host = safeURL.host, !host.isEmpty,
+              safeURL.user == nil, safeURL.password == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Open this sign-in link?"
-        alert.informativeText = "Sign-in links can grant access to your account. Only continue if you trust the sender.\n\nDestination: \(safeURL.host ?? "Unknown site")"
+        alert.informativeText = "Sign-in links can grant access to your account. Only continue if you trust the sender.\n\nDestination: \(host)"
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Open Link")
         alert.addButton(withTitle: "Cancel")
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
         alert.beginSheetModal(for: window) { response in
             if response == .alertFirstButtonReturn { NSWorkspace.shared.open(safeURL) }
         }

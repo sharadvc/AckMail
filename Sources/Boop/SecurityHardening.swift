@@ -259,6 +259,13 @@ enum SecurityHardeningTests {
             throw MailError("Attachment filename sanitization or executable policy failed: \(cleanName)")
         }
 
+        // LLM05: AI markdown output must strip non-HTTP(S) and userinfo URL schemes
+        let hostileMD = ChatStyle.markdown("[Run](file:///System/Applications/Calculator.app) [SSH](ssh://evil.test) [Cred](https://user:pass@evil.test/x) [Safe](https://example.com/docs)")
+        let extractedLinks = hostileMD.runs.compactMap(\.link).map(\.absoluteString)
+        guard extractedLinks == ["https://example.com/docs"] else {
+            throw MailError("AI markdown allowed unsafe link schemes: \(extractedLinks)")
+        }
+
         // 2. AES-GCM encryption at rest + plaintext migration
         let testKey = Data((0..<32).map { UInt8($0) })
         let plain = Data("{\"conversations\":[]}".utf8)

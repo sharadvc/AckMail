@@ -93,7 +93,21 @@ struct HTMLView: NSViewRepresentable {
             if a.navigationType == .linkActivated, let url = a.request.url {
                 decisionHandler(.cancel)
                 if url.scheme?.lowercased() == "mailto" {
-                    NSWorkspace.shared.open(url)
+                    guard url.absoluteString.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                          let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                          !comps.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          let window = w.window else { return }
+                    let alert = NSAlert()
+                    alert.alertStyle = .informational
+                    alert.messageText = "Open email link?"
+                    alert.informativeText = "Recipient: \(comps.path)"
+                    alert.addButton(withTitle: "Open Mail Link")
+                    alert.addButton(withTitle: "Cancel")
+                    alert.buttons[0].keyEquivalent = ""
+                    alert.buttons[1].keyEquivalent = "\r"
+                    alert.beginSheetModal(for: window) { response in
+                        if response == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
+                    }
                     return
                 }
                 guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),

@@ -1759,6 +1759,25 @@ final class AppModel: ObservableObject {
             LocalSearchIndex.shared.deleteAccountAsync(accountID: a.id)
         }
         saveSnoozed(snoozed.filter { $0.value.message.accountID != a.id })
+        let remainingReminders = followUpReminders.filter { $0.message.accountID != a.id }
+        if remainingReminders.count != followUpReminders.count {
+            do {
+                try PrivateFileStore.writeAtomically(JSONEncoder().encode(remainingReminders), to: Self.followUpURL)
+                followUpReminders = remainingReminders
+            } catch {
+                surfaceStorageFailure(StorageFailure(.mailOrganization, error: error))
+            }
+        }
+        recentArrivals.removeAll { $0.hasPrefix(accountMessagePrefix) }
+        if draft.accountID == a.id {
+            draft = Draft()
+        }
+        for key in ["mcpAllowedAccounts", "aiAllowedAccounts"] {
+            if let saved = UserDefaults.standard.stringArray(forKey: key) {
+                let filtered = saved.filter { $0 != a.id.uuidString }
+                if filtered.count != saved.count { UserDefaults.standard.set(filtered, forKey: key) }
+            }
+        }
         syncedInboxes.remove(a.id)
         unseen[a.id] = nil; errors[a.id] = nil; folders[a.id] = nil
         if filter == a.id { filter = nil }
