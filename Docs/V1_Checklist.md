@@ -31,10 +31,10 @@ Target build 6. Phase 0b is closed and Phase 1 is approved. Resume at the next u
 
 Start only after all Tier 1 items are committed.
 
-- [ ] Recipient autocomplete
-- [ ] Notification Center delivery
-- [ ] Accessibility label pass
-- [ ] Sync empty/loading/error states
+- [x] Recipient autocomplete — live background-indexed directory (`recipientSuggestions`) wired to ComposeView `To`, `Cc`, and `Bcc`; `Tests/ackai_agentic_and_tier2_test.py`
+- [x] Notification Center delivery — `MailNotificationCenter` (`UNUserNotificationCenterDelegate`) with `.app` bundle guard, opt-in toggle in Settings → Notch & Alerts, and click-to-open exact message; `Tests/ackai_agentic_and_tier2_test.py`
+- [x] Accessibility label pass — added missing `.accessibilityLabel(...)` across icon-only controls in `MainUI.swift`, `Views.swift`, `MenuPopover.swift`, `CalendarView.swift`, `Notch.swift`, `SubscriptionsView.swift`, and typed AckAI tool-card status indicators
+- [x] Sync empty/loading/error states — descriptive loading status, offline view, and actionable error state with 1-click Retry Sync in `ListColumn.emptyState`; `Tests/ackai_agentic_and_tier2_test.py`
 
 ## Verification ledger
 

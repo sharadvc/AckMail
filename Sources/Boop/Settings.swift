@@ -308,6 +308,8 @@ struct SettingsView: View {
     @State private var signatureAccountID = "default"
     @AppStorage("notchQuickReply") private var notchQuickReply = true
     @AppStorage("autoArchiveVerificationCodes") private var autoArchiveVerificationCodes = true
+    @AppStorage("osNotificationsEnabled") private var osNotificationsEnabled = false
+    @State private var osNotificationStatus: String?
     @AppStorage("ackmail.translationTerms") private var translationTerms = ""
     @AppStorage("ackmail.undoSendSeconds") private var undoSendSeconds = 10
     @AppStorage("ackmail.requestReadReceipts") private var requestReadReceipts = false
@@ -725,6 +727,42 @@ struct SettingsView: View {
                 Button("Show test notification") { model.onTestNotch?() }
                     .buttonStyle(.bordered)
                     .disabled(!model.notchEnabled)
+            }
+
+            SettingsCard(title: "macOS Notification Center") {
+                SettingsToggleRow(
+                    title: "Deliver alerts to macOS Notification Center",
+                    subtitle: "Uses your filters above and opens the message when clicked.",
+                    isOn: $osNotificationsEnabled
+                )
+                .onChange(of: osNotificationsEnabled) { _, enabled in
+                    guard enabled else { osNotificationStatus = nil; return }
+                    Task { @MainActor in
+                        let granted = await MailNotificationCenter.shared.requestAuthorization()
+                        if !granted {
+                            osNotificationStatus = "Allow AckMail in macOS System Settings → Notifications."
+                        } else {
+                            osNotificationStatus = "macOS Notification Center alerts enabled."
+                        }
+                    }
+                }
+                SettingsDivider()
+                HStack {
+                    Button("Send test OS alert") {
+                        Task { @MainActor in
+                            osNotificationStatus = await MailNotificationCenter.shared.deliverTestAlert()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!osNotificationsEnabled)
+                    Spacer()
+                    if let osNotificationStatus {
+                        Text(osNotificationStatus)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(2)
+                    }
+                }
             }
         }
     }

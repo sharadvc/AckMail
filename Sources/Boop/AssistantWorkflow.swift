@@ -23,17 +23,34 @@ struct AssistantScheduleRequest: Identifiable {
     let id = UUID()
     var accountID: UUID?
     var to: String
+    var cc: String = ""
+    var bcc: String = ""
     var subject: String
     var body: String
     var sendAt: Date
     let scope: AssistantAccountScope
     var requestedTime: Bool
 
+    private static func validateRecipientList(_ raw: String, allowEmpty: Bool) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return allowEmpty ? nil : "Enter valid recipient addresses." }
+        guard !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            return "Recipient addresses cannot contain line breaks."
+        }
+        let recipients = raw.split(whereSeparator: { ",;".contains($0) })
+            .map { MIME.parseAddress(String($0)).addr }
+            .filter { !$0.isEmpty }
+        guard !recipients.isEmpty, recipients.count <= 100, recipients.allSatisfy({ MIME.emailAddresses($0) == [$0] }) else {
+            return "Enter valid recipient addresses."
+        }
+        return nil
+    }
+
     func validation(accounts: [Account], now: Date = Date()) -> String? {
         guard let accountID, scope.allows(accountID), accounts.contains(where: { $0.id == accountID }) else { return "Choose a connected sending account." }
-        guard !to.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return "Recipient addresses cannot contain line breaks." }
-        let recipients = to.split(whereSeparator: { ",;".contains($0) }).map { MIME.parseAddress(String($0)).addr }
-        guard !recipients.isEmpty, recipients.count <= 100, recipients.allSatisfy({ MIME.emailAddresses($0) == [$0] }) else { return "Enter valid recipient addresses." }
+        if let err = Self.validateRecipientList(to, allowEmpty: false) { return err }
+        if let err = Self.validateRecipientList(cc, allowEmpty: true) { return err }
+        if let err = Self.validateRecipientList(bcc, allowEmpty: true) { return err }
         guard !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, subject.count <= 200,
               !subject.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return "Add a subject of up to 200 characters." }
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.count <= 50_000 else { return "Add a message of up to 50,000 characters." }
@@ -42,7 +59,12 @@ struct AssistantScheduleRequest: Identifiable {
     }
     func arguments(accounts: [Account]) -> [String: Any]? {
         guard validation(accounts: accounts) == nil, let account = accounts.first(where: { $0.id == accountID }) else { return nil }
-        return ["account": account.email, "to": to, "subject": subject, "body": body, "scheduled_at": ISO8601DateFormatter().string(from: sendAt)]
+        var out: [String: Any] = ["account": account.email, "to": to, "subject": subject, "body": body, "scheduled_at": ISO8601DateFormatter().string(from: sendAt)]
+        let cleanCC = cc.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBCC = bcc.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanCC.isEmpty { out["cc"] = cleanCC }
+        if !cleanBCC.isEmpty { out["bcc"] = cleanBCC }
+        return out
     }
 }
 
@@ -158,8 +180,16 @@ struct AssistantScheduleForm: View {
                         }
                         if request.to.isEmpty || editing {
                             LabeledContent("To") { TextField("Recipient email", text: $request.to).textContentType(.emailAddress) }
+                            LabeledContent("Cc") { TextField("Optional", text: $request.cc).textContentType(.emailAddress) }
+                            LabeledContent("Bcc") { TextField("Optional", text: $request.bcc).textContentType(.emailAddress) }
                         } else {
                             Label(request.to, systemImage: "arrow.up.right").font(.system(size: 12, weight: .medium)).textSelection(.enabled)
+                            if !request.cc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Label("Cc: \(request.cc)", systemImage: "person.2").font(.system(size: 11.5)).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                            }
+                            if !request.bcc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Label("Bcc: \(request.bcc)", systemImage: "eye.slash").font(.system(size: 11.5)).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                            }
                         }
                         Divider()
                         if editing {

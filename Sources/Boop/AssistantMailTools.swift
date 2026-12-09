@@ -12,6 +12,40 @@ extension AppModel {
         if name == "respond_to_invitation", let event = agentCalendarEvents[id], agentAccountScope("").accounts.contains(where: { $0.id == event.message.accountID }) {
             return "Send calendar RSVP: \(args["status"] as? String ?? "")\n\(event.title) · \(event.start.formatted())\nOrganizer: \(event.organizerLine ?? "unknown")\nFrom: \(account(event.message.accountID)?.email ?? "removed")"
         }
+        if name == "send_email" || name == "compose_draft" {
+            let acc = args["account"] as? String ?? ""
+            let to = args["to"] as? String ?? ""
+            let cc = (args["cc"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bcc = (args["bcc"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subject = args["subject"] as? String ?? ""
+            let body = args["body"] as? String ?? ""
+            var lines = [
+                name == "send_email" ? "Send email" : "Open draft in composer",
+                "From: \(acc.isEmpty ? "default account" : acc)",
+                "To: \(to)"
+            ]
+            if !cc.isEmpty { lines.append("Cc: \(cc)") }
+            if !bcc.isEmpty { lines.append("Bcc: \(bcc)") }
+            lines.append("Subject: \(subject)")
+            lines.append("")
+            lines.append(body)
+            return lines.joined(separator: "\n")
+        }
+        if name == "draft_reply" {
+            let replyAll = (args["reply_all"] as? Bool) == true
+            var lines = [
+                replyAll ? "Prepare Reply All draft" : "Prepare reply draft",
+                "From: \(message.flatMap { account($0.accountID)?.email } ?? "removed")",
+                "To: \(message?.fromAddr ?? "(message unavailable)")"
+            ]
+            if replyAll, let toHeader = message?.toAddresses, !toHeader.isEmpty {
+                lines.append("Includes other recipients from: \(toHeader)")
+            }
+            lines.append("Subject: Re: \(message?.subject ?? "(message unavailable)")")
+            lines.append("")
+            lines.append(args["body"] as? String ?? "")
+            return lines.joined(separator: "\n")
+        }
         return "Approve \(name.replacingOccurrences(of: "_", with: " "))\n\(context)\n\n\(fields)\n\nThis changes mail or saved app data. Draft actions may replace the current composer draft."
     }
 
@@ -83,9 +117,9 @@ extension AppModel {
             return .success("Opened \(str("section")).")
         case "send_email":
             guard scope.accounts.count == 1, let account = scope.accounts.first else { return .refused("Choose one explicit sending account.") }
-            let request = AssistantScheduleRequest(accountID: account.id, to: str("to"), subject: str("subject"), body: str("body"), sendAt: Date().addingTimeInterval(3600), scope: AssistantAccountScope(accountID: account.id), requestedTime: true)
+            let request = AssistantScheduleRequest(accountID: account.id, to: str("to"), cc: str("cc"), bcc: str("bcc"), subject: str("subject"), body: str("body"), sendAt: Date().addingTimeInterval(3600), scope: AssistantAccountScope(accountID: account.id), requestedTime: true)
             if let error = request.validation(accounts: accounts) { return .failed("Could not queue: \(error)") }
-            var outgoing = Draft(); outgoing.accountID = account.id; outgoing.to = request.to; outgoing.subject = request.subject; outgoing.body = request.body
+            var outgoing = Draft(); outgoing.accountID = account.id; outgoing.to = request.to; outgoing.cc = request.cc; outgoing.bcc = request.bcc; outgoing.subject = request.subject; outgoing.body = request.body
             let delay = max(1, MailDeliveryPreferences.undoSeconds)
             let priorQueueIDs = Set(scheduled.map(\.id))
             if let error = enqueue(outgoing, at: Date().addingTimeInterval(TimeInterval(delay))) { return .failed("Could not queue: \(error)") }

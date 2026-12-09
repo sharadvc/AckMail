@@ -186,6 +186,13 @@ final class ChatModel: ObservableObject {
     private let historyTestKey: Data?
     private var terminationObserver: NSObjectProtocol?
     private static let approvalTools = AssistantCapabilities.critical
+    /// Reversible organization mutations eligible for consolidated single-prompt batch approval
+    /// when the model proposes multiple changes in one turn. External sends are never batched.
+    private static let batchApprovableTools: Set<String> = [
+        "mark_read", "move_message", "snooze_message", "wake_message",
+        "set_message_labels", "set_importance", "set_category",
+        "set_follow_up_reminder", "remove_follow_up_reminder"
+    ]
     private var answerOnlyRun = false
     private(set) var requestMessageIDs = Set<String>()
     private(set) var requestOpenMessageID: String?
@@ -491,7 +498,7 @@ final class ChatModel: ObservableObject {
         let explicitDate = (args["scheduled_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
         let minutes = (args["minutes_from_now"] as? NSNumber)?.doubleValue
         let relative = minutes.flatMap { $0.isFinite && $0 > 0 && $0 <= 2_628_000 ? requestStartedAt.addingTimeInterval($0 * 60) : nil }
-        let request = AssistantScheduleRequest(accountID: sender?.id, to: args["to"] as? String ?? "", subject: args["subject"] as? String ?? "", body: args["body"] as? String ?? "", sendAt: explicitDate ?? relative ?? Date().addingTimeInterval(3600), scope: scope, requestedTime: explicitDate != nil || relative != nil)
+        let request = AssistantScheduleRequest(accountID: sender?.id, to: args["to"] as? String ?? "", cc: args["cc"] as? String ?? "", bcc: args["bcc"] as? String ?? "", subject: args["subject"] as? String ?? "", body: args["body"] as? String ?? "", sendAt: explicitDate ?? relative ?? Date().addingTimeInterval(3600), scope: scope, requestedTime: explicitDate != nil || relative != nil)
         guard !Task.isCancelled, let confirmed = await askSchedule(request), !Task.isCancelled,
               let arguments = confirmed.arguments(accounts: model.accounts) else {
             return (.refused("Scheduling cancelled or invalid. No message was scheduled or sent. Do not retry without a new user request."), nil)
@@ -948,8 +955,8 @@ final class ChatModel: ObservableObject {
         }
 
         var turnBudget = AssistantTurnBudget(start: ProcessInfo.processInfo.systemUptime,
-            seconds: turnTimeout, calls: 24, bytes: 128_000)
-        for _ in 0..<12 {
+            seconds: turnTimeout, calls: 40, bytes: 192_000)
+        for _ in 0..<16 {
             if Task.isCancelled { return }
             guard turnBudget.reserve(calls: 0, bytes: transcript.reduce(0, { $0 + $1.utf8.count }),
                                      now: ProcessInfo.processInfo.systemUptime) else {
@@ -1113,39 +1120,99 @@ final class ChatModel: ObservableObject {
                 continue
             }
             transcript.append("Assistant: \(reply)")
-            // Any batch of independent read-only tools can overlap their I/O and network waits.
-            // Keep presentation and results in the model's original order.
-            if calls.count > 1 && calls.allSatisfy({ AssistantCapabilities.readOnly.contains($0.name) }) {
+            // Any batch (or leading prefix) of independent read-only tools overlaps I/O & network waits
+            // at up to 8-way concurrency while preserving the model's exact call order.
+            var results: [String] = []
+            var remainingCalls = calls
+            let readPrefixCount = calls.prefix(while: { AssistantCapabilities.readOnly.contains($0.name) }).count
+            if readPrefixCount > 1 {
+                let readBatch = Array(calls.prefix(readPrefixCount))
+                remainingCalls = Array(calls.dropFirst(readPrefixCount))
                 let firstIndex = lines.count
-                lines.append(contentsOf: calls.map { Line(role: .tool, text: $0.raw, tool: $0.name) })
-                status = calls.allSatisfy({ $0.name == "read_message" }) ? "Reading \(calls.count) messages…" : "Running \(calls.count) checks in parallel…"
-                var ordered = Array(repeating: ToolOutcome.failed("Tool did not complete."), count: calls.count)
-                for start in stride(from: 0, to: calls.count, by: 4) {
+                lines.append(contentsOf: readBatch.map { Line(role: .tool, text: $0.raw, tool: $0.name) })
+                status = readBatch.allSatisfy({ $0.name == "read_message" }) ? "Reading \(readBatch.count) messages…" : "Running \(readBatch.count) checks in parallel…"
+                var ordered = Array(repeating: ToolOutcome.failed("Tool did not complete."), count: readBatch.count)
+                for start in stride(from: 0, to: readBatch.count, by: 8) {
                     if Task.isCancelled { return }
                     await withTaskGroup(of: (Int, ToolOutcome).self) { group in
-                        for index in start..<min(start + 4, calls.count) {
-                            let call = calls[index]
+                        for index in start..<min(start + 8, readBatch.count) {
+                            let call = readBatch[index]
                             group.addTask { (index, await model.agentRun(call.name, call.args)) }
                         }
                         for await (index, result) in group { ordered[index] = result }
                     }
                 }
-                guard isCurrentRun(runID), firstIndex + calls.count <= lines.count else { return }
+                guard isCurrentRun(runID), firstIndex + readBatch.count <= lines.count else { return }
                 var updatedLines = lines
                 for (index, result) in ordered.enumerated() {
                     updatedLines[firstIndex + index].result = result.userMessage
                     updatedLines[firstIndex + index].outcome = result
-                    recordUntrustedOutput(calls[index].name)
+                    recordUntrustedOutput(readBatch[index].name)
                     for id in result.bodyEvidenceIDs where !sources.contains(id) { sources.append(id) }
+                    results.append("Tool result for \(readBatch[index].name):\n\(result.modelText)")
                 }
                 lines = updatedLines
-                let labeled = zip(calls, ordered).map { "Tool result for \($0.name):\n\($1.modelText)" }.joined(separator: "\n\n")
-                transcript.append(labeled)
+                if remainingCalls.isEmpty {
+                    transcript.append(results.joined(separator: "\n\n"))
+                    continue
+                }
+            }
+            // Consolidated single-prompt native approval for multi-item safe organization batches.
+            // Every exact action & target is listed in one approval sheet; external sends stay individual.
+            if remainingCalls.count > 1 && remainingCalls.allSatisfy({ Self.batchApprovableTools.contains($0.name) }) {
+                var batchEntries: [(call: Call, toolIndex: Int, description: String)] = []
+                for call in remainingCalls {
+                    lines.append(Line(role: .tool, text: call.raw, tool: call.name))
+                    let toolIndex = lines.count - 1
+                    guard let key = AssistantCapabilities.key(call.name, call.args), reviewedActions.insert(key).inserted else {
+                        let duplicate = "This action was already reviewed in this turn. It was not repeated. Wait for a new user request."
+                        lines[toolIndex].result = duplicate
+                        lines[toolIndex].outcome = .refused(duplicate)
+                        results.append("Tool result for \(call.name):\n\(ToolOutcome.refused(duplicate).modelText)")
+                        continue
+                    }
+                    batchEntries.append((call, toolIndex, model.agentActionDescription(call.name, call.args)))
+                }
+                if !batchEntries.isEmpty {
+                    status = "Waiting for your approval…"
+                    let combined = batchEntries.count == 1
+                        ? batchEntries[0].description
+                        : "Approve all \(batchEntries.count) actions:\n\n" + batchEntries.enumerated().map { idx, entry in
+                            "\(idx + 1). \(entry.description)"
+                        }.joined(separator: "\n\n")
+                    let approved = await askApproval(combined)
+                    guard isCurrentRun(runID) else { return }
+                    if approved {
+                        for (idx, entry) in batchEntries.enumerated() {
+                            if Task.isCancelled { return }
+                            status = batchEntries.count > 1 ? "Applying action \(idx + 1) of \(batchEntries.count)…" : "Working…"
+                            let result = await model.agentRun(
+                                entry.call.name,
+                                entry.call.args,
+                                approval: model.makeAgentApproval(entry.call.name, entry.call.args, context: entry.description)
+                            ) { [weak self] progress in
+                                guard let self, self.activeRunID == runID, !self.isStopping else { return }
+                                self.status = progress
+                            }
+                            guard await recordCompletedTool(entry.call.name, result: result, index: entry.toolIndex, runID: runID) else { return }
+                            for id in result.bodyEvidenceIDs where !sources.contains(id) { sources.append(id) }
+                            results.append("Tool result for \(entry.call.name):\n\(result.modelText)")
+                        }
+                    } else {
+                        let refusal = ToolOutcome.refused("The user declined these actions. No further tools will run for this request.")
+                        for entry in batchEntries where lines.indices.contains(entry.toolIndex) {
+                            lines[entry.toolIndex].outcome = refusal
+                            lines[entry.toolIndex].result = refusal.userMessage
+                        }
+                        lines.append(Line(role: .assistant, text: "Action declined. Earlier completed actions remain unchanged."))
+                        return
+                    }
+                }
+                transcript.append(results.joined(separator: "\n\n"))
                 continue
             }
-            // Several tool calls in one reply run in order, so one model round trip can do a batch of work.
-            var results: [String] = []
-            for call in calls {
+            // Remaining tool calls in one reply run in order, so one model round trip can do a batch of work.
+            for call in remainingCalls {
                 lines.append(Line(role: .tool, text: call.raw, tool: call.name))
                 let toolIndex = lines.count - 1
                 let actionArgs = call.args
@@ -3161,9 +3228,33 @@ struct ChatView: View {
                 }
                 Spacer()
                 if line.result != nil {
-                    Image(systemName: isFailure ? "exclamationmark.circle.fill" : "info.circle")
-                        .foregroundStyle(isFailure ? Theme.warning : Theme.secondary)
-                        .font(.system(size: 14))
+                    switch line.outcome?.status {
+                    case .success:
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color(red: 0.25, green: 0.70, blue: 0.48))
+                            .font(.system(size: 14))
+                            .accessibilityLabel("Completed")
+                    case .partial:
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.warning)
+                            .font(.system(size: 14))
+                            .accessibilityLabel("Partial result")
+                    case .refused:
+                        Image(systemName: "hand.raised.fill")
+                            .foregroundStyle(Theme.secondary)
+                            .font(.system(size: 13))
+                            .accessibilityLabel("Refused")
+                    case .failed:
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.red)
+                            .font(.system(size: 14))
+                            .accessibilityLabel("Failed")
+                    case nil:
+                        Image(systemName: "info.circle")
+                            .foregroundStyle(Theme.secondary)
+                            .font(.system(size: 14))
+                            .accessibilityLabel("Tool result")
+                    }
                 } else if chat.busy {
                     ProgressView().controlSize(.small)
                 } else {

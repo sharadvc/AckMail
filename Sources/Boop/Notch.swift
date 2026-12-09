@@ -539,6 +539,7 @@ struct NotchView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .help("Snooze this email")
+                .accessibilityLabel("Snooze this email")
             }
             if quickReplyEnabled, notification.code == nil, notification.message != nil, !state.replying {
                 Button {

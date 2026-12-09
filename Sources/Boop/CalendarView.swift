@@ -281,7 +281,7 @@ struct MailCalendarView: View {
             }
             Button { model.openCalendarMessage(event.message) } label: {
                 Image(systemName: "envelope.open").font(.system(size: 12, weight: .medium)).padding(8)
-            }.buttonStyle(.borderless).background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).help("Open invitation email")
+            }.buttonStyle(.borderless).background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).help("Open invitation email").accessibilityLabel("Open invitation email")
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

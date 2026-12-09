@@ -25,11 +25,11 @@ The app is signed with a local Apple Development identity and is **not notarized
 ## Features
 
 - Multiple email accounts, provider folders and threaded conversations.
-- Compose, reply, forward, attachments, local drafts and scheduled sends.
+- Compose with recipient autocomplete, reply/reply-all, forward, attachments, local drafts and scheduled sends.
 - Local and server search, read/star flags, archive, move, spam and trash actions.
 - Local labels, categories, rules, snooze and follow-up reminders.
-- AckAI for searching mail, summaries and drafts, with selectable account access and configured AI providers.
-- Keyboard shortcuts, a command palette, dark mode and optional notch alerts with read-only mail previews.
+- AckAI for parallel mail search, reading, summaries, Cc/Bcc & reply-all drafts, and batch-approved mail actions with selectable account scope and native approval.
+- Keyboard shortcuts, a command palette, dark mode, optional notch alerts with read-only mail previews, and opt-in macOS Notification Center alerts.
 
 All mail providers use IMAP and SMTP. Gmail, iCloud, Yahoo, AOL, Fastmail and Zoho use provider app passwords. Outlook uses OAuth2. Proton requires Bridge; custom IMAP/SMTP servers can be configured manually. Real-provider certification, including Outlook refresh/revocation and SMTP delivery, remains unverified for this release.
 

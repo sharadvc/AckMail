@@ -3,6 +3,89 @@ import Carbon.HIToolbox
 import SwiftUI
 import Combine
 import Network
+import UserNotifications
+
+@MainActor
+final class MailNotificationCenter: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
+    static let shared = MailNotificationCenter()
+    static let enabledKey = "osNotificationsEnabled"
+    private weak var model: AppModel?
+    private var openMain: (() -> Void)?
+    private var configured = false
+
+    static var isAvailable: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
+
+    func configure(model: AppModel, openMain: @escaping () -> Void) {
+        self.model = model
+        self.openMain = openMain
+        guard Self.isAvailable, !configured else { return }
+        configured = true
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        guard Self.isAvailable else { return .notDetermined }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return settings.authorizationStatus
+    }
+
+    func requestAuthorization() async -> Bool {
+        guard Self.isAvailable else { return false }
+        do {
+            return try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        } catch {
+            return false
+        }
+    }
+
+    func deliver(message: MailMessage) {
+        guard Self.isAvailable, UserDefaults.standard.bool(forKey: Self.enabledKey) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = message.sender.isEmpty ? message.fromAddr : message.sender
+        content.subtitle = message.subject.isEmpty ? "(No subject)" : message.subject
+        let snippet = message.preview.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !snippet.isEmpty { content.body = String(snippet.prefix(180)) }
+        content.sound = .default
+        content.userInfo = ["messageID": message.id]
+        let req = UNNotificationRequest(identifier: "ackmail-\(message.id)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req) { _ in }
+    }
+
+    func deliverTestAlert() async -> String {
+        guard Self.isAvailable else { return "Available when running the installed AckMail.app bundle." }
+        let granted = await requestAuthorization()
+        guard granted else { return "Notifications are blocked in macOS System Settings → Notifications → AckMail." }
+        let content = UNMutableNotificationContent()
+        content.title = "AckMail"
+        content.subtitle = "Notification Center alerts are active"
+        content.body = "New mail alerts will appear here and open directly in AckMail."
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "ackmail-test-\(UUID().uuidString)", content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(req)
+            return "Test notification sent."
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        openMain?()
+        if let id = response.notification.request.content.userInfo["messageID"] as? String,
+           let model,
+           let message = model.message(withID: id) {
+            model.open(message)
+        }
+    }
+}
 
 private final class MenuBarPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -10,7 +93,8 @@ private final class MenuBarPanel: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private static let minimumWindowSize = NSSize(width: 900, height: 560)
     let model: AppModel
     private var restoreError: String?
     override init() {
@@ -32,11 +116,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var hotKey: HotKey?
     var bag = Set<AnyCancellable>()
     private var accountShortcutMonitor: Any?
+    private var titlebarZoomMonitor: Any?
+    private var savedUnzoomedFrame: NSRect?
     private var didPrepareForLaunch = false
     private let networkMonitor = NWPathMonitor()
     private var networkFingerprint: String?
     private var wakeObserver: Any?
 
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        NSSize(
+            width: max(frameSize.width, Self.minimumWindowSize.width),
+            height: max(frameSize.height, Self.minimumWindowSize.height)
+        )
+    }
+
+    func windowWillUseStandardFrame(_ sender: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        sender.screen?.visibleFrame ?? newFrame
+    }
+
+    private func toggleMaximizeWindow(_ w: NSWindow) {
+        guard !w.styleMask.contains(.fullScreen),
+              let visible = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let frame = w.frame
+        let isAlreadyMaximized = abs(frame.minX - visible.minX) <= 2
+            && abs(frame.minY - visible.minY) <= 2
+            && abs(frame.width - visible.width) <= 2
+            && abs(frame.height - visible.height) <= 2
+        if isAlreadyMaximized, var restore = savedUnzoomedFrame {
+            restore.size.width = max(restore.size.width, Self.minimumWindowSize.width)
+            restore.size.height = max(restore.size.height, Self.minimumWindowSize.height)
+            savedUnzoomedFrame = nil
+            w.setFrame(restore, display: true, animate: true)
+        } else {
+            savedUnzoomedFrame = frame
+            w.setFrame(visible, display: true, animate: true)
+        }
+    }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         PerfTelemetry.shared.startHitchMonitorIfRequested()
@@ -69,17 +185,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         w.titlebarSeparatorStyle = .none
-        w.minSize = NSSize(width: 900, height: 560)
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let hosting = NSHostingController(rootView: MainView(model: model))
         hosting.sizingOptions = []
         w.contentViewController = hosting
+        // Set minSize/contentMinSize AFTER attaching contentViewController because AppKit
+        // overwrites them from the hosting controller's intrinsic size (0x0 with sizingOptions=[]).
+        w.contentMinSize = Self.minimumWindowSize
+        w.minSize = Self.minimumWindowSize
+        w.delegate = self
         if !w.setFrameUsingName("AckMailMain") { w.center() }
+        if w.frame.width < Self.minimumWindowSize.width || w.frame.height < Self.minimumWindowSize.height {
+            var frame = w.frame
+            frame.size.width = max(frame.size.width, Self.minimumWindowSize.width)
+            frame.size.height = max(frame.size.height, Self.minimumWindowSize.height)
+            w.setFrame(frame, display: false)
+        }
         w.setFrameAutosaveName("AckMailMain")
         window = w
 
         model.onOpenMain = { [weak self] in self?.show() }
+        MailNotificationCenter.shared.configure(model: model) { [weak self] in self?.show() }
+        model.$peek
+            .compactMap { $0 }
+            .sink { message in
+                MailNotificationCenter.shared.deliver(message: message)
+            }
+            .store(in: &bag)
         let n = NotchController(model: model)
         model.onTestNotch = { [weak n] in n?.testNotification() }
         n.anchor = { [weak self] in self?.item?.button?.window?.frame }
@@ -109,6 +242,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let slot = slotByKeyCode[event.keyCode], self.model.accounts.indices.contains(slot) else { return event }
             self.model.filter = self.model.accounts[slot].id
             self.model.show(.inbox)
+            return nil
+        }
+        titlebarZoomMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            guard let self, let w = self.window, event.window === w, event.clickCount == 2,
+                  !w.styleMask.contains(.fullScreen) else { return event }
+            let loc = event.locationInWindow
+            let inUpperStrip = loc.y >= w.frame.height - 44 && loc.x >= 76
+            guard inUpperStrip else { return event }
+            var hit: NSView? = w.contentView?.hitTest(loc)
+            while let view = hit {
+                if view is NSControl || view is NSTextView { return event }
+                hit = view.superview
+            }
+            self.toggleMaximizeWindow(w)
             return nil
         }
         model.$unseen.sink { [weak self] _ in DispatchQueue.main.async { self?.updateIcon() } }.store(in: &bag)

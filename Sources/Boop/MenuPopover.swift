@@ -44,14 +44,14 @@ struct MenuPopover: View {
                         }
                     } label: {
                         Image(systemName: "line.3.horizontal.decrease.circle").frame(width: 30, height: 30)
-                    }.menuStyle(.borderlessButton).fixedSize().help("Filter accounts")
+                    }.menuStyle(.borderlessButton).fixedSize().help("Filter accounts").accessibilityLabel("Filter accounts")
                 }
                 Button { Task { await model.refresh() } } label: {
                     Group {
                         if model.loading { ProgressView().controlSize(.small) }
                         else { Image(systemName: "arrow.clockwise") }
                     }.frame(width: 30, height: 30)
-                }.buttonStyle(ReaderToolButtonStyle()).disabled(model.loading).help("Refresh mail")
+                }.buttonStyle(ReaderToolButtonStyle()).disabled(model.loading).help("Refresh mail").accessibilityLabel("Refresh mail")
             }.padding(16)
             Divider()
             if let notice = model.actionNotice {
@@ -118,8 +118,8 @@ struct MenuPopover: View {
                         .padding(.horizontal, 10).padding(.vertical, 7)
                 }.buttonStyle(CompactActionStyle())
                 Spacer()
-                Button { model.composeNew(); openMain() } label: { Image(systemName: "square.and.pencil").frame(width: 30, height: 30) }.help("Compose")
-                Button { model.detail = .settings; openMain() } label: { Image(systemName: "gearshape").frame(width: 30, height: 30) }.help("Settings")
+                Button { model.composeNew(); openMain() } label: { Image(systemName: "square.and.pencil").frame(width: 30, height: 30) }.help("Compose").accessibilityLabel("Compose")
+                Button { model.detail = .settings; openMain() } label: { Image(systemName: "gearshape").frame(width: 30, height: 30) }.help("Settings").accessibilityLabel("Settings")
             }.buttonStyle(ReaderToolButtonStyle()).font(.system(size: 12, weight: .medium)).padding(12)
             if let error = model.actionError ?? model.errors.values.first {
                 Text(error).font(.system(size: 10)).foregroundStyle(Theme.warning).lineLimit(2)
@@ -179,20 +179,23 @@ private struct PopoverMailRow: View {
                 if model.workingMessageIDs.contains(message.id) { ProgressView().controlSize(.small) }
                 Button { model.toggleRead(message) } label: { Image(systemName: message.isRead ? "envelope.badge" : "envelope.open").frame(width: 28, height: 28) }
                     .help(message.isRead ? "Mark as unread" : "Mark as read")
+                    .accessibilityLabel(message.isRead ? "Mark as unread" : "Mark as read")
                 Button(action: toggleComposer) {
                     Image(systemName: expanded ? "xmark" : "arrowshape.turn.up.left").frame(width: 28, height: 28)
-                }.help(expanded ? "Close reply" : "Reply").disabled(sending)
+                }.help(expanded ? "Close reply" : "Reply").accessibilityLabel(expanded ? "Close reply" : "Reply").disabled(sending)
                 Button(action: generateAIReply) { Image(systemName: "sparkles").frame(width: 28, height: 28) }
                     .help("Draft reply with AI")
+                    .accessibilityLabel("Draft reply with AI")
                     .disabled(aiGenerating || sending)
                 Menu {
                     Button("For one hour") { model.snooze(message, until: Date().addingTimeInterval(3600)) }
                     Button("Until tomorrow") { model.snooze(message, until: Date().addingTimeInterval(86400)) }
                 } label: { Image(systemName: "moon.zzz").frame(width: 28, height: 28) }
-                    .menuStyle(.borderlessButton).fixedSize().help("Snooze on this Mac")
+                    .menuStyle(.borderlessButton).fixedSize().help("Snooze on this Mac").accessibilityLabel("Snooze on this Mac")
                 Button { model.move(message, to: .archive) } label: { Image(systemName: "archivebox").frame(width: 28, height: 28) }
                     .disabled(!(model.folders[message.accountID]?.contains { $0.role == .archive } ?? false))
                     .help("Archive")
+                    .accessibilityLabel("Archive")
             }
             .buttonStyle(ReaderToolButtonStyle()).font(.system(size: 11)).foregroundStyle(Theme.secondary)
             .disabled(model.workingMessageIDs.contains(message.id))

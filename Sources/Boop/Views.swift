@@ -397,6 +397,37 @@ struct ComposeView: View {
     @State private var showSnippets = false
     @State private var showEmojiPicker = false
     @State private var emojiSelection: NSRange?
+    @State private var suppressedAutocompleteField: Field?
+
+    private func activeRecipientBinding(for field: Field) -> Binding<String>? {
+        switch field {
+        case .to: return $model.draft.to
+        case .cc: return $model.draft.cc
+        case .bcc: return $model.draft.bcc
+        default: return nil
+        }
+    }
+
+    private func recipientMatches(for field: Field) -> [AppModel.RecipientSuggestion] {
+        guard focus == field, suppressedAutocompleteField != field else { return [] }
+        let query: String
+        switch field {
+        case .to: query = model.draft.to
+        case .cc: query = model.draft.cc
+        case .bcc: query = model.draft.bcc
+        default: return []
+        }
+        return model.recipientSuggestions(matching: query, limit: 6)
+    }
+
+    private func applyRecipientSuggestion(_ suggestion: AppModel.RecipientSuggestion, to text: inout String) {
+        if let lastSep = text.lastIndex(where: { ",;".contains($0) }) {
+            let prefix = text[...lastSep]
+            text = "\(prefix) \(suggestion.formatted), "
+        } else {
+            text = "\(suggestion.formatted), "
+        }
+    }
 
     private var snippets: [MailSnippet] {
         (try? JSONDecoder().decode([MailSnippet].self, from: Data(snippetsJSON.utf8))) ?? []
@@ -443,6 +474,7 @@ struct ComposeView: View {
             }
             .buttonStyle(.plain)
             .help("Discard")
+            .accessibilityLabel("Discard draft")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -472,28 +504,68 @@ struct ComposeView: View {
                 Spacer(minLength: 0)
             }
             Divider().overlay(Theme.stroke).padding(.leading, 20)
-            row("To") {
-                TextField("", text: $model.draft.to, prompt: Text("Recipients").foregroundStyle(.tertiary))
-                    .textFieldStyle(.plain)
-                    .focused($focus, equals: .to)
-            }
+            recipientRow("To", field: .to, text: $model.draft.to, prompt: "Recipients")
             Divider().overlay(Theme.stroke).padding(.leading, 20)
-            row("Cc") {
-                TextField("", text: $model.draft.cc, prompt: Text("Add recipients").foregroundStyle(.tertiary))
-                    .textFieldStyle(.plain)
-                    .focused($focus, equals: .cc)
-            }
+            recipientRow("Cc", field: .cc, text: $model.draft.cc, prompt: "Add recipients")
             Divider().overlay(Theme.stroke).padding(.leading, 20)
-            row("Bcc") {
-                TextField("", text: $model.draft.bcc, prompt: Text("Add recipients").foregroundStyle(.tertiary))
-                    .textFieldStyle(.plain).focused($focus, equals: .bcc)
-            }
+            recipientRow("Bcc", field: .bcc, text: $model.draft.bcc, prompt: "Add recipients")
             Divider().overlay(Theme.stroke).padding(.leading, 20)
             row("Subject") {
                 TextField("", text: $model.draft.subject, prompt: Text("Subject").foregroundStyle(.tertiary))
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, weight: .medium))
                     .focused($focus, equals: .subject)
+            }
+        }
+        .onChange(of: focus) { _, _ in suppressedAutocompleteField = nil }
+        .onChange(of: model.draft.to) { _, _ in if suppressedAutocompleteField == .to { suppressedAutocompleteField = nil } }
+        .onChange(of: model.draft.cc) { _, _ in if suppressedAutocompleteField == .cc { suppressedAutocompleteField = nil } }
+        .onChange(of: model.draft.bcc) { _, _ in if suppressedAutocompleteField == .bcc { suppressedAutocompleteField = nil } }
+    }
+
+    @ViewBuilder
+    private func recipientRow(_ label: String, field: Field, text: Binding<String>, prompt: String) -> some View {
+        let suggestions = recipientMatches(for: field)
+        VStack(alignment: .leading, spacing: 0) {
+            row(label) {
+                TextField("", text: text, prompt: Text(LocalizedStringKey(prompt)).foregroundStyle(.tertiary))
+                    .textFieldStyle(.plain)
+                    .focused($focus, equals: field)
+                    .onExitCommand { suppressedAutocompleteField = field }
+            }
+            if !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(suggestions) { suggestion in
+                        Button {
+                            applyRecipientSuggestion(suggestion, to: &text.wrappedValue)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(suggestion.name.isEmpty ? suggestion.email : suggestion.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Color.primary)
+                                    .lineLimit(1)
+                                if !suggestion.name.isEmpty && suggestion.name.caseInsensitiveCompare(suggestion.email) != .orderedSame {
+                                    Text(suggestion.email)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Theme.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Insert \(suggestion.formatted)")
+                    }
+                }
+                .padding(6)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.stroke))
+                .padding(.leading, 84)
+                .padding(.trailing, 20)
+                .padding(.bottom, 8)
             }
         }
     }

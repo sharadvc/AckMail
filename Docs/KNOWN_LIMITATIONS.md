@@ -47,12 +47,10 @@ This file records deferred scope and external verification. Tier 1 security or d
 
 - Medium — Ad-hoc builds have no developer identity and use a library-validation exception for their bundled Rust library. Prefer the Apple Development-signed artifact; verify its source/checksum and retain normal certificate validation for mail.
 
-## Tier 2 acceptance not included in 1.0.4
+## Tier 2 items & remaining human checks in 1.0.4
 
-- Low — Recipient autocomplete improvements were not started. Enter and review recipient addresses manually.
-- Medium — Notification Center delivery/permission/click-through acceptance was not started. Keep AckMail open and use its existing in-app/notch alerts; do not rely on OS notifications for urgent mail.
-- Medium — A full accessibility-label and human VoiceOver pass is unverified. Use existing keyboard/menu actions and report unreachable controls with the Support.md procedure.
-- Low — Additional sync empty/loading/error presentation polish was not started. Use the account connection status, visible errors and Refresh; cached mail remains available during outages.
+- Completed in code: Recipient autocomplete (in Compose `To`/`Cc`/`Bcc`), macOS Notification Center delivery (opt-in in Settings → Notch & Alerts with click-to-open), icon-only `.accessibilityLabel(...)` pass, and descriptive sync loading/offline/error-with-Retry empty states.
+- Remaining human macOS verification: Interactive VoiceOver traversal and macOS Notification Center permission prompt acceptance on a signed user session remain **unverified** by automated headless checks.
 
 ## External acceptance requiring a human
 
@@ -64,11 +62,11 @@ The preview displays original plain text (including text extracted from HTML), n
 
 ## AckAI 1.0.4 audit disposition
 
-- Medium: Native tool results still use text internally. Tool cards show a neutral response indicator rather than inferring verified success. Read the native result; check Scheduled or the destination folder before retrying an uncertain action. A typed outcome migration is unfinished.
+- Low: Tool cards display typed status icons (`success`, `partial`, `refused`, `failed`) based on recorded native `ToolOutcome`; legacy history items without a stored outcome fall back to a neutral info icon. Check Scheduled or the destination folder before retrying an uncertain action.
 - Low: Legacy relationship/style memory is excluded from prompts because it has no account provenance. Account-scoped memory is not implemented. Supply the relevant context explicitly in the selected account scope.
 - Low: Automatic triage, pre-drafting and daily background briefs are unavailable. Their disconnected settings have been removed. Ask AckAI for a review when needed.
 - Low: Saved rules are templates and do not automatically change mail. Apply the corresponding action explicitly and review native approval.
-- Low: AckAI has no dedicated star/unstar, reply-all, CC/BCC, original-file attachment forwarding on new sends, or archive-undo tool. Use the native mail/composer controls for these tasks; inspect recipients and attachments there before sending.
+- Low: AckAI now supports `cc`/`bcc` on compose/send/schedule tools and `reply_all` on reply tools, plus 8-way parallel read-only execution and consolidated batch approval for multi-item mail organization mutations. Dedicated star/unstar, original-file attachment forwarding on new sends, and archive-undo tools remain native UI actions.
 - Medium: Reopened/restored conversations remain viewable, but a new request starts fresh context. Privacy reduction and mailbox-generation invalidation also invalidate active context. Re-select or search for the current message rather than relying on historical UID targets.
 - Medium: CLI isolation was checked against installed Codex/Claude using loopback fixtures. Managed organization policy, older CLI versions and future CLI changes are unverified. Unsupported isolation switches cause a visible failure; update the CLI and rerun the isolation tests. Do not weaken the flags to get past an error.
 - Medium: Live AI reasoning, real-provider sends and provider credential revocation are not certified by synthetic workflows. Confirm important actions in the provider mailbox and retain backups.

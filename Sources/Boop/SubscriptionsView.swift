@@ -212,6 +212,7 @@ struct SubscriptionsView: View {
             }
             .buttonStyle(.plain)
             .help("Dismiss")
+            .accessibilityLabel("Dismiss banner")
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 10)

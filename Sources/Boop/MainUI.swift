@@ -1834,7 +1834,7 @@ private struct WorkspaceTopBar: View {
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.secondary)
                     .frame(width: 34, height: 34)
                     .background(Theme.surface.opacity(0.75), in: Circle())
-            }.buttonStyle(.plain).disabled(model.loading).help("Sync mail")
+            }.buttonStyle(.plain).disabled(model.loading).help("Sync mail").accessibilityLabel("Sync mail")
         }
         .padding(.horizontal, 17)
         .background(Theme.canvas)
@@ -2084,6 +2084,7 @@ struct ListColumn: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help("Filter mail")
+                    .accessibilityLabel("Filter mail")
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 22)
@@ -2191,7 +2192,7 @@ struct ListColumn: View {
                                         } label: {
                                             Image(systemName: selectedIDs.contains(message.id) ? "checkmark.circle.fill" : "circle")
                                                 .foregroundStyle(selectedIDs.contains(message.id) ? Theme.accent : Theme.secondary)
-                                        }.buttonStyle(.plain).padding(.leading, 5).help("Select message")
+                                        }.buttonStyle(.plain).padding(.leading, 5).help("Select message").accessibilityLabel(selectedIDs.contains(message.id) ? "Deselect message" : "Select message")
                                     }
                                     if wide {
                                         WideMailRow(model: model, m: message, smartLabel: smartLabel, selected: model.detail == .message(message.id))
@@ -2458,7 +2459,7 @@ struct ListColumn: View {
                 .frame(width: 22, height: 24)
                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Message list actions")
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Message list actions").accessibilityLabel("Message list actions")
     }
 
     private func selectTab(_ value: ListTab) {
@@ -2520,7 +2521,37 @@ struct ListColumn: View {
                 ContentUnavailableView("No unread results", systemImage: "envelope.open", description: Text("Choose All Mail to see every match."))
             }
         } else if model.loading {
-            ProgressView().controlSize(.small)
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.regular)
+                Text("Syncing your mailbox").font(.system(size: 13, weight: .semibold))
+                let progress = model.accounts
+                    .filter { model.filter == nil || model.filter == $0.id }
+                    .compactMap { model.syncProgress[$0.id] }
+                    .first ?? "Checking for messages…"
+                Text(progress)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+            .padding(20)
+        } else if !model.networkOnline {
+            ContentUnavailableView {
+                Label("You’re offline", systemImage: "wifi.slash")
+            } description: {
+                Text("Cached mail stays readable while offline. Reconnect to sync new messages.")
+            }
+        } else if !banners.isEmpty {
+            ContentUnavailableView {
+                Label("Couldn’t load this folder", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(banners[0])
+            } actions: {
+                Button("Retry Sync") {
+                    Task { await model.refresh(accountID: model.filter) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
         } else if let smartLabel = model.activeSmartLabel {
             ContentUnavailableView {
                 Label(smartLabelUnreadOnly ? "No unread \(smartLabel.title)" : "No \(smartLabel.title) mail", systemImage: "tag")
@@ -3354,6 +3385,7 @@ struct ReaderPane: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("AckAI")
+            .accessibilityLabel("AckAI actions")
         }
     }
 
@@ -4124,7 +4156,7 @@ struct ReaderPane: View {
                                         }.padding(9).frame(minWidth: 150, alignment: .leading)
                                             .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.stroke))
-                                    }.buttonStyle(.plain).help("Save attachment")
+                                    }.buttonStyle(.plain).help("Save attachment").accessibilityLabel("Save attachment \(safeName)")
                                 }
                             }
                         }.fixedSize(horizontal: false, vertical: true)

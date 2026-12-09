@@ -19,6 +19,7 @@ subprocess.run([sys.executable, '-B', 'Tests/native_tool_protocol_test.py'], che
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_audit_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/assistant_receipt_store_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_registry_test.py'], check=True)
+subprocess.run([sys.executable, '-B', 'Tests/ackai_agentic_and_tier2_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_session_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/native_tool_http_test.py'], check=True)
 subprocess.run([sys.executable, '-B', 'Tests/codex_benchmark_usage_test.py'], check=True)
