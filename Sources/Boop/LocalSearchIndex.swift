@@ -8,13 +8,61 @@ struct LocalSearchResult {
     let totalMatches: Int
     let elapsedMs: Double
     let indexedCount: Int
+    let failed: Bool
+
+    init(messageIDs: [String], totalMatches: Int, elapsedMs: Double, indexedCount: Int, failed: Bool = false) {
+        self.messageIDs = messageIDs
+        self.totalMatches = totalMatches
+        self.elapsedMs = elapsedMs
+        self.indexedCount = indexedCount
+        self.failed = failed
+    }
 }
 
 /// Off-main-thread SQLite FTS5 full-text search index over cached mail headers, bodies, and attachments.
 /// Uses WAL mode with a dedicated read connection so live queries never block behind background indexing.
 final class LocalSearchIndex: @unchecked Sendable {
-    static let shared = LocalSearchIndex()
-    static var testingDatabaseURL: URL?
+    private static let sharedLock = NSLock()
+    private static var _testingDatabaseURL: URL?
+    private static var _testingStoreDirectory: URL?
+    private static var _productionShared: LocalSearchIndex?
+    private static var _testingShared: [String: LocalSearchIndex] = [:]
+
+    static var testingDatabaseURL: URL? {
+        get { sharedLock.lock(); defer { sharedLock.unlock() }; return _testingDatabaseURL }
+        set { sharedLock.lock(); _testingDatabaseURL = newValue; sharedLock.unlock() }
+    }
+    static var testingStoreDirectory: URL? {
+        get { sharedLock.lock(); defer { sharedLock.unlock() }; return _testingStoreDirectory }
+        set { sharedLock.lock(); _testingStoreDirectory = newValue; sharedLock.unlock() }
+    }
+
+    static var shared: LocalSearchIndex {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if let testURL = _testingDatabaseURL {
+            let key = testURL.standardizedFileURL.path
+            if let existing = _testingShared[key] { return existing }
+            let created = LocalSearchIndex(dbURL: testURL)
+            _testingShared[key] = created
+            return created
+        }
+        if let testDir = _testingStoreDirectory {
+            let testURL = testDir.appendingPathComponent("search-index.sqlite")
+            let key = testURL.standardizedFileURL.path
+            if let existing = _testingShared[key] { return existing }
+            let created = LocalSearchIndex(dbURL: testURL)
+            _testingShared[key] = created
+            return created
+        }
+        if let existing = _productionShared { return existing }
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Boop")
+        let defaultURL = dir.appendingPathComponent("search-index.sqlite")
+        let created = LocalSearchIndex(dbURL: defaultURL)
+        _productionShared = created
+        return created
+    }
     static let currentSchemaVersion: Int32 = 2
 
     private let writeQueue = DispatchQueue(label: "com.sharad.boop.fts5.write", qos: .utility)
@@ -61,6 +109,7 @@ final class LocalSearchIndex: @unchecked Sendable {
     init(dbURL: URL? = nil) {
         if let dbURL = dbURL ?? Self.testingDatabaseURL {
             self.dbURL = dbURL
+            do { try PrivateFileStore.secureDirectory(dbURL.deletingLastPathComponent()) } catch { recordFailure(error) }
         } else {
             let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Boop")
@@ -161,12 +210,12 @@ final class LocalSearchIndex: @unchecked Sendable {
             try check(sqlite3_busy_timeout(rHandle, 3000))
             try exec(rHandle, "PRAGMA temp_store=MEMORY;")
             try exec(rHandle, "PRAGMA cache_size=-16000;")
-            readDB = rHandle
         } else {
             let result = rHandle.map { sqlite3_errcode($0) } ?? SQLITE_CANTOPEN
             if let rHandle { Self.closeConnection(rHandle) }
             throw StorageFailure(.searchIndex, code: Int(result))
         }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dbURL.path)
     }
 
     private func backUpBeforeMigration(_ source: OpaquePointer, version: Int64) throws {
@@ -200,18 +249,195 @@ final class LocalSearchIndex: @unchecked Sendable {
     }
 
     /// Indexes a batch of messages asynchronously off the main thread.
-    func indexBatch(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)? = nil) {
-        guard !messages.isEmpty else { return }
+    func indexBatch(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)? = nil, completion: ((Bool) -> Void)? = nil) {
+        syncSnapshot(messages, removedIDs: [], pruneAgainstValidIDs: nil, onProgress: onProgress, completion: completion)
+    }
+
+    /// Synchronizes changed/added headers, explicit deletions, and optional stale-row pruning off the main thread.
+    func syncSnapshot(_ messages: [MailMessage], removedIDs: [String] = [], pruneAgainstValidIDs: Set<String>? = nil,
+                      onProgress: ((Int, Int) -> Void)? = nil, completion: ((Bool) -> Void)? = nil) {
+        guard !messages.isEmpty || !removedIDs.isEmpty || pruneAgainstValidIDs != nil else {
+            completion?(true)
+            return
+        }
         writeQueue.async { [weak self] in
-            self?.upsertBatchSync(messages, onProgress: onProgress)
+            guard let self else { completion?(false); return }
+            completion?(self.syncSnapshotSync(messages, removedIDs: removedIDs, pruneAgainstValidIDs: pruneAgainstValidIDs, onProgress: onProgress))
+        }
+    }
+
+    @discardableResult func syncSnapshotSync(_ messages: [MailMessage], removedIDs: [String] = [],
+                                             pruneAgainstValidIDs: Set<String>? = nil,
+                                             onProgress: ((Int, Int) -> Void)? = nil) -> Bool {
+        do {
+            if !removedIDs.isEmpty {
+                try deleteMessagesInternal(removedIDs)
+            }
+            if let validIDs = pruneAgainstValidIDs {
+                try pruneStaleRowsInternal(keeping: validIDs)
+            }
+            if !messages.isEmpty {
+                try writeHeaders(messages, onProgress: onProgress)
+            }
+            clearFailure()
+            return true
+        } catch {
+            recordFailure(error)
+            return false
         }
     }
 
     /// Synchronous batch upsert (used on background queue and in tests).
-    func upsertBatchSync(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)? = nil) {
-        guard !messages.isEmpty else { return }
-        do { try writeHeaders(messages, onProgress: onProgress); clearFailure() }
-        catch { recordFailure(error) }
+    @discardableResult func upsertBatchSync(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)? = nil) -> Bool {
+        guard !messages.isEmpty else { return true }
+        do { try writeHeaders(messages, onProgress: onProgress); clearFailure(); return true }
+        catch { recordFailure(error); return false }
+    }
+
+    /// Deletes specific message IDs from both messages_fts and messages_meta.
+    @discardableResult func deleteMessagesSync(_ ids: [String]) -> Bool {
+        guard !ids.isEmpty else { return true }
+        do { try deleteMessagesInternal(ids); clearFailure(); return true }
+        catch { recordFailure(error); return false }
+    }
+
+    /// Removes all indexed rows for a removed account synchronously.
+    @discardableResult func deleteAccount(accountID: UUID) -> Bool {
+        writeQueue.sync {
+            do {
+                try deleteAccountInternal(accountID: accountID)
+                clearFailure()
+                return true
+            } catch {
+                recordFailure(error)
+                return false
+            }
+        }
+    }
+
+    /// Removes all indexed rows for a removed account asynchronously on the write queue.
+    func deleteAccountAsync(accountID: UUID, completion: ((Bool) -> Void)? = nil) {
+        writeQueue.async { [weak self] in
+            guard let self else { completion?(false); return }
+            do {
+                try self.deleteAccountInternal(accountID: accountID)
+                self.clearFailure()
+                completion?(true)
+            } catch {
+                self.recordFailure(error)
+                completion?(false)
+            }
+        }
+    }
+
+    /// Rebuilds the entire index from a complete message set (clears stale rows and re-indexes headers).
+    @discardableResult func rebuildSync(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)? = nil) -> Bool {
+        do {
+            guard let db else { throw StorageFailure(.searchIndex, code: Int(SQLITE_CANTOPEN)) }
+            try exec(db, "BEGIN IMMEDIATE;")
+            var committed = false
+            defer { if !committed { rollback(db) } }
+            try exec(db, "DELETE FROM messages_fts;")
+            try exec(db, "DELETE FROM messages_meta;")
+            try exec(db, "COMMIT;")
+            committed = true
+            stateLock.lock(); _indexedCount = 0; stateLock.unlock()
+            if !messages.isEmpty {
+                try writeHeaders(messages, onProgress: onProgress)
+            }
+            clearFailure()
+            return true
+        } catch {
+            recordFailure(error)
+            return false
+        }
+    }
+
+    /// Returns all message IDs currently stored in messages_meta (for reconciliation and tests).
+    func indexedIDsSync() -> Set<String>? {
+        readQueue.sync {
+            guard let handle = readDB else { return nil }
+            var stmt: OpaquePointer?
+            defer { Self.finishStatement(stmt) }
+            guard sqlite3_prepare_v2(handle, "SELECT id FROM messages_meta;", -1, &stmt, nil) == SQLITE_OK else { return nil }
+            var ids = Set<String>()
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                ids.insert(colText(stmt, 0))
+                step = sqlite3_step(stmt)
+            }
+            guard step == SQLITE_DONE else { return nil }
+            return ids
+        }
+    }
+
+    private func deleteAccountInternal(accountID: UUID) throws {
+        guard let db else { throw StorageFailure(.searchIndex, code: Int(SQLITE_CANTOPEN)) }
+        try exec(db, "BEGIN IMMEDIATE;")
+        var committed = false
+        defer { if !committed { rollback(db) } }
+        for sql in [
+            "DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages_meta WHERE account_id=?);",
+            "DELETE FROM messages_meta WHERE account_id=?;"
+        ] {
+            var stmt: OpaquePointer?
+            defer { Self.finishStatement(stmt) }
+            try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil))
+            try bindText(stmt, 1, accountID.uuidString)
+            try check(sqlite3_step(stmt), expected: SQLITE_DONE)
+        }
+        try exec(db, "COMMIT;")
+        committed = true
+        let count = Int(try scalarInt(db, "SELECT COUNT(*) FROM messages_meta;"))
+        stateLock.lock(); _indexedCount = count; stateLock.unlock()
+    }
+
+    private func deleteMessagesInternal(_ ids: [String]) throws {
+        guard !ids.isEmpty else { return }
+        guard let db else { throw StorageFailure(.searchIndex, code: Int(SQLITE_CANTOPEN)) }
+        let chunkSize = 1000
+        var delFtsStmt: OpaquePointer?
+        var delMetaStmt: OpaquePointer?
+        defer { Self.finishStatement(delFtsStmt); Self.finishStatement(delMetaStmt) }
+        try check(sqlite3_prepare_v2(db, "DELETE FROM messages_fts WHERE rowid = (SELECT rowid FROM messages_meta WHERE id = ?);", -1, &delFtsStmt, nil))
+        try check(sqlite3_prepare_v2(db, "DELETE FROM messages_meta WHERE id = ?;", -1, &delMetaStmt, nil))
+        for start in stride(from: 0, to: ids.count, by: chunkSize) {
+            let slice = ids[start..<min(start + chunkSize, ids.count)]
+            try exec(db, "BEGIN IMMEDIATE;")
+            var committed = false
+            defer { if !committed { rollback(db) } }
+            for id in slice {
+                try check(sqlite3_reset(delFtsStmt))
+                try bindText(delFtsStmt, 1, id)
+                try check(sqlite3_step(delFtsStmt), expected: SQLITE_DONE)
+                try check(sqlite3_reset(delMetaStmt))
+                try bindText(delMetaStmt, 1, id)
+                try check(sqlite3_step(delMetaStmt), expected: SQLITE_DONE)
+            }
+            try exec(db, "COMMIT;")
+            committed = true
+        }
+        let count = Int(try scalarInt(db, "SELECT COUNT(*) FROM messages_meta;"))
+        stateLock.lock(); _indexedCount = count; stateLock.unlock()
+    }
+
+    private func pruneStaleRowsInternal(keeping validIDs: Set<String>) throws {
+        guard let db else { throw StorageFailure(.searchIndex, code: Int(SQLITE_CANTOPEN)) }
+        var stmt: OpaquePointer?
+        defer { Self.finishStatement(stmt) }
+        try check(sqlite3_prepare_v2(db, "SELECT id FROM messages_meta;", -1, &stmt, nil))
+        var stale: [String] = []
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            let id = colText(stmt, 0)
+            if !validIDs.contains(id) { stale.append(id) }
+            step = sqlite3_step(stmt)
+        }
+        try check(step, expected: SQLITE_DONE)
+        Self.finishStatement(stmt); stmt = nil
+        if !stale.isEmpty {
+            try deleteMessagesInternal(stale)
+        }
     }
 
     private func writeHeaders(_ messages: [MailMessage], onProgress: ((Int, Int) -> Void)?) throws {
@@ -228,11 +454,21 @@ final class LocalSearchIndex: @unchecked Sendable {
         INSERT INTO messages_meta (id, account_id, mailbox, role, uid, date_ts, is_read, has_attachment, category, smart_labels, from_addr, from_name, to_addr, subject, preview, body_text, attachment_names, attachment_text)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '')
         ON CONFLICT(id) DO UPDATE SET
+            role=excluded.role,
             is_read=excluded.is_read,
             category=excluded.category,
             smart_labels=excluded.smart_labels,
             date_ts=excluded.date_ts,
-            preview=CASE WHEN length(excluded.preview) > length(messages_meta.preview) THEN excluded.preview ELSE messages_meta.preview END;
+            from_addr=excluded.from_addr,
+            from_name=excluded.from_name,
+            to_addr=excluded.to_addr,
+            subject=excluded.subject,
+            preview=CASE WHEN length(excluded.preview) >= length(messages_meta.preview) THEN excluded.preview ELSE messages_meta.preview END;
+        """
+        let unchangedSQL = """
+        SELECT date_ts, is_read, category, smart_labels, from_addr, from_name, to_addr, subject, preview,
+               EXISTS(SELECT 1 FROM messages_fts WHERE rowid=messages_meta.rowid), role
+        FROM messages_meta WHERE id=?;
         """
         let lookupRowSQL = "SELECT rowid, body_text, attachment_names, attachment_text FROM messages_meta WHERE id = ?;"
         let delFtsSQL = "DELETE FROM messages_fts WHERE rowid = ?;"
@@ -242,11 +478,13 @@ final class LocalSearchIndex: @unchecked Sendable {
         var rowStmt: OpaquePointer?
         var delStmt: OpaquePointer?
         var insStmt: OpaquePointer?
-        defer { Self.finishStatement(metaStmt); Self.finishStatement(rowStmt); Self.finishStatement(delStmt); Self.finishStatement(insStmt) }
+        var unchangedStmt: OpaquePointer?
+        defer { Self.finishStatement(metaStmt); Self.finishStatement(rowStmt); Self.finishStatement(delStmt); Self.finishStatement(insStmt); Self.finishStatement(unchangedStmt) }
         try check(sqlite3_prepare_v2(db, upsertMetaSQL, -1, &metaStmt, nil))
         try check(sqlite3_prepare_v2(db, lookupRowSQL, -1, &rowStmt, nil))
         try check(sqlite3_prepare_v2(db, delFtsSQL, -1, &delStmt, nil))
         try check(sqlite3_prepare_v2(db, insFtsSQL, -1, &insStmt, nil))
+        try check(sqlite3_prepare_v2(db, unchangedSQL, -1, &unchangedStmt, nil))
 
         var processed = 0
         for start in stride(from: 0, to: messages.count, by: chunkSize) {
@@ -263,6 +501,20 @@ final class LocalSearchIndex: @unchecked Sendable {
                 let ts = m.date?.timeIntervalSince1970 ?? 0
                 let fromText = "\(m.sender) \(m.fromAddr)"
                 let toText = m.toAddresses ?? ""
+
+                try check(sqlite3_reset(unchangedStmt))
+                try bindText(unchangedStmt, 1, msgID)
+                let existing = sqlite3_step(unchangedStmt)
+                if existing == SQLITE_ROW,
+                   sqlite3_column_double(unchangedStmt, 0) == ts,
+                   sqlite3_column_int(unchangedStmt, 1) == (m.isRead ? 1 : 0),
+                   colText(unchangedStmt, 2) == category, colText(unchangedStmt, 3) == labels,
+                   colText(unchangedStmt, 4) == m.fromAddr.lowercased(), colText(unchangedStmt, 5) == m.sender,
+                   colText(unchangedStmt, 6) == toText, colText(unchangedStmt, 7) == m.subject,
+                   (colText(unchangedStmt, 8) == m.preview || colText(unchangedStmt, 8).count > m.preview.count),
+                   sqlite3_column_int(unchangedStmt, 9) == 1,
+                   colText(unchangedStmt, 10) == m.role.rawValue { continue }
+                guard existing == SQLITE_ROW || existing == SQLITE_DONE else { try check(existing); continue }
 
                 try check(sqlite3_reset(metaStmt))
                 try bindText(metaStmt, 1, msgID)
@@ -477,7 +729,7 @@ final class LocalSearchIndex: @unchecked Sendable {
             return try querySync(query: query, accountID: accountID, folder: folder, smartLabel: smartLabel, category: category, unreadOnly: unreadOnly, limit: limit)
         } catch {
             recordFailure(error)
-            return LocalSearchResult(messageIDs: [], totalMatches: 0, elapsedMs: 0, indexedCount: indexedCount)
+            return LocalSearchResult(messageIDs: [], totalMatches: 0, elapsedMs: 0, indexedCount: indexedCount, failed: true)
         }
     }
 
@@ -495,13 +747,13 @@ final class LocalSearchIndex: @unchecked Sendable {
         var useFTS = false
 
         var ftsParts: [String] = []
-        if !parsed.freeTerms.isEmpty {
-            ftsParts.append(parsed.freeTerms.map { ftsToken($0) }.joined(separator: " AND "))
+        if let freeExpr = buildFreeTermsFTS(parsed.freeTerms) {
+            ftsParts.append(freeExpr)
         }
-        if let f = parsed.from { ftsParts.append("from_text:\(ftsToken(f))") }
-        if let t = parsed.to { ftsParts.append("to_text:\(ftsToken(t))") }
-        if let s = parsed.subject { ftsParts.append("subject:\(ftsToken(s))") }
-        if let b = parsed.body { ftsParts.append("(body_text:\(ftsToken(b)) OR attachment_text:\(ftsToken(b)))") }
+        if let f = parsed.from, let tok = ftsToken(f) { ftsParts.append("from_text:\(tok)") }
+        if let t = parsed.to, let tok = ftsToken(t) { ftsParts.append("to_text:\(tok)") }
+        if let s = parsed.subject, let tok = ftsToken(s) { ftsParts.append("subject:\(tok)") }
+        if let b = parsed.body, let tok = ftsToken(b) { ftsParts.append("(body_text:\(tok) OR attachment_text:\(tok))") }
 
         let ftsQuery = ftsParts.joined(separator: " AND ")
         if !ftsQuery.isEmpty {
@@ -650,10 +902,32 @@ final class LocalSearchIndex: @unchecked Sendable {
         return result
     }
 
-    private func ftsToken(_ raw: String) -> String {
+    private func buildFreeTermsFTS(_ terms: [String]) -> String? {
+        guard !terms.isEmpty else { return nil }
+        var clauses: [String] = []
+        var pendingOr = false
+        for raw in terms {
+            if raw == "OR" {
+                if !clauses.isEmpty { pendingOr = true }
+                continue
+            }
+            guard let tok = ftsToken(raw) else { continue }
+            if pendingOr, !clauses.isEmpty {
+                let prev = clauses.removeLast()
+                clauses.append("(\(prev) OR \(tok))")
+                pendingOr = false
+            } else {
+                clauses.append(tok)
+            }
+        }
+        guard !clauses.isEmpty else { return nil }
+        return clauses.joined(separator: " AND ")
+    }
+
+    private func ftsToken(_ raw: String) -> String? {
         let cleaned = raw.replacingOccurrences(of: "\"", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return "\"\"" }
+        guard !cleaned.isEmpty else { return nil }
         return "\"\(cleaned)\"*"
     }
 
@@ -748,6 +1022,10 @@ final class LocalSearchIndex: @unchecked Sendable {
         idx.upsertBatchSync([m1])
         let r5 = idx.searchSync(query: "Acme")
         guard r5.messageIDs == [m1.id] else { throw MailError("FTS body preserved across header re-upsert failed: \(r5.messageIDs)") }
+        guard let noOpDB = idx.db else { throw MailError("Fixture index failed to open") }
+        try idx.exec(noOpDB, "CREATE TRIGGER reject_unchanged BEFORE UPDATE ON messages_meta BEGIN SELECT RAISE(ABORT, 'unchanged row was rewritten'); END;")
+        guard idx.upsertBatchSync([m1]), idx.lastFailure == nil else { throw MailError("Unchanged header was unnecessarily rewritten") }
+        try idx.exec(noOpDB, "DROP TRIGGER reject_unchanged;")
         // Single-character prefix query must match using prefix='1 2 3'.
         let r6 = idx.searchSync(query: "s")
         guard r6.messageIDs.contains(m1.id) else { throw MailError("FTS 1-char prefix failed: \(r6.messageIDs)") }
@@ -762,6 +1040,84 @@ final class LocalSearchIndex: @unchecked Sendable {
               try idx.scalarInt(db, "SELECT COUNT(*) FROM messages_fts;") == 2,
               try idx.scalarInt(db, "SELECT COUNT(*) FROM (SELECT account_id, mailbox, uid FROM messages_meta GROUP BY account_id, mailbox, uid HAVING COUNT(*) > 1);") == 0 else {
             throw MailError("Duplicate replay or concurrent index writers produced duplicate rows")
+        }
+        var changed = m1
+        changed.subject = "Updated launch ticket"
+        changed.isRead = true
+        var newMessage = m2
+        newMessage.uid = 3
+        newMessage.subject = "Recent arrival"
+        idx.upsertBatchSync([changed, newMessage])
+        guard idx.searchSync(query: "subject:Updated").messageIDs == [m1.id],
+              idx.searchSync(query: "subject:Recent").messageIDs == [newMessage.id],
+              idx.searchSync(query: "Acme").messageIDs == [m1.id],
+              idx.searchSync(query: "subject:invoice").messageIDs.isEmpty else {
+            throw MailError("Incremental header indexing lost the update, new message, or stored body")
+        }
+        // OR queries and empty field operators must work cleanly without FTS syntax errors.
+        let orHit = idx.searchSync(query: "Updated OR Boarding")
+        guard !orHit.failed, Set(orHit.messageIDs) == Set([m1.id, m2.id]) else {
+            throw MailError("FTS OR query failed: \(orHit.messageIDs)")
+        }
+        let emptyOpHit = idx.searchSync(query: "from: Updated")
+        guard !emptyOpHit.failed, emptyOpHit.messageIDs == [m1.id] else {
+            throw MailError("FTS empty operator failed: \(emptyOpHit.messageIDs)")
+        }
+        // Duplicate Message-ID copies in different folders must both remain searchable by folder.
+        let archiveCopy = MailMessage(accountID: acc, uid: 10, mailbox: "[Gmail]/All Mail", role: .archive, fromName: "Stripe Billing", fromAddr: "billing@stripe.com", subject: "Updated launch ticket", date: now, isRead: true, messageID: "<inv1>", preview: "Amount paid $128.00", toAddresses: "me@example.com")
+        guard idx.upsertBatchSync([archiveCopy]),
+              idx.searchSync(query: "Updated", folder: "inbox").messageIDs == [m1.id],
+              idx.searchSync(query: "Updated", folder: "archive").messageIDs == [archiveCopy.id] else {
+            throw MailError("Duplicate Message-ID across folders was not independently searchable")
+        }
+        // Batches of 49, 50, 51, and 500 messages must all index completely.
+        var batchMessages: [MailMessage] = []
+        for size in [49, 50, 51, 500] {
+            let baseUID = UInt32(1000 * size)
+            let group = (0..<size).map { i in
+                MailMessage(accountID: acc, uid: baseUID + UInt32(i), mailbox: "INBOX", role: .inbox,
+                            fromName: "Batch\(size)", fromAddr: "b\(size)@example.test",
+                            subject: "BatchSize\(size) item \(i)", date: now, isRead: false,
+                            messageID: "<b-\(size)-\(i)>", preview: "Token\(size)_\(i)")
+            }
+            guard idx.upsertBatchSync(group), idx.lastFailure == nil else {
+                throw MailError("Batch size \(size) indexing failed")
+            }
+            let checkFirst = idx.searchSync(query: "Token\(size)_0")
+            let checkLast = idx.searchSync(query: "Token\(size)_\(size - 1)")
+            guard checkFirst.messageIDs == [group[0].id], checkLast.messageIDs == [group[size - 1].id] else {
+                throw MailError("Batch size \(size) search verification failed")
+            }
+            batchMessages.append(contentsOf: group)
+        }
+        // Folder move (old UID removed, new UID added) + stale pruning + account removal + rebuild consistency.
+        let secondAcc = UUID()
+        let secondAccMsg = MailMessage(accountID: secondAcc, uid: 1, mailbox: "INBOX", role: .inbox, fromName: "Other", fromAddr: "other@example.test", subject: "SecondAccountUnique", date: now, isRead: false, messageID: "<other1>", preview: "Second account")
+        guard idx.upsertBatchSync([secondAccMsg]),
+              idx.searchSync(query: "SecondAccountUnique", accountID: secondAcc).messageIDs == [secondAccMsg.id] else {
+            throw MailError("Second account indexing failed")
+        }
+        guard idx.deleteAccount(accountID: secondAcc),
+              idx.searchSync(query: "SecondAccountUnique").messageIDs.isEmpty else {
+            throw MailError("Account removal left stale search rows")
+        }
+        let movedMsg = MailMessage(accountID: acc, uid: 99, mailbox: "Archive", role: .archive, fromName: "Air India", fromAddr: "tickets@airindia.com", subject: "Boarding Pass for AI-302", date: yesterday, isRead: true, messageID: "<flt2>", preview: "PNR ABC123", toAddresses: "me@example.com")
+        guard idx.syncSnapshotSync([movedMsg], removedIDs: [m2.id]),
+              idx.searchSync(query: "Boarding", folder: "inbox").messageIDs.isEmpty,
+              idx.searchSync(query: "Boarding", folder: "archive").messageIDs == [movedMsg.id] else {
+            throw MailError("Folder move sync left stale source row or missed destination")
+        }
+        let keepOnly: Set<String> = [m1.id, movedMsg.id]
+        guard idx.syncSnapshotSync([], pruneAgainstValidIDs: keepOnly),
+              idx.indexedIDsSync() == keepOnly,
+              idx.indexedCount == 2 else {
+            throw MailError("Stale row pruning did not converge to exact valid ID set")
+        }
+        guard idx.rebuildSync([changed, movedMsg]),
+              idx.indexedIDsSync() == keepOnly,
+              idx.indexedCount == 2,
+              idx.searchSync(query: "Boarding").messageIDs == [movedMsg.id] else {
+            throw MailError("Index rebuild did not produce consistent rows")
         }
         print("Index duplicate replay and two-writer fixture OK")
         print("LocalSearchIndex FTS5 OK (search took \(String(format: "%.2f", r1.elapsedMs))ms, 1-char took \(String(format: "%.2f", r6.elapsedMs))ms)")

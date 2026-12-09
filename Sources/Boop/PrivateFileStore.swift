@@ -3,7 +3,7 @@ import Foundation
 import os
 
 struct StorageFailure: Error, LocalizedError, Equatable, Sendable {
-    enum Area: String, Sendable { case mailOrganization, snoozedMail, assistantRules, accountSettings, offlineBody, searchIndex, sendQueue, backupRestore, moveReceipt }
+    enum Area: String, Sendable { case mailOrganization, snoozedMail, assistantRules, accountSettings, offlineBody, searchIndex, sendQueue, backupRestore, moveReceipt, mailCache }
     let area: Area
     let code: Int
     init(_ area: Area, code: Int) { self.area = area; self.code = code }
@@ -20,6 +20,7 @@ struct StorageFailure: Error, LocalizedError, Equatable, Sendable {
         case .sendQueue: operation = "The send queue could not be saved. Check its status before retrying."
         case .backupRestore: operation = "Backup restore could not finish. The recovery copy was preserved."
         case .moveReceipt: operation = "Move recovery information could not be saved or cleaned up. Check both folders before retrying."
+        case .mailCache: operation = "Saved local mail cache could not be read; AckMail will re-sync from your mail server."
         }
         return "\(operation) Storage error \(code). Check free disk space and permissions, then retry."
     }

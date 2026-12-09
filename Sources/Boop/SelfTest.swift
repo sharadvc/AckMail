@@ -243,9 +243,81 @@ enum SelfTest {
             AppModel.testingStoreDirectory = dir
             var account = Account(preset: .custom, email: "fixture@example.com", username: "fixture")
             account.imapHost = "127.0.0.1"
+            let scheduleNow = Date()
+            var sleepProbe = ScheduledMail(accountID: account.id, to: "fixture@example.com", cc: "", subject: "", body: "", inReplyTo: nil, sendAt: scheduleNow.addingTimeInterval(3600))
+            guard !AppModel.scheduledDeliveryNeedsSleepAssertion([sleepProbe], pendingSendID: nil, sendingItemID: nil, now: scheduleNow),
+                  AppModel.scheduledDeliveryNeedsSleepAssertion([sleepProbe], pendingSendID: sleepProbe.id, sendingItemID: nil, now: scheduleNow),
+                  AppModel.scheduledDeliveryNeedsSleepAssertion([sleepProbe], pendingSendID: nil, sendingItemID: sleepProbe.id, now: scheduleNow),
+                  AppModel.scheduledDeliveryNeedsSleepAssertion([sleepProbe], pendingSendID: nil, sendingItemID: nil, now: sleepProbe.sendAt) else {
+                throw MailError("Scheduled delivery sleep assertion timing failed")
+            }
+            sleepProbe.lastTried = scheduleNow
+            guard !AppModel.scheduledDeliveryNeedsSleepAssertion([sleepProbe], pendingSendID: nil, sendingItemID: nil, now: sleepProbe.sendAt) else {
+                throw MailError("An attempted send kept the Mac awake")
+            }
+            let brokenDirectory = dir.appendingPathComponent("broken-queue", isDirectory: true)
+            try FileManager.default.createDirectory(at: brokenDirectory, withIntermediateDirectories: true)
+            let brokenQueue = brokenDirectory.appendingPathComponent("scheduled.json")
+            let originalQueue = Data("invalid queue fixture".utf8)
+            try originalQueue.write(to: brokenQueue)
+            AppModel.testingStoreDirectory = brokenDirectory
+            let brokenModel = AppModel(managesBackgroundMail: false)
+            brokenModel.accounts = [account]
+            var blockedDraft = Draft(); blockedDraft.accountID = account.id; blockedDraft.to = "recipient@example.com"; blockedDraft.body = "preserve me"
+            brokenModel.draft = blockedDraft
+            guard brokenModel.scheduledQueueError != nil,
+                  brokenModel.enqueue(blockedDraft, at: Date().addingTimeInterval(60)) != nil else {
+                throw MailError("Unreadable queue did not block scheduling")
+            }
+            await brokenModel.send()
+            await brokenModel.sendDue()
+            guard brokenModel.draft.body == blockedDraft.body, brokenModel.draftError != nil,
+                  try Data(contentsOf: brokenQueue) == originalQueue else {
+                throw MailError("Unreadable queue was overwritten or draft was lost")
+            }
+            let damagedDirectory = dir.appendingPathComponent("damaged-stores", isDirectory: true)
+            try FileManager.default.createDirectory(at: damagedDirectory, withIntermediateDirectories: true)
+            let damagedNames = ["accounts.json", "snoozed.json", "follow-up-reminders.json"]
+            for name in damagedNames { try originalQueue.write(to: damagedDirectory.appendingPathComponent(name)) }
+            try FileManager.default.createDirectory(at: damagedDirectory.appendingPathComponent("composer-draft.json"), withIntermediateDirectories: true)
+            AppModel.testingStoreDirectory = damagedDirectory
+            let damaged = AppModel(managesBackgroundMail: false)
+            guard damaged.accountStoreError != nil, damaged.snoozedStoreError != nil,
+                  damaged.followUpStoreError != nil, damaged.draftError != nil else {
+                throw MailError("Unreadable workflow store was not surfaced")
+            }
+            do { try await damaged.addAccount(account, password: "fixture"); throw MailError("Unreadable accounts allowed setup") }
+            catch let error as MailError where error.localizedDescription.contains("Account settings") { }
+            damaged.accounts = [account]
+            let snoozeProbe = MailMessage(accountID: account.id, uid: 1, mailbox: "INBOX", role: .inbox,
+                fromName: "Fixture", fromAddr: "fixture@example.com", subject: "Fixture", date: Date(), isRead: false,
+                messageID: "<fixture>", preview: "")
+            damaged.snooze(snoozeProbe, until: Date().addingTimeInterval(60))
+            var sentProbe = snoozeProbe; sentProbe.role = .sent
+            damaged.setFollowUpReminder(sentProbe, after: 60)
+            damaged.removeAccount(account)
+            damaged.flushComposerDraft()
+            guard damaged.accounts.count == 1, damaged.snoozed.isEmpty, damaged.followUpReminders.isEmpty else {
+                throw MailError("Unreadable workflow store allowed mutation")
+            }
+            for name in damagedNames where try Data(contentsOf: damagedDirectory.appendingPathComponent(name)) != originalQueue {
+                throw MailError("Unreadable workflow store was overwritten")
+            }
+            AppModel.testingStoreDirectory = dir
             let message = MailMessage(accountID: account.id, uid: 1, mailbox: "INBOX", role: .inbox,
                                       fromName: "Fixture", fromAddr: "fixture@example.com", subject: "Hello",
                                       date: nil, isRead: false, messageID: "<fixture>", preview: "")
+            var indexBefore: [String: MailMessage] = [:]
+            for uid in UInt32(1)...60 {
+                var item = message; item.uid = uid; indexBefore[item.id] = item
+            }
+            var indexAfter = indexBefore
+            var newIndexMessage = message; newIndexMessage.uid = 61
+            indexAfter[newIndexMessage.id] = newIndexMessage
+            guard AppModel.changedIndexMessages(indexAfter, since: indexBefore).map(\.id) == [newIndexMessage.id],
+                  AppModel.changedIndexMessages(indexAfter, since: indexAfter).isEmpty else {
+                throw MailError("A small inbox update was not selected for indexing")
+            }
             let old: [UUID: [FolderRole: [UInt32: MailMessage]]] = [account.id: [.inbox: [1: message]]]
             try JSONEncoder().encode([account]).write(to: dir.appendingPathComponent("accounts.json"))
             try JSONEncoder().encode(old).write(to: dir.appendingPathComponent("cache.json"))
@@ -1069,14 +1141,112 @@ enum SelfTest {
         AppModel.testingStoreDirectory = directory
         OfflineBodyStore.testingRootDirectory = directory.appendingPathComponent("offline")
         LocalSearchIndex.testingDatabaseURL = directory.appendingPathComponent("probe.sqlite")
-        func account(_ port: Int) -> Account {
+        func account(_ port: Int, smtpPort: Int? = nil) -> Account {
             var value = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
             value.imapHost = "127.0.0.1"; value.imapPort = port; value.imapSecurity = .none
+            if let smtpPort { value.smtpHost = "127.0.0.1"; value.smtpPort = smtpPort; value.smtpSecurity = .none }
             return value
         }
-        let slow = account(slowPort), fast = account(fastPort)
+        let slow = account(slowPort, smtpPort: args[0] == "mcp-approval" ? fastPort : nil), fast = account(fastPort)
         let model = AppModel.phase0bFixture(accounts: [slow, fast], messageCount: 100)
         switch args[0] {
+        case "index-single-arrival":
+            guard await model.phase0bIndexSingleArrival(slow) else { print("FAIL: one cached arrival did not reach search index"); exit(1) }
+            print("One cached arrival reaches the search index")
+        case "backfill-recovery":
+            guard await model.phase0bBackfillRecovery(slow) else { print("FAIL: backfill retry, inbox publication or persistence"); exit(1) }
+            print("Backfill retry restores and persists the complete inbox")
+        case "mcp-approval":
+            model.folders[slow.id, default: []].append(Folder(name: "Drafts", role: .drafts))
+            let defaults = UserDefaults.standard
+            let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+            var settings = original
+            settings["mcpEnabled"] = true
+            settings[MCPWriteAccessPolicy.key] = true
+            settings["mcpAllowedAccountIDs"] = [slow.id.uuidString]
+            settings["ackmail.signature"] = "Fixture Signature"
+            defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+            let id = "\(slow.id.uuidString)-INBOX-1"
+            let readArgs: [String: Any] = ["id": id, "read": true, "confirm": true]
+            var readOnly = settings
+            readOnly[MCPWriteAccessPolicy.key] = false
+            defaults.setVolatileDomain(readOnly, forName: UserDefaults.argumentDomain)
+            let readOnlyServer = MCPServer(model: model, presentApproval: { _ in true }, passwordForAccount: { _ in "fixture" })
+            do { _ = try await readOnlyServer.callTool("draft_reply", ["id": id, "body": "Reviewed fixture draft"]); print("FAIL: read-only MCP saved a draft"); exit(1) }
+            catch { guard error.localizedDescription.contains("disabled") else { print("ERROR: read-only draft failed unexpectedly"); exit(2) } }
+            defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+            var deniedActions: [MCPActionDescription] = []
+            let deny = MCPServer(model: model, presentApproval: { action in deniedActions.append(action); return false }, passwordForAccount: { _ in "fixture" })
+            do { _ = try await deny.callTool("mark_read", readArgs); print("FAIL: denied MCP write ran"); exit(1) }
+            catch { guard error.localizedDescription.contains("not approved") else { print("ERROR: denial did not reach approval"); exit(2) } }
+            do { _ = try await deny.callTool("send_reply", ["id": id, "body": "Reviewed fixture reply", "confirm": true]); print("FAIL: denied MCP reply ran"); exit(1) }
+            catch { guard error.localizedDescription.contains("not approved") else { print("ERROR: reply denial did not reach approval"); exit(2) } }
+            guard let reply = deniedActions.last, reply.kind == "send_reply", reply.accountID == slow.id.uuidString,
+                  reply.messageID == id, reply.detail.contains("To: fixture@example.test"),
+                      reply.detail.contains("Reviewed fixture reply\n\nFixture Signature") else {
+                print("FAIL: reply approval omitted its account, recipient, message, or body"); exit(1)
+            }
+            do { _ = try await deny.callTool("draft_reply", ["id": id, "body": "Reviewed fixture draft"]); print("FAIL: denied MCP draft ran"); exit(1) }
+            catch { guard error.localizedDescription.contains("not approved") else { print("ERROR: draft denial did not reach approval"); exit(2) } }
+            guard deniedActions.last?.kind == "draft_reply", deniedActions.last?.detail.contains("Reviewed fixture draft") == true else {
+                print("FAIL: draft approval omitted its text"); exit(1)
+            }
+            let revoke = MCPServer(model: model, presentApproval: { _ in
+                var revoked = settings
+                revoked[MCPWriteAccessPolicy.key] = false
+                defaults.setVolatileDomain(revoked, forName: UserDefaults.argumentDomain)
+                return true
+            }, passwordForAccount: { _ in "fixture" })
+            do { _ = try await revoke.callTool("mark_read", readArgs); print("FAIL: revoked MCP write ran"); exit(1) }
+            catch { guard error.localizedDescription.contains("not approved") else { print("ERROR: revoked approval failed unexpectedly"); exit(2) } }
+            defaults.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
+            var seen: MCPActionDescription?
+            let approve = MCPServer(model: model, presentApproval: { action in seen = action; return true }, passwordForAccount: { _ in "fixture" })
+            do {
+                _ = try await approve.callTool("mark_read", readArgs)
+                guard seen?.kind == "mark_read", seen?.accountID == slow.id.uuidString,
+                      seen?.messageID == id, seen?.detail.contains("Set status: read") == true else {
+                    print("FAIL: native approval did not contain the exact target and action"); exit(1)
+                }
+                _ = try await approve.callTool("send_reply", ["id": id, "body": "Reviewed fixture reply", "confirm": true])
+                guard seen?.kind == "send_reply", seen?.detail.contains("To: fixture@example.test") == true,
+                      seen?.detail.contains("Reviewed fixture reply\n\nFixture Signature") == true else {
+                    print("FAIL: sent reply did not match the reviewed target and text"); exit(1)
+                }
+                _ = try await approve.callTool("draft_reply", ["id": id, "body": "Reviewed fixture draft"])
+                guard seen?.kind == "draft_reply", seen?.detail.contains("To: fixture@example.test") == true,
+                      seen?.detail.contains("Reviewed fixture draft") == true else {
+                    print("FAIL: saved draft did not match the reviewed target and text"); exit(1)
+                }
+            } catch { print("ERROR: approved MCP write failed: \(PrivacySafeDiagnostic.error(error))"); exit(2) }
+        case "prepared-reply":
+            guard var message = model.sourceMessage("\(slow.id.uuidString)-INBOX-1") else { exit(2) }
+            do {
+                let prepared = try model.prepareQuickReply(message, text: "Reviewed fixture reply")
+                let encoded = Data(prepared.text.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+                let raw = String(decoding: prepared.raw, as: UTF8.self)
+                guard prepared.recipient == "fixture@example.test", raw.contains(encoded),
+                      raw.contains("To: \(prepared.recipient)"), raw.contains("Subject: ") else {
+                    print("FAIL: prepared reply does not match reviewed details"); exit(1)
+                }
+                message.subject = "Changed after preparation"
+                let changed = try model.prepareQuickReply(message, text: "Different reply")
+                guard prepared.subject != changed.subject, prepared.text != changed.text,
+                      prepared.raw != changed.raw, String(decoding: prepared.raw, as: UTF8.self).contains(encoded) else {
+                    print("FAIL: prepared reply was not frozen"); exit(1)
+                }
+            } catch { print("FAIL: prepared reply fixture failed"); exit(1) }
+        case "final-batch-category":
+            for _ in 0..<500 where !model.labelSnapshotReady { try? await Task.sleep(for: .milliseconds(10)) }
+            guard model.labelSnapshotReady else { exit(2) }
+            model.phase0bPublishFinalBatch(slow.id)
+            for _ in 0..<200 where !model.inboxMessages(for: .primary).contains(where: { $0.uid == 9999 && $0.accountID == slow.id }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard model.inboxMessages(for: .primary).contains(where: { $0.uid == 9999 && $0.accountID == slow.id }) else {
+                print("FAIL: final batch absent from category"); exit(1)
+            }
         case let scenario where scenario.hasPrefix("notch-preview-"):
             let mode = String(scenario.dropFirst("notch-preview-".count))
             guard let message = model.sourceMessage("\(slow.id.uuidString)-INBOX-1") else { exit(1) }
@@ -1174,6 +1344,30 @@ enum SelfTest {
             let ticket = model.mailboxActionTicket(accountID: slow.id, mailbox: "INBOX")
             model.removeAccount(slow)
             guard !ticket.isCurrent else { print("Queued action survived account removal"); exit(1) }
+        case "remove-account-with-queue":
+            let ticket = model.mailboxActionTicket(accountID: slow.id, mailbox: "INBOX")
+            var queued = ScheduledMail(accountID: slow.id, to: "fixture@example.test", cc: "", subject: "fixture", body: "fixture", inReplyTo: nil, sendAt: Date().addingTimeInterval(3600))
+            model.scheduled = [queued]
+            model.removeAccount(slow)
+            guard model.accounts.contains(where: { $0.id == slow.id }), model.scheduled == [queued], ticket.isCurrent,
+                  model.actionError?.contains("Check Sent") == true else { print("Account removal orphaned queued mail"); exit(1) }
+            queued.lastTried = Date()
+            model.scheduled = [queued]
+            model.removeAccount(slow)
+            guard model.accounts.contains(where: { $0.id == slow.id }), model.scheduled == [queued], ticket.isCurrent else {
+                print("Account removal orphaned an uncertain send"); exit(1)
+            }
+        case "remove-account-write-failure":
+            let ticket = model.mailboxActionTicket(accountID: slow.id, mailbox: "INBOX")
+            setenv("BOOP_FAULT", "fail-directory-fsync", 1)
+            model.removeAccount(slow)
+            unsetenv("BOOP_FAULT")
+            guard model.accounts.contains(where: { $0.id == slow.id }), ticket.isCurrent,
+                  model.actionError != nil, model.accountStoreError != nil else { print("Failed account removal discarded active state"); exit(1) }
+            model.removeAccount(slow)
+            guard model.accounts.contains(where: { $0.id == slow.id }), ticket.isCurrent else {
+                print("Uncertain account state allowed another removal"); exit(1)
+            }
         case "directory-sync-failure":
             model.phase0bForgetValidity(slow.id)
             setenv("BOOP_FAULT", "fail-directory-fsync", 1)
@@ -1441,6 +1635,17 @@ enum SelfTest {
                 }
                 print("Per-account TLS consent is explicit and bound to server configuration")
             } catch { print("TLS consent regression failed"); exit(1) }
+            return
+        }
+        if args.contains("--transport-security-test") {
+            var account = Account(preset: .custom, email: "fixture@example.test", username: "fixture")
+            account.imapHost = "remote.invalid"; account.imapSecurity = .none
+            account.smtpHost = "remote.invalid"; account.smtpSecurity = .none
+            do { _ = try IMAPSession(account, "fixture"); print("Remote plaintext IMAP accepted"); exit(1) }
+            catch { guard error.localizedDescription.contains("Unencrypted IMAP") else { print("IMAP reached the network before the guard"); exit(1) } }
+            do { try SMTP.send(account, "fixture", from: "fixture@example.test", to: ["other@example.test"], raw: Data()); print("Remote plaintext SMTP accepted"); exit(1) }
+            catch { guard error.localizedDescription.contains("Unencrypted SMTP") else { print("SMTP reached the network before the guard"); exit(1) } }
+            print("Remote plaintext IMAP and SMTP rejected before network access")
             return
         }
         if let index = args.firstIndex(of: "--dovecot-fixture"), args.count > index + 1 {

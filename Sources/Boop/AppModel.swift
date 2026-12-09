@@ -190,6 +190,9 @@ final class AppModel: ObservableObject {
     enum Detail: Equatable { case empty, message(String), compose, addAccount, settings, scheduled, snoozed, subscriptions, calendar, followUpReminders, important, otherMail, waitingReplies, chat }
 
     @Published var accounts: [Account] = []
+    @Published private(set) var accountStoreError: String?
+    @Published private(set) var snoozedStoreError: String?
+    @Published private(set) var followUpStoreError: String?
     @Published private(set) var mailOrganization = MailOrganization()
     private var organizationLoadFailed = false
     @Published var filter: UUID?                       // nil = all accounts
@@ -249,11 +252,16 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var scheduled: [ScheduledMail] = [] { didSet { updateScheduledSleepAssertion() } }
+    @Published private(set) var scheduledQueueError: String?
     private var scheduledSleepActivity: NSObjectProtocol?
 
-    private func updateScheduledSleepAssertion() {
+    static func scheduledDeliveryNeedsSleepAssertion(_ items: [ScheduledMail], pendingSendID: UUID?, sendingItemID: UUID?, now: Date) -> Bool {
+        sendingItemID != nil || pendingSendID != nil || items.contains { $0.lastTried == nil && $0.sendAt <= now }
+    }
+
+    private func updateScheduledSleepAssertion(now: Date = Date()) {
         guard managesBackgroundMail else { return }
-        let hasPending = sendingItemID != nil || scheduled.contains { $0.lastTried == nil }
+        let hasPending = Self.scheduledDeliveryNeedsSleepAssertion(scheduled, pendingSendID: pendingSendID, sendingItemID: sendingItemID, now: now)
         if hasPending && scheduledSleepActivity == nil {
             scheduledSleepActivity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Deliver scheduled email")
         } else if !hasPending, let activity = scheduledSleepActivity {
@@ -261,7 +269,7 @@ final class AppModel: ObservableObject {
             scheduledSleepActivity = nil
         }
     }
-    @Published private(set) var pendingSendID: UUID?
+    @Published private(set) var pendingSendID: UUID? { didSet { updateScheduledSleepAssertion() } }
     @Published private(set) var sendingItemID: UUID? { didSet { updateScheduledSleepAssertion() } }
     @Published private(set) var snoozed: [String: SnoozedMail] = [:]
     @Published private(set) var followUpReminders: [FollowUpReminder] = []
@@ -286,7 +294,24 @@ final class AppModel: ObservableObject {
     /// Every message loaded so far, per account and folder role, keyed by UID. Folder switches read from here,
     /// and a refresh only downloads messages newer than the newest cached UID. Saved to disk between launches.
     private var folderListSnapshots: [FolderRole: [MailMessage]] = [:]
-    private var cache: [UUID: [String: [UInt32: MailMessage]]] = [:] { didSet { folderListSnapshots.removeAll() } }
+    private var cacheRevision: UInt64 = 0
+    private var lastIndexedRevision: UInt64 = 0
+    private var hasCompletedInitialIndexSync = false
+    private var lastIndexedMessages: [String: MailMessage] = [:]
+    private var indexingSnapshotInFlight = false
+    private var indexingSnapshotPending = false
+    var isSearchIndexCurrent: Bool {
+        LocalSearchIndex.shared.lastFailure == nil
+            && !indexingSnapshotInFlight
+            && !indexingSnapshotPending
+            && hasCompletedInitialIndexSync
+            && lastIndexedRevision == cacheRevision
+            && mailboxInvalidations.isEmpty
+    }
+    nonisolated static func changedIndexMessages(_ current: [String: MailMessage], since previous: [String: MailMessage]) -> [MailMessage] {
+        current.values.filter { previous[$0.id] != $0 }
+    }
+    private var cache: [UUID: [String: [UInt32: MailMessage]]] = [:] { didSet { cacheRevision &+= 1; folderListSnapshots.removeAll() } }
     private var agentMovePlans: [String: AgentMovePlan] = [:]
     private let cacheWriteQueue = DispatchQueue(label: "boop.cache-write", qos: .utility)
     private let senderStatsWriteQueue = DispatchQueue(label: "boop.sender-stats-write", qos: .utility)
@@ -308,14 +333,16 @@ final class AppModel: ObservableObject {
     private var idleTaskOwners: [UUID: UUID] = [:]
     private var lastPollAttempts: [UUID: Date] = [:]
 
-    var connectionNeedsAttention: Bool { !networkOnline || !errors.isEmpty || !recoveringIdleAccounts.isEmpty }
+    var connectionNeedsAttention: Bool { !networkOnline || !errors.isEmpty || !backfillErrors.isEmpty || !recoveringIdleAccounts.isEmpty }
     var hasVerifiedConnections: Bool { !accounts.isEmpty && accounts.allSatisfy { lastAccountSync[$0.id] != nil } }
     var connectionSummary: String {
         if accounts.isEmpty { return "No accounts connected" }
         if !networkOnline { return "Offline — cached mail is available" }
         if !errors.isEmpty { return "Sync needs attention — cached mail is available" }
+        if !backfillErrors.isEmpty { return "Background mail sync needs attention — retrying automatically" }
         if !recoveringIdleAccounts.isEmpty { return "Reconnecting live updates — cached mail is available" }
         if loading { return "Syncing mail" }
+        if !backfilling.isEmpty { return "Loading mail history" }
         if !healthyIdleAccounts.isEmpty { return "Live updates: \(healthyIdleAccounts.count) of \(accounts.count) accounts" }
         return hasVerifiedConnections ? "Mail checked — polling for updates" : "Waiting for a verified connection"
     }
@@ -580,6 +607,8 @@ final class AppModel: ObservableObject {
         derivedSnapshotCooldownTask = nil
 
         let cacheSnapshot = cache
+        let snapshotRevision = cacheRevision
+        let indexBaseline = lastIndexedMessages
         let validitySnapshot = uidValidities
         let snoozedIDs = Set(snoozed.keys)
         let importanceAddresses = ownImportanceAddresses
@@ -819,11 +848,48 @@ final class AppModel: ObservableObject {
             }
             let allOrganizable = dedupedByKey.values.sorted { ($0.date?.timeIntervalSinceReferenceDate ?? -.infinity) > ($1.date?.timeIntervalSinceReferenceDate ?? -.infinity) }
             if !benchmarkIsolation {
+                let indexSnapshot: [String: MailMessage]
+                if hasHiddenMoves {
+                    indexSnapshot = idIndex.filter { !hiddenMoveIDs.contains($0.key) }
+                } else {
+                    indexSnapshot = idIndex
+                }
+                let changedMessages = Self.changedIndexMessages(indexSnapshot, since: indexBaseline)
+                let removedIDs = indexBaseline.keys.filter { indexSnapshot[$0] == nil }
                 await MainActor.run { [weak self] in
-                    guard let self, self.uidValidities == validitySnapshot, self.mailboxInvalidations.isEmpty,
-                          (LocalSearchIndex.shared.lastFailure != nil || LocalSearchIndex.shared.indexedCount + 50 < allOrganizable.count),
-                          !LocalSearchIndex.shared.backfillProgress.active else { return }
-                    LocalSearchIndex.shared.indexBatch(allOrganizable)
+                    guard let self, self.cacheRevision == snapshotRevision,
+                          self.uidValidities == validitySnapshot, self.mailboxInvalidations.isEmpty else { return }
+                    if self.indexingSnapshotInFlight { self.indexingSnapshotPending = true; return }
+                    let needsRetry = LocalSearchIndex.shared.lastFailure != nil
+                    let needsInitialPrune = !self.hasCompletedInitialIndexSync || needsRetry
+                    let batch = needsRetry ? Array(indexSnapshot.values) : changedMessages
+                    let pruneIDs: Set<String>? = needsInitialPrune ? Set(indexSnapshot.keys) : nil
+                    guard !batch.isEmpty || !removedIDs.isEmpty || pruneIDs != nil else {
+                        self.lastIndexedMessages = indexSnapshot
+                        self.lastIndexedRevision = snapshotRevision
+                        self.hasCompletedInitialIndexSync = true
+                        return
+                    }
+                    self.indexingSnapshotInFlight = true
+                    LocalSearchIndex.shared.syncSnapshot(batch, removedIDs: removedIDs, pruneAgainstValidIDs: pruneIDs, completion: { [weak self] succeeded in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.indexingSnapshotInFlight = false
+                            let generationChanged = self.uidValidities != validitySnapshot || !self.mailboxInvalidations.isEmpty
+                            if succeeded {
+                                self.lastIndexedMessages = generationChanged ? [:] : indexSnapshot
+                                if !generationChanged {
+                                    self.lastIndexedRevision = snapshotRevision
+                                    self.hasCompletedInitialIndexSync = true
+                                }
+                            }
+                            let pending = self.indexingSnapshotPending
+                            self.indexingSnapshotPending = false
+                            if succeeded && (pending || generationChanged || self.cacheRevision != snapshotRevision) {
+                                self.refreshDerivedSnapshots(inbox: self.inboxMessages)
+                            }
+                        }
+                    })
                 }
             }
             if shouldRunBackgroundMemory {
@@ -908,7 +974,7 @@ final class AppModel: ObservableObject {
                 self.otherCountsByAccount = otherCounts
                 self.inboxCategorySnapshots = finalCategories
                 self.messageByID = finalIDIndex
-                self.folderListSnapshots = finalFolderLists
+                if self.cacheRevision == snapshotRevision { self.folderListSnapshots = finalFolderLists }
                 self.threadIndex = finalThreads
                 self.waitingReplySnapshot = finalWaiting
                 self.waitingReplyCountsByAccount = finalWaitingCounts
@@ -982,7 +1048,9 @@ final class AppModel: ObservableObject {
     var loadedCount: Int { cache.values.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } } }
     func loadedCount(for account: UUID) -> Int { (cache[account] ?? [:]).values.reduce(0) { $0 + $1.count } }
 
-    static var testingStoreDirectory: URL?
+    static var testingStoreDirectory: URL? {
+        didSet { LocalSearchIndex.testingStoreDirectory = testingStoreDirectory }
+    }
     private static var storeURL: URL {
         let dir = testingStoreDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Boop")
         try? PrivateFileStore.secureDirectory(dir)
@@ -992,6 +1060,15 @@ final class AppModel: ObservableObject {
     private static var scheduleURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("scheduled.json") }
     private static var snoozeURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("snoozed.json") }
     private static var followUpURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("follow-up-reminders.json") }
+
+    private static func readOptionalStore<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+        do { return try JSONDecoder().decode(type, from: Data(contentsOf: url)) }
+        catch {
+            let failure = error as NSError
+            if failure.domain == NSCocoaErrorDomain && failure.code == NSFileReadNoSuchFileError { return nil }
+            throw error
+        }
+    }
     private static var cacheURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("cache.json") }
     private static var cacheBinaryURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("cache.bin") }
     private static var uidValidityURL: URL { storeURL.deletingLastPathComponent().appendingPathComponent("uid-validity.json") }
@@ -1003,44 +1080,65 @@ final class AppModel: ObservableObject {
         var inboxWatermarks: [UUID: UInt32]
         var unseen: [UUID: Int]
         var preSortedInbox: [MailMessage]
+        var corruptionWarning: String? = nil
     }
 
     nonisolated private static func readCacheSnapshot(for accounts: [Account], cacheURL: URL,
                                                        validityURL: URL, watermarkURL: URL) -> CacheDiskSnapshot {
         let accountIDs = Set(accounts.map(\.id))
         var cache: [UUID: [String: [UInt32: MailMessage]]] = [:]
+        var corruptNotes: [String] = []
         let binaryURL = cacheURL.deletingLastPathComponent().appendingPathComponent("cache.bin")
         let fm = FileManager.default
         let binMtime = (try? fm.attributesOfItem(atPath: binaryURL.path)[.modificationDate] as? Date)
         let jsonMtime = (try? fm.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date)
         var loadedFromBinary = false
-        if let binMtime, jsonMtime.map({ binMtime >= $0 }) ?? true,
-           let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
-           let decoded = MailCacheBinaryCodec.decode(data, allowedAccounts: accountIDs) {
-            cache = decoded
-            loadedFromBinary = true
+        if let binMtime, jsonMtime.map({ binMtime >= $0 }) ?? true {
+            if let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
+               let decoded = MailCacheBinaryCodec.decode(data, allowedAccounts: accountIDs) {
+                cache = decoded
+                loadedFromBinary = true
+            } else {
+                StorageDiagnostics.record(StorageFailure(.mailCache, code: Int(EFTYPE)))
+                corruptNotes.append("mail cache")
+            }
         }
-        if !loadedFromBinary, let data = try? Data(contentsOf: cacheURL) {
-            if let current = try? JSONDecoder().decode([UUID: [String: [UInt32: MailMessage]]].self, from: data) {
-                cache = current.filter { accountIDs.contains($0.key) }
-            } else if let old = try? JSONDecoder().decode([UUID: [FolderRole: [UInt32: MailMessage]]].self, from: data) {
-                for (id, roles) in old where accountIDs.contains(id) {
-                    for messages in roles.values {
-                        for message in messages.values { cache[id, default: [:]][message.mailbox, default: [:]][message.uid] = message }
+        if !loadedFromBinary, fm.fileExists(atPath: cacheURL.path) {
+            if let data = try? Data(contentsOf: cacheURL) {
+                if let current = try? JSONDecoder().decode([UUID: [String: [UInt32: MailMessage]]].self, from: data) {
+                    cache = current.filter { accountIDs.contains($0.key) }
+                } else if let old = try? JSONDecoder().decode([UUID: [FolderRole: [UInt32: MailMessage]]].self, from: data) {
+                    for (id, roles) in old where accountIDs.contains(id) {
+                        for messages in roles.values {
+                            for message in messages.values { cache[id, default: [:]][message.mailbox, default: [:]][message.uid] = message }
+                        }
                     }
+                } else {
+                    StorageDiagnostics.record(StorageFailure(.mailCache, code: Int(EFTYPE)))
+                    if !corruptNotes.contains("mail cache") { corruptNotes.append("mail cache") }
                 }
             }
         }
 
         var validities: [UUID: [String: UInt64]] = [:]
-        if let data = try? Data(contentsOf: validityURL),
-           let saved = try? JSONDecoder().decode([UUID: [String: UInt64]].self, from: data) {
-            validities = saved.filter { accountIDs.contains($0.key) }
+        if fm.fileExists(atPath: validityURL.path) {
+            if let data = try? Data(contentsOf: validityURL),
+               let saved = try? JSONDecoder().decode([UUID: [String: UInt64]].self, from: data) {
+                validities = saved.filter { accountIDs.contains($0.key) }
+            } else {
+                StorageDiagnostics.record(StorageFailure(.mailCache, code: Int(EFTYPE)))
+                corruptNotes.append("mailbox validity")
+            }
         }
         var watermarks: [UUID: UInt32] = [:]
-        if let data = try? Data(contentsOf: watermarkURL),
-           let saved = try? JSONDecoder().decode([UUID: UInt32].self, from: data) {
-            watermarks = saved.filter { accountIDs.contains($0.key) }
+        if fm.fileExists(atPath: watermarkURL.path) {
+            if let data = try? Data(contentsOf: watermarkURL),
+               let saved = try? JSONDecoder().decode([UUID: UInt32].self, from: data) {
+                watermarks = saved.filter { accountIDs.contains($0.key) }
+            } else {
+                StorageDiagnostics.record(StorageFailure(.mailCache, code: Int(EFTYPE)))
+                corruptNotes.append("inbox watermarks")
+            }
         }
         var unseen: [UUID: Int] = [:]
         var inboxList: [MailMessage] = []
@@ -1060,7 +1158,8 @@ final class AppModel: ObservableObject {
             unseen[id] = unread
         }
         inboxList.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-        return CacheDiskSnapshot(cache: cache, uidValidities: validities, inboxWatermarks: watermarks, unseen: unseen, preSortedInbox: inboxList)
+        let warning = corruptNotes.isEmpty ? nil : "Damaged local \(corruptNotes.joined(separator: ", ")) could not be read; AckMail will re-sync from your mail server."
+        return CacheDiskSnapshot(cache: cache, uidValidities: validities, inboxWatermarks: watermarks, unseen: unseen, preSortedInbox: inboxList, corruptionWarning: warning)
     }
 
     private let managesBackgroundMail: Bool
@@ -1092,14 +1191,23 @@ final class AppModel: ObservableObject {
             let failure = StorageFailure(.mailOrganization, error: error)
             StorageDiagnostics.record(failure); actionError = failure.localizedDescription
         }
-        if let data = try? Data(contentsOf: Self.scheduleURL), let s = try? JSONDecoder().decode([ScheduledMail].self, from: data) { scheduled = s }
-        if let data = try? Data(contentsOf: Self.snoozeURL), let s = try? JSONDecoder().decode([String: SnoozedMail].self, from: data) { snoozed = s }
-        if let data = try? Data(contentsOf: Self.followUpURL), let reminders = try? JSONDecoder().decode([FollowUpReminder].self, from: data) { followUpReminders = reminders }
-        if let data = try? Data(contentsOf: Self.storeURL), let a = try? JSONDecoder().decode([Account].self, from: data) { accounts = a }
-        if let data = try? Data(contentsOf: Self.composerDraftURL) {
-            do { draft = try JSONDecoder().decode(Draft.self, from: data) }
-            catch { composerDraftWritable = false; draftError = "Saved draft could not be read. Its file has been preserved." }
+        do {
+            scheduled = try JSONDecoder().decode([ScheduledMail].self, from: Data(contentsOf: Self.scheduleURL))
+        } catch {
+            let failure = error as NSError
+            if failure.domain != NSCocoaErrorDomain || failure.code != NSFileReadNoSuchFileError {
+                scheduledQueueError = "The saved send queue could not be read. It has been preserved; queued and composer sends are unavailable until it is recovered."
+                actionError = scheduledQueueError
+            }
         }
+        do { snoozed = try Self.readOptionalStore([String: SnoozedMail].self, from: Self.snoozeURL) ?? [:] }
+        catch { snoozedStoreError = "Saved snoozes could not be read and were preserved. Snoozes may appear in the inbox until recovered."; storageWarning = snoozedStoreError }
+        do { followUpReminders = try Self.readOptionalStore([FollowUpReminder].self, from: Self.followUpURL) ?? [] }
+        catch { followUpStoreError = "Saved follow-up reminders could not be read and were preserved. Reminders are unavailable until recovered."; storageWarning = followUpStoreError }
+        do { accounts = try Self.readOptionalStore([Account].self, from: Self.storeURL) ?? [] }
+        catch { accountStoreError = "Account settings could not be read and were preserved. Recover them before adding or changing accounts."; storageWarning = accountStoreError }
+        do { if let saved = try Self.readOptionalStore(Draft.self, from: Self.composerDraftURL) { draft = saved } }
+        catch { composerDraftWritable = false; draftError = "Saved draft could not be read. Its file has been preserved." }
         updateScheduledSleepAssertion()
         lastAccountSync = Dictionary(uniqueKeysWithValues: accounts.compactMap { account in
             account.lastSyncedAt.map { (account.id, $0) }
@@ -1141,6 +1249,9 @@ final class AppModel: ObservableObject {
                 if self.folder == .inbox { self.messages = snapshot.preSortedInbox }
                 if !snapshot.preSortedInbox.isEmpty {
                     PerfTelemetry.shared.recordFirstInboxRendered(messageCount: snapshot.preSortedInbox.count)
+                }
+                if let warning = snapshot.corruptionWarning {
+                    self.storageWarning = self.storageWarning ?? warning
                 }
                 self.refreshDerivedSnapshots(inbox: snapshot.preSortedInbox)
             }
@@ -1287,7 +1398,10 @@ final class AppModel: ObservableObject {
         if confirmedMoveUntil.values.contains(where: { $0 <= now }) {
             confirmedMoveUntil = confirmedMoveUntil.filter { $0.value > now }
         }
-        if !scheduled.isEmpty { Task { await sendDue() } }
+        if !scheduled.isEmpty {
+            updateScheduledSleepAssertion(now: now)
+            Task { await sendDue() }
+        }
         if !benchmarkIsolation, let failure = LocalSearchIndex.shared.lastFailure, failure != lastReportedIndexFailure {
             lastReportedIndexFailure = failure
             surfaceStorageFailure(failure)
@@ -1332,7 +1446,15 @@ final class AppModel: ObservableObject {
 
     private let metadataWriteQueue = DispatchQueue(label: "com.sharad.boop.metadata-write", qos: .utility)
 
+    private func writeAccountsSynchronously(_ snapshot: [Account]) throws {
+        let url = Self.storeURL
+        try metadataWriteQueue.sync {
+            try PrivateFileStore.writeAtomically(JSONEncoder().encode(snapshot), to: url)
+        }
+    }
+
     private func save() {
+        guard accountStoreError == nil else { actionError = accountStoreError; return }
         let snapshot = accounts
         let url = Self.storeURL
         metadataWriteQueue.async { [weak self] in
@@ -1429,6 +1551,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     private func saveSnoozed(_ next: [String: SnoozedMail]) -> Bool {
+        guard snoozedStoreError == nil else { actionError = snoozedStoreError; return false }
         do {
             try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.snoozeURL)
             snoozed = next
@@ -1474,6 +1597,7 @@ final class AppModel: ObservableObject {
     }
 
     func setFollowUpReminder(_ message: MailMessage, after interval: TimeInterval) {
+        guard followUpStoreError == nil else { actionError = followUpStoreError; return }
         guard message.role == .sent, !message.messageID.isEmpty, message.messageID.count <= 998,
               message.messageID.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }), message.date != nil else {
             actionError = "A follow-up reminder needs a sent message with a date and Message-ID."
@@ -1489,6 +1613,7 @@ final class AppModel: ObservableObject {
     }
 
     func removeFollowUpReminder(_ id: String) {
+        guard followUpStoreError == nil else { actionError = followUpStoreError; return }
         let next = followUpReminders.filter { $0.id != id }
         do {
             try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.followUpURL)
@@ -1532,6 +1657,7 @@ final class AppModel: ObservableObject {
     }
 
     private func updateFollowUp(_ id: String, state: FollowUpReminder.State, error: String?) {
+        guard followUpStoreError == nil else { actionError = followUpStoreError; return }
         guard let index = followUpReminders.firstIndex(where: { $0.id == id }) else { return }
         var next = followUpReminders
         next[index].state = state; next[index].lastChecked = Date(); next[index].error = error
@@ -1543,21 +1669,33 @@ final class AppModel: ObservableObject {
 
     // MARK: accounts
     func addAccount(_ a: Account, password: String) async throws {
+        if let accountStoreError { throw MailError(accountStoreError) }
         guard !accounts.contains(where: { $0.email.caseInsensitiveCompare(a.email) == .orderedSame }) else {
-            Keychain.delete(OAuth.keychainKey(a))
+            if !accounts.contains(where: { $0.id == a.id }) { Keychain.delete(OAuth.keychainKey(a)) }
             throw MailError("This email account is already connected.")
         }
         do { try await Self.background { try IMAPSession.test(a, password) } }
-        catch { Keychain.delete(OAuth.keychainKey(a)); throw error }
+        catch {
+            if !accounts.contains(where: { $0.id == a.id }) { Keychain.delete(OAuth.keychainKey(a)) }
+            throw error
+        }
+        if let accountStoreError { throw MailError(accountStoreError) }
+        guard !accounts.contains(where: { $0.email.caseInsensitiveCompare(a.email) == .orderedSame }) else {
+            if !accounts.contains(where: { $0.id == a.id }) { Keychain.delete(OAuth.keychainKey(a)) }
+            throw MailError("This email account is already connected.")
+        }
         if a.oauth == nil { try Keychain.set(password, for: a.id.uuidString) }
         var connected = a
         connected.addedAt = Date()
         let updatedAccounts = accounts + [connected]
-        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(updatedAccounts), to: Self.storeURL) }
+        do { try writeAccountsSynchronously(updatedAccounts) }
         catch {
-            Keychain.delete(a.id.uuidString)
-            Keychain.delete(OAuth.keychainKey(a))
-            throw MailError("Could not save the account: \(error.localizedDescription)")
+            // A directory-sync failure can occur after the new file is visible.
+            // Keep credentials in case that account record survived the failure.
+            let message = "Account settings could not be confirmed. Restart AckMail and check connected accounts before making further changes."
+            accountStoreError = message
+            storageWarning = message
+            throw MailError(message)
         }
         accounts = updatedAccounts
         subscriptionsScanned = false
@@ -1566,6 +1704,24 @@ final class AppModel: ObservableObject {
     }
 
     func removeAccount(_ a: Account) {
+        guard accountStoreError == nil, snoozedStoreError == nil, followUpStoreError == nil, scheduledQueueError == nil else {
+            actionError = accountStoreError ?? snoozedStoreError ?? followUpStoreError ?? scheduledQueueError
+            return
+        }
+        guard accounts.contains(where: { $0.id == a.id }) else { return }
+        guard !scheduled.contains(where: { $0.accountID == a.id }) else {
+            actionError = "Review and remove this account's scheduled messages before removing the account. Check Sent before retrying any uncertain delivery."
+            return
+        }
+        let remainingAccounts = accounts.filter { $0.id != a.id }
+        do { try writeAccountsSynchronously(remainingAccounts) }
+        catch {
+            surfaceStorageFailure(StorageFailure(.accountSettings, error: error))
+            accountStoreError = "Account settings could not be confirmed. Restart AckMail and check connected accounts before making further changes."
+            storageWarning = accountStoreError
+            actionError = accountStoreError
+            return
+        }
         mailboxActionEpochs.invalidateAccount(a.id)
         archiveUndoRecords = archiveUndoRecords.filter { $0.value.message.accountID != a.id }
         if let messages = archiveUndoMessages {
@@ -1589,7 +1745,7 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(Array(unsubscribedSubscriptionIDs), forKey: "unsubscribedSubscriptionIDs")
         subscriptionsScanned = false
         Keychain.delete(a.id.uuidString); Keychain.delete(OAuth.keychainKey(a))
-        accounts.removeAll { $0.id == a.id }
+        accounts = remainingAccounts
         idleTasks[a.id]?.cancel(); idleTasks[a.id] = nil; idleTaskOwners[a.id] = nil
         idleGenerations[a.id] = nil; healthyIdleAccounts.remove(a.id); recoveringIdleAccounts.remove(a.id)
         lastPollAttempts[a.id] = nil; liveStatus[a.id] = nil; idleUnsupported.remove(a.id)
@@ -1598,13 +1754,16 @@ final class AppModel: ObservableObject {
         backfilling.remove(a.id); backfillStatus[a.id] = nil; backfillErrors[a.id] = nil; backfillLastAttempt[a.id] = nil
         cache[a.id] = nil; uidValidities[a.id] = nil; inboxWatermarks[a.id] = nil
         pendingInboxWatermarks[a.id] = nil
+        lastIndexedMessages = lastIndexedMessages.filter { $0.value.accountID != a.id }
+        if !benchmarkIsolation {
+            LocalSearchIndex.shared.deleteAccountAsync(accountID: a.id)
+        }
         saveSnoozed(snoozed.filter { $0.value.message.accountID != a.id })
         syncedInboxes.remove(a.id)
         unseen[a.id] = nil; errors[a.id] = nil; folders[a.id] = nil
         if filter == a.id { filter = nil }
         rebuild()
         saveCache()
-        save()
         if accounts.isEmpty { detail = .addAccount }
     }
 
@@ -1680,8 +1839,58 @@ final class AppModel: ObservableObject {
     }
 
     func phase0bCachedCount(_ accountID: UUID) -> Int { cache[accountID]?["INBOX"]?.count ?? 0 }
+    func phase0bPublishFinalBatch(_ accountID: UUID) {
+        guard benchmarkIsolation, let original = cache[accountID]?["INBOX"]?[1] else { return }
+        var message = original
+        message.uid = 9999
+        cache[accountID]?["INBOX"]?[message.uid] = message
+        schedulePublishLoadedFolder(.inbox, immediately: true)
+    }
     func phase0bHasUID(_ uid: UInt32, accountID: UUID) -> Bool { cache[accountID]?["INBOX"]?[uid] != nil }
     func phase0bIsRefreshing(_ accountID: UUID) -> Bool { refreshingAccounts.contains(accountID) }
+
+    func phase0bIndexSingleArrival(_ account: Account) async -> Bool {
+        guard benchmarkIsolation, Self.testingStoreDirectory != nil,
+              LocalSearchIndex.testingDatabaseURL != nil, account.imapHost == "127.0.0.1",
+              var message = cache[account.id]?["INBOX"]?[1] else { return false }
+        benchmarkIsolation = false
+        defer { benchmarkIsolation = true }
+        refreshDerivedSnapshots(inbox: inboxMessages)
+        for _ in 0..<1000 where lastIndexedMessages.count < 200 || indexingSnapshotInFlight {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard lastIndexedMessages.count == 200, LocalSearchIndex.shared.lastFailure == nil else { return false }
+        message.uid = 9999
+        message.messageID = "<single-index-arrival@example.test>"
+        message.subject = "singleindexarrival"
+        cache[account.id, default: [:]]["INBOX", default: [:]][message.uid] = message
+        schedulePublishLoadedFolder(.inbox, immediately: true)
+        for _ in 0..<1000 where lastIndexedMessages[message.id] == nil || indexingSnapshotInFlight {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return lastIndexedMessages[message.id] != nil && LocalSearchIndex.shared.lastFailure == nil
+            && LocalSearchIndex.shared.searchSync(query: "singleindexarrival").messageIDs == [message.id]
+    }
+
+    func phase0bBackfillRecovery(_ account: Account) async -> Bool {
+        guard benchmarkIsolation, Self.testingStoreDirectory != nil, account.imapHost == "127.0.0.1" else { return false }
+        startBackfill(account)
+        for _ in 0..<1000 where backfillTasks[account.id] != nil { try? await Task.sleep(for: .milliseconds(10)) }
+        guard backfillTasks[account.id] == nil, backfillErrors[account.id] != nil,
+              connectionNeedsAttention, connectionSummary.hasPrefix("Background mail sync needs attention") else { return false }
+        backfillLastAttempt[account.id] = Date().addingTimeInterval(-61)
+        for item in accounts { lastPollAttempts[item.id] = Date() }
+        tick()
+        guard backfillTasks[account.id] != nil, connectionSummary == "Loading mail history" else { return false }
+        for _ in 0..<1000 where backfillTasks[account.id] != nil { try? await Task.sleep(for: .milliseconds(10)) }
+        guard backfillTasks[account.id] == nil, backfillErrors[account.id] == nil else { return false }
+        try? await Task.sleep(for: .seconds(3))
+        let disk = Self.readCacheSnapshot(for: accounts, cacheURL: Self.cacheURL,
+            validityURL: Self.uidValidityURL, watermarkURL: Self.inboxWatermarkURL)
+        return cache[account.id]?["INBOX"]?.count == 235
+            && inboxMessages.filter { $0.accountID == account.id }.count == 235
+            && disk.cache[account.id]?["INBOX"]?.count == 235
+    }
 
     func phase0bStartIdle(_ account: Account) { startIdle(account) }
     var phase0bOnIdleAttempt: ((UUID) -> Void)?
@@ -1927,6 +2136,17 @@ final class AppModel: ObservableObject {
                     cacheChanged = cacheChanged || changed
                     derivedChanged = derivedChanged || changed
                     visibleFolderChanged = visibleFolderChanged || (changed && folder == .inbox)
+                    if let r = s.results[.inbox], r.reconcilesWholeMailbox {
+                        let cachedInbox = cache[id]?[mailbox] ?? [:]
+                        let hasMissingServerUID = r.read.keys.contains { uid in
+                            guard cachedInbox[uid] == nil else { return false }
+                            let msgID = "\(id.uuidString)-\(mailbox)-\(uid)"
+                            return !pendingMoveIDs.contains(msgID) && (confirmedMoveUntil[msgID].map { $0 <= Date() } ?? true)
+                        }
+                        if hasMissingServerUID {
+                            backfillLastAttempt[id] = nil
+                        }
+                    }
                     syncedInboxes.insert(id)
                     lastAccountSync[id] = Date()
                     if let index = accounts.firstIndex(where: { $0.id == id }) {
@@ -2169,7 +2389,10 @@ final class AppModel: ObservableObject {
                 self.backfillStatus[id] = nil
                 self.syncProgress[id] = nil
                 self.backfillTasks[id] = nil
-                if didMutateCache { self.saveCache() }
+                if didMutateCache {
+                    self.saveCache()
+                    self.refreshDerivedSnapshots(inbox: self.inboxMessages)
+                }
             }
             var batches = 0
             // Inbox first, then every other selectable server folder, including custom labels.
@@ -2285,6 +2508,7 @@ final class AppModel: ObservableObject {
         }
         let ids = Set(messages.values.map(\.id))
         let prefix = "\(accountID.uuidString)-\(mailbox)-"
+        lastIndexedMessages = lastIndexedMessages.filter { !$0.key.hasPrefix(prefix) }
         let cachedIDs = Set(parsedBodyCache.keys.filter { $0.hasPrefix(prefix) && UInt32($0.dropFirst(prefix.count)) != nil })
         for id in cachedIDs {
             parsedBodyCache[id] = nil
@@ -2417,6 +2641,7 @@ final class AppModel: ObservableObject {
             let roles = pendingPublishRoles
             pendingPublishRoles = []
             for r in roles { publishLoadedFolder(r) }
+            if roles.contains(.inbox) { refreshDerivedSnapshots(inbox: inboxMessages) }
             return
         }
         guard publishThrottleTask == nil else { return }
@@ -2657,9 +2882,10 @@ final class AppModel: ObservableObject {
         guard !query.isEmpty else { searching = false; return }
         let selected = accounts.filter { scope == nil || $0.id == scope }
         // Fast path: SQLite FTS5 local search (<100ms across 47k+ messages, zero main-thread blocking).
+        // Only treat FTS5 as authoritative when the index is healthy and caught up with the latest cache revision.
         let fts = await LocalSearchIndex.shared.search(query: query, accountID: scope, limit: 200)
         guard !Task.isCancelled, searchGeneration == generation else { return }
-        if LocalSearchIndex.shared.lastFailure == nil, !fts.messageIDs.isEmpty {
+        if isSearchIndexCurrent, !fts.failed, !fts.messageIDs.isEmpty {
             let hits = fts.messageIDs.compactMap { self.message($0) }
             if !hits.isEmpty {
                 searchResults = hits
@@ -3337,8 +3563,19 @@ final class AppModel: ObservableObject {
         return "\n\nOn \(when), \(m.sender) wrote:\n\(text)"
     }
 
-    /// Sends a plain reply from the inline box under a message.
-    func quickReply(_ m: MailMessage, text: String, attachments: [OutgoingAttachment] = [], html: String? = nil) async throws {
+    struct PreparedQuickReply {
+        let account: Account
+        let recipient: String
+        let from: String
+        let replyTo: String?
+        let subject: String
+        let text: String
+        let requestsReadReceipt: Bool
+        let raw: Data
+    }
+
+    /// Resolve every editable send detail once so a reviewed reply cannot change afterward.
+    func prepareQuickReply(_ m: MailMessage, text: String, attachments: [OutgoingAttachment] = [], html: String? = nil) throws -> PreparedQuickReply {
         guard let a = account(m.accountID) else { throw MailError("That account is no longer added.") }
         try AttachmentPolicy.validate(attachments)
         guard let recipient = MIME.emailAddresses(m.fromAddr).first else { throw MailError("This message has no valid reply address.") }
@@ -3359,15 +3596,45 @@ final class AppModel: ObservableObject {
                 .replacingOccurrences(of: "\n", with: "<br>")
             return escaped.isEmpty ? source : source + "<br><br>" + escaped
         }
+        let validReplyTo = validatedReplyTo(replyTo)
+        let readReceipt = UserDefaults.standard.bool(forKey: "ackmail.requestReadReceipts")
         let raw = MIME.build(from: from, to: [recipient], cc: [], subject: subject, body: signedText, inReplyTo: inReplyTo,
-                             replyTo: validatedReplyTo(replyTo),
-                             requestReadReceipt: UserDefaults.standard.bool(forKey: "ackmail.requestReadReceipts"),
+                             replyTo: validReplyTo,
+                             requestReadReceipt: readReceipt,
                              attachments: attachments, html: signedHTML)
-        let p = pw(a)
-        try await Self.background { try SMTP.send(a, p, from: a.email, to: [recipient], raw: raw) }
+        return PreparedQuickReply(account: a, recipient: recipient, from: from, replyTo: validReplyTo,
+                                  subject: subject, text: signedText, requestsReadReceipt: readReceipt, raw: raw)
     }
 
-    func createProviderReplyDraft(_ message: MailMessage, body: String) async throws -> String {
+    func sendPreparedQuickReply(_ prepared: PreparedQuickReply, approvalDeadline: TimeInterval? = nil) async throws {
+        guard account(prepared.account.id) != nil else { throw MailError("That account is no longer added.") }
+        let password = pw(prepared.account)
+        try await Self.background {
+            if let approvalDeadline, ProcessInfo.processInfo.systemUptime > approvalDeadline {
+                throw MailError("Approval expired. Review the action again.")
+            }
+            try SMTP.send(prepared.account, password, from: prepared.account.email, to: [prepared.recipient], raw: prepared.raw)
+        }
+    }
+
+    /// Sends a plain reply from the inline box under a message.
+    func quickReply(_ m: MailMessage, text: String, attachments: [OutgoingAttachment] = [], html: String? = nil) async throws {
+        try await sendPreparedQuickReply(prepareQuickReply(m, text: text, attachments: attachments, html: html))
+    }
+
+    struct PreparedProviderReplyDraft {
+        let account: Account
+        let mailbox: String
+        let recipient: String
+        let from: String
+        let replyTo: String?
+        let subject: String
+        let text: String
+        let requestsReadReceipt: Bool
+        let raw: Data
+    }
+
+    func prepareProviderReplyDraft(_ message: MailMessage, body: String) throws -> PreparedProviderReplyDraft {
         guard let a = account(message.accountID) else { throw MailError("That account is no longer connected.") }
         guard let draftMailbox = folders[a.id]?.first(where: { $0.role == .drafts })?.name else {
             throw MailError("This account has no Drafts folder.")
@@ -3389,12 +3656,32 @@ final class AppModel: ObservableObject {
         let alias = MailAliasStore.replyIdentity(accountID: a.id, recipients: message.toAddresses)
         let from = validatedSender(alias?.address, for: a)
         let replyTo = alias?.replyTo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validReplyTo = validatedReplyTo(replyTo)
+        let readReceipt = UserDefaults.standard.bool(forKey: "ackmail.requestReadReceipts")
         let raw = MIME.build(from: from, to: [recipient], cc: [], subject: subject, body: cleanBody, inReplyTo: inReplyTo,
-                             replyTo: validatedReplyTo(replyTo),
-                             requestReadReceipt: UserDefaults.standard.bool(forKey: "ackmail.requestReadReceipts"))
-        let password = pw(a)
-        try await Self.background { try IMAPSession.appendDraft(a, password, mailbox: draftMailbox, raw: raw) }
-        return "Saved an unsent reply draft to \(a.email)'s Drafts folder for \(recipient)."
+                             replyTo: validReplyTo, requestReadReceipt: readReceipt)
+        return PreparedProviderReplyDraft(account: a, mailbox: draftMailbox, recipient: recipient, from: from,
+                                          replyTo: validReplyTo, subject: subject, text: cleanBody,
+                                          requestsReadReceipt: readReceipt, raw: raw)
+    }
+
+    func savePreparedProviderReplyDraft(_ prepared: PreparedProviderReplyDraft, approvalDeadline: TimeInterval? = nil) async throws -> String {
+        guard account(prepared.account.id) != nil,
+              folders[prepared.account.id]?.first(where: { $0.role == .drafts })?.name == prepared.mailbox else {
+            throw MailError("The account or Drafts folder changed. Review the draft again.")
+        }
+        let password = pw(prepared.account)
+        try await Self.background {
+            if let approvalDeadline, ProcessInfo.processInfo.systemUptime > approvalDeadline {
+                throw MailError("Approval expired. Review the draft again.")
+            }
+            try IMAPSession.appendDraft(prepared.account, password, mailbox: prepared.mailbox, raw: prepared.raw)
+        }
+        return "Saved an unsent reply draft to \(prepared.account.email)'s Drafts folder for \(prepared.recipient)."
+    }
+
+    func createProviderReplyDraft(_ message: MailMessage, body: String) async throws -> String {
+        try await savePreparedProviderReplyDraft(prepareProviderReplyDraft(message, body: body))
     }
 
     func send() async {
@@ -3411,7 +3698,7 @@ final class AppModel: ObservableObject {
             var next = scheduled
             next.append(item)
             next.sort { $0.sendAt < $1.sendAt }
-            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
+            try writeScheduled(next)
             scheduled = next
             pendingSendID = MailDeliveryPreferences.undoSeconds > 0 ? item.id : nil
             draft = Draft(); draftError = nil; detail = .empty
@@ -3435,7 +3722,7 @@ final class AppModel: ObservableObject {
         restored.fromAddress = item.fromAddress; restored.replyToAddress = item.replyToAddress; restored.signature = item.signature
         let next = scheduled.filter { $0.id != item.id }
         do {
-            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
+            try writeScheduled(next)
             scheduled = next
             if pendingSendID == item.id { pendingSendID = nil }
             draft = restored; detail = .compose
@@ -3487,7 +3774,7 @@ final class AppModel: ObservableObject {
                                   to: d.to, cc: d.cc, bcc: d.bcc, attachments: d.attachments, html: d.html,
                                   subject: d.subject, body: d.body, inReplyTo: d.inReplyTo, sendAt: date))
         next.sort { $0.sendAt < $1.sendAt }
-        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL) }
+        do { try writeScheduled(next) }
         catch { return "Could not save the send queue: \(error.localizedDescription)" }
         scheduled = next
         return nil
@@ -3498,7 +3785,7 @@ final class AppModel: ObservableObject {
               let index = scheduled.firstIndex(where: { $0.id == item.id && $0 == item }) else { return .refused("Cannot reschedule an elapsed, attempted, changed or currently sending message. Inspect delivery state first.") }
         var next = scheduled; next[index].sendAt = date; next.sort { $0.sendAt < $1.sendAt }
         do {
-            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
+            try writeScheduled(next)
             scheduled = next
             return .success("Scheduled time updated to \(date.formatted()).", affectedIDs: [item.id.uuidString])
         } catch { return .failed("Could not update queue: \(error.localizedDescription)") }
@@ -3508,7 +3795,7 @@ final class AppModel: ObservableObject {
         guard sendingItemID != s.id else { return }
         let next = scheduled.filter { $0.id != s.id }
         do {
-            try PrivateFileStore.writeAtomically(JSONEncoder().encode(next), to: Self.scheduleURL)
+            try writeScheduled(next)
             scheduled = next
             do { try assistantReceiptStore.finishQueued(accountID: s.accountID, affectedID: s.id.uuidString, state: .completed, outcome: receiptOutcome) }
             catch { actionError = "The queue changed, but its assistant recovery record could not be updated. Check the message before retrying." }
@@ -3516,8 +3803,13 @@ final class AppModel: ObservableObject {
         } catch { actionError = "Could not update send queue: \(error.localizedDescription)" }
     }
 
+    private func writeScheduled(_ items: [ScheduledMail]) throws {
+        if let scheduledQueueError { throw MailError(scheduledQueueError) }
+        try PrivateFileStore.writeAtomically(JSONEncoder().encode(items), to: Self.scheduleURL)
+    }
+
     private func saveScheduled() {
-        do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(scheduled), to: Self.scheduleURL) }
+        do { try writeScheduled(scheduled) }
         catch {
             let failure = StorageFailure(.sendQueue, error: error)
             StorageDiagnostics.record(failure)
@@ -3528,7 +3820,7 @@ final class AppModel: ObservableObject {
     private var sendingDue = false
     /// Failed or interrupted sends remain in the queue for review; they are not retried automatically.
     func sendDue() async {
-        guard !sendingDue else { return }
+        guard !sendingDue, scheduledQueueError == nil else { return }
         sendingDue = true
         defer { sendingDue = false }
         let now = Date()
@@ -3551,7 +3843,7 @@ final class AppModel: ObservableObject {
             }
             sendingItemID = item.id
             scheduled[index].lastTried = Date()
-            do { try PrivateFileStore.writeAtomically(JSONEncoder().encode(scheduled), to: Self.scheduleURL) }
+            do { try writeScheduled(scheduled) }
             catch { scheduled[index].lastTried = nil; sendingItemID = nil; actionError = "Could not save send queue: \(error.localizedDescription)"; continue }
             if pendingSendID == item.id { pendingSendID = nil }
             let to = Self.addresses(item.to), cc = Self.addresses(item.cc), bcc = Self.addresses(item.bcc ?? "")
@@ -4629,18 +4921,28 @@ extension AppModel {
             var hits: [String] = []
             var elapsed = 0.0
             var indexed = 0
+            var anyFailed = false
             for account in scope.accounts {
                 let result = await LocalSearchIndex.shared.search(query: q, accountID: account.id,
                     folder: requestedFolder.isEmpty ? nil : requestedFolder, smartLabel: smartLabel,
                     category: category, unreadOnly: unreadOnly, limit: limit)
+                if result.failed { anyFailed = true }
                 hits.append(contentsOf: result.messageIDs)
                 elapsed += result.elapsedMs; indexed = max(indexed, result.indexedCount)
+            }
+            if anyFailed {
+                return .failed("Local FTS5 search index failed to query. Use search_messages to query the mail server directly.")
             }
             let matched = Array(hits.compactMap { self.message($0) }
                 .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.prefix(limit))
             let fts = LocalSearchResult(messageIDs: hits, totalMatches: hits.count, elapsedMs: elapsed, indexedCount: indexed)
-            let coverage = "Local FTS5 search (\(Int(max(1, fts.elapsedMs.rounded())))ms, \(fts.indexedCount.formatted()) indexed messages) returned \(matched.count) match(es). Results reflect locally synced history; call search_messages for older unindexed server history if needed."
-            return .success(matched.isEmpty ? coverage : coverage + "\n" + matched.map(headerLine).joined(separator: "\n"), evidence: matched.map { .init(id: $0.id, kind: .headers) }, coverage: .init(total: matched.count, returned: matched.count, bodiesRead: 0))
+            let freshnessNote = isSearchIndexCurrent ? "" : " Note: local index is still catching up with recent mail changes."
+            let coverage = "Local FTS5 search (\(Int(max(1, fts.elapsedMs.rounded())))ms, \(fts.indexedCount.formatted()) indexed messages) returned \(matched.count) match(es). Results reflect locally synced history; call search_messages for older unindexed server history if needed.\(freshnessNote)"
+            let body = matched.isEmpty ? coverage : coverage + "\n" + matched.map(headerLine).joined(separator: "\n")
+            if !isSearchIndexCurrent {
+                return .partial(body, evidence: matched.map { .init(id: $0.id, kind: .headers) }, coverage: .init(total: matched.count, returned: matched.count, bodiesRead: 0))
+            }
+            return .success(body, evidence: matched.map { .init(id: $0.id, kind: .headers) }, coverage: .init(total: matched.count, returned: matched.count, bodiesRead: 0))
         case "list_messages":
             let role = FolderRole(rawValue: str("folder").lowercased()) ?? .inbox
             let limit = Int(min(50, max(1, num("limit") ?? 20)))

@@ -193,7 +193,7 @@ struct AssistantScheduleForm: View {
                             DatePicker("Date & time", selection: $request.sendAt, displayedComponents: [.date, .hourAndMinute])
                                 .datePickerStyle(.field).onChange(of: request.sendAt) { request.requestedTime = true }
                         }
-                        Text("\(TimeZone.current.identifier) · AckMail must be open and connected.").font(.system(size: 10.5)).foregroundStyle(Theme.secondary)
+                        Text("\(TimeZone.current.identifier) · Keep AckMail open and your Mac awake and online. Sending may be delayed if unavailable.").font(.system(size: 10.5)).foregroundStyle(Theme.secondary)
                     }.padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             }.frame(maxHeight: 480)

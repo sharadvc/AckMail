@@ -30,7 +30,10 @@ struct SnoozedView: View {
 
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
-            if entries.isEmpty {
+            if let error = model.snoozedStoreError {
+                ContentUnavailableView("Snoozes unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if entries.isEmpty {
                 ContentUnavailableView {
                     Label("Nothing snoozed", systemImage: "moon.zzz")
                 } description: {

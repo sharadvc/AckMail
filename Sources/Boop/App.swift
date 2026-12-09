@@ -554,6 +554,7 @@ enum Main {
         if CommandLine.arguments.contains("--coretest") { SelfTest.coreTest(); return }
         if CommandLine.arguments.contains("--synctest") { SelfTest.syncTest(); return }
         if CommandLine.arguments.contains("--mcp") {
+            MCPWriteAccessPolicy.restrictLaunchPreferences()
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
             MainActor.assumeIsolated {

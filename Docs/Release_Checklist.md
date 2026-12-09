@@ -2,6 +2,8 @@
 
 Scope is Tier 1 in [V1_Checklist.md](V1_Checklist.md). This is a local signed release, intentionally un-notarized. No release upload, hosted CI result, real-provider certification or full graphical/VoiceOver acceptance is implied by a local artifact.
 
+For a Gatekeeper-ready direct public release, the existing local packaging path is insufficient. See [Public_Distribution_Plan.md](Public_Distribution_Plan.md) for the missing Developer ID, notarization, stapling and clean-machine acceptance work.
+
 ## Rebuild and verify
 
 ```sh

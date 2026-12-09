@@ -10,6 +10,9 @@ final class IMAPSession {
 
     init(_ a: Account, _ password: String, deadline: TimeInterval = 45, diagnoseCapabilities: Bool = false) throws {
         try a.validateTLSConsent()
+        guard a.imapSecurity != .none || MailTransportSecurity.permitsPlaintext(host: a.imapHost) else {
+            throw MailError("Unencrypted IMAP is allowed only for a local loopback server. Select SSL/TLS or STARTTLS.")
+        }
         conn = try Conn(host: a.imapHost, port: a.imapPort, implicitTLS: a.imapSecurity == .ssl, insecure: a.insecureTLS, deadline: deadline)
         let greeting = String(decoding: try conn.readLine(), as: UTF8.self)
         guard greeting.hasPrefix("* OK") || greeting.hasPrefix("* PREAUTH") else { throw MailError("Unexpected server greeting: \(greeting)") }
@@ -1157,6 +1160,9 @@ enum SMTP {
         guard !to.isEmpty else { throw MailError("Add at least one valid recipient.") }
         for recipient in to { try validateMailbox(recipient) }
         try a.validateTLSConsent()
+        guard a.smtpSecurity != .none || MailTransportSecurity.permitsPlaintext(host: a.smtpHost) else {
+            throw MailError("Unencrypted SMTP is allowed only for a local loopback server. Select SSL/TLS or STARTTLS.")
+        }
         let c = try Conn(host: a.smtpHost, port: a.smtpPort, implicitTLS: a.smtpSecurity == .ssl, insecure: a.insecureTLS)
         defer { c.close() }
         _ = try expect(c, [220])

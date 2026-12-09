@@ -1,6 +1,8 @@
 """AppModel refresh tests using synthetic caches and isolated persistence."""
 import contextlib
+import email
 import json
+import re
 import socketserver
 import subprocess
 import tempfile
@@ -12,6 +14,25 @@ from pathlib import Path
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        if getattr(self.server, 'smtp_mode', False):
+            self.wfile.write(b'220 fixture SMTP\r\n'); self.wfile.flush()
+            for line in self.rfile:
+                command = line.upper()
+                if command.startswith(b'EHLO '): response = b'250 fixture\r\n'
+                elif command.startswith(b'AUTH '): response = b'235 authenticated\r\n'
+                elif command.startswith((b'MAIL FROM:', b'RCPT TO:')): response = b'250 accepted\r\n'
+                elif command.startswith(b'DATA'):
+                    self.wfile.write(b'354 send data\r\n'); self.wfile.flush()
+                    message = bytearray()
+                    for chunk in self.rfile:
+                        if chunk == b'.\r\n': break
+                        message.extend(chunk)
+                    self.server.sent.append(bytes(message))
+                    response = b'250 queued\r\n'
+                elif command.startswith(b'QUIT'): return
+                else: response = b'500 unexpected\r\n'
+                self.wfile.write(response); self.wfile.flush()
+            return
         active = False
         def send(text):
             self.wfile.write(text.encode())
@@ -37,6 +58,8 @@ class Handler(socketserver.StreamRequestHandler):
                 elif upper in ('UID SEARCH ALL', 'UID SEARCH UNSEEN'):
                     ids = ' 1' if self.server.reuses_uid else ''
                     send(f'* SEARCH{ids}\r\n{tag} OK search\r\n')
+                elif upper.startswith('UID SEARCH HEADER MESSAGE-ID ') and getattr(self.server, 'mcp_identity', False):
+                    send(f'* SEARCH 1\r\n{tag} OK search\r\n')
                 elif upper.startswith('STATUS '):
                     send(f'* STATUS INBOX (UNSEEN 0)\r\n{tag} OK status\r\n')
                 elif upper.startswith('SELECT '):
@@ -76,6 +99,12 @@ class Handler(socketserver.StreamRequestHandler):
                 elif upper.startswith('UID STORE '):
                     self.server.mutations += 1
                     send(f'{tag} OK flags\r\n')
+                elif upper.startswith('APPEND ') and getattr(self.server, 'mcp_identity', False):
+                    length = int(re.search(r'\{(\d+)\}$', command).group(1))
+                    send('+ ready\r\n')
+                    self.server.drafts.append(self.rfile.read(length))
+                    assert self.rfile.read(2) == b'\r\n'
+                    send(f'{tag} OK appended\r\n')
                 elif upper == 'LOGOUT':
                     return
                 else:
@@ -113,6 +142,35 @@ def fixture(count, delay):
 
 
 class ModelTests(unittest.TestCase):
+    def test_single_cached_arrival_reaches_search_index(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('index-single-arrival', slow, fast)
+
+    def test_mcp_write_requires_native_approval(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            slow.mcp_identity = True
+            slow.drafts = []
+            fast.smtp_mode = True
+            fast.sent = []
+            self.run_scenario('mcp-approval', slow, fast)
+            self.assertEqual(slow.mutations, 1, 'Only the individually approved action may mutate')
+            self.assertEqual(len(slow.drafts), 1, 'Only the individually approved draft may be saved')
+            draft = email.message_from_bytes(slow.drafts[0])
+            self.assertEqual(draft['To'], 'fixture@example.test')
+            self.assertEqual(draft.get_payload(decode=True).decode(), 'Reviewed fixture draft')
+            self.assertEqual(len(fast.sent), 1, 'Only the individually approved reply may be sent')
+            reply = email.message_from_bytes(fast.sent[0])
+            self.assertEqual(reply['To'], 'fixture@example.test')
+            self.assertEqual(reply.get_payload(decode=True).decode(), 'Reviewed fixture reply\n\nFixture Signature')
+
+    def test_prepared_reply_is_frozen(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('prepared-reply', slow, fast)
+
+    def test_final_batch_updates_category(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('final-batch-category', slow, fast)
+
     def run_scenario(self, mode, slow, fast):
         with tempfile.TemporaryDirectory(prefix='ackmail-model-phase0b-') as directory:
             if mode == 'fast-during-all':
@@ -190,6 +248,14 @@ class ModelTests(unittest.TestCase):
     def test_account_removal_invalidates_queued_actions(self):
         with fixture(100, 0) as slow, fixture(100, 0) as fast:
             self.run_scenario('removed-account-epoch', slow, fast)
+
+    def test_failed_account_removal_preserves_live_account(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('remove-account-write-failure', slow, fast)
+
+    def test_account_removal_refuses_unresolved_mail(self):
+        with fixture(100, 0) as slow, fixture(100, 0) as fast:
+            self.run_scenario('remove-account-with-queue', slow, fast)
 
     def test_idle_retry_increases_with_jitter(self):
         with fixture(100, 0) as slow, fixture(100, 0) as fast:

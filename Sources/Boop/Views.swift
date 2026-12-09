@@ -721,6 +721,8 @@ struct ComposeView: View {
             } label: { Label("Snippets", systemImage: "text.badge.plus").font(.system(size: 12, weight: .medium)) }
                 .menuStyle(.borderlessButton).fixedSize()
             Menu {
+                Text("Keep AckMail open and your Mac awake and online.")
+                Divider()
                 Button("In 1 hour") { model.schedule(model.draft, at: Date().addingTimeInterval(3600)) }
                 Button("Tomorrow at 9:00") { model.schedule(model.draft, at: Self.tomorrowMorning()) }
                 Button("Monday at 9:00") { model.schedule(model.draft, at: Self.nextMonday()) }
@@ -919,6 +921,7 @@ struct AddAccountView: View {
     }
 
     func connect() {
+        if let error = model.accountStoreError { self.error = error; return }
         var a = acct
         a.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -935,6 +938,10 @@ struct AddAccountView: View {
         guard !a.imapHost.isEmpty, !a.smtpHost.isEmpty else { error = "Enter both IMAP and SMTP server names."; return }
         guard (1...65535).contains(a.imapPort), (1...65535).contains(a.smtpPort) else {
             error = "IMAP and SMTP ports must be between 1 and 65535."; return
+        }
+        guard (a.imapSecurity != .none || MailTransportSecurity.permitsPlaintext(host: a.imapHost)),
+              (a.smtpSecurity != .none || MailTransportSecurity.permitsPlaintext(host: a.smtpHost)) else {
+            error = "Unencrypted mail connections are allowed only for a local loopback server. Select SSL/TLS or STARTTLS."; return
         }
         guard useOAuth || (!normalizedPassword.isEmpty && !normalizedPassword.contains(where: { $0.isNewline })) else {
             error = "Enter a password without line breaks."; return
@@ -958,7 +965,7 @@ struct AddAccountView: View {
                 onConnected?(a)
             }
             catch {
-                if a.oauth != nil, !model.accounts.contains(where: { $0.id == a.id }) {
+                if a.oauth != nil, model.accountStoreError == nil, !model.accounts.contains(where: { $0.id == a.id }) {
                     Keychain.delete(OAuth.keychainKey(a))
                 }
                 self.error = error.localizedDescription

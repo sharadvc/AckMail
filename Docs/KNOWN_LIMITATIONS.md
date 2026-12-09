@@ -12,6 +12,7 @@ This file records deferred scope and external verification. Tier 1 security or d
 | Cross-store atomic journal | Medium. Search/body caches are disposable and not one transaction with headers. | Refresh the mailbox after interrupted maintenance. |
 | Full HTML5/CSS reader fidelity | Medium. A demonstrated srcset bypass activated the permitted display-markup allowlist. Sender CSS is removed; foreign/template mail renders as inert text. A broader HTML5/CSS parser remains deferred. | Use the text view or provider webmail for complex layouts; keep remote images disabled to limit tracking. |
 | Gmail OAuth | Medium. Gmail connection uses an app password. | Enable provider two-factor authentication and create an app password. |
+| Unencrypted mail transport | Remote IMAP and SMTP connections require TLS or STARTTLS. Plaintext is limited to numeric loopback addresses (`127.0.0.1` or `::1`). | For a local bridge configured without TLS, use a numeric loopback address; otherwise enable TLS or STARTTLS. |
 | Hosted push | Low. Live updates require the app to run. | Keep AckMail open. |
 | App Sandbox / App Store | Medium. Direct app has ordinary user-process access. | Use the signed build from a trusted source and restrict integrations. |
 | Notarization | Medium. macOS can warn on downloaded copies. | Follow Install.md and verify the published checksum/source. |
@@ -21,6 +22,8 @@ This file records deferred scope and external verification. Tier 1 security or d
 | Full localization polish | Low. Some language/catalog coverage is incomplete. | Select English or a supported completed language. |
 
 ## Additional limitations
+
+- High — MCP's optional write requests are disabled by default, including for users of the older write setting. Provider drafts, sends, moves and read-status changes now have a native per-action approval implementation, but its on-screen behavior and accessibility still require human macOS acceptance. A client-supplied confirmation flag alone is not approval.
 
 - Low — Codex/file-only CLI quota display is unavailable under the Keychain-only credential policy. AI requests still work through the signed-in CLI; inspect quota in that tool/provider UI.
 - Medium — Older backups that copied encrypted assistant history require the original history Keychain key during import. Import on the original Mac and create a new portable export before retiring that Mac. Never delete the original encrypted file/backup when import is refused.

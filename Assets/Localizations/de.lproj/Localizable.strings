@@ -1858,5 +1858,15 @@ in einer Minute bereit.</string>
 	<string>Die Anfrage ist möglicherweise andernorts noch aktiv. Vorbereitete oder ungewisse Aktionen wurden möglicherweise abgeschlossen; überprüfe sie, bevor du fortfährst. Die Zustellung von E-Mails in der Warteschlange ist nicht bestätigt.</string>
 	<key>This removes recovery history and duplicate protection for the selected AckAI accounts. Check queued or uncertain actions before continuing.</key>
 	<string>Dadurch werden der Wiederherstellungsverlauf und der Duplikatschutz für die ausgewählten AckAI-Konten entfernt. Überprüfe Aktionen in der Warteschlange oder mit ungewissem Status, bevor du fortfährst.</string>
+	<key>Keep AckMail open and your Mac awake and online.</key>
+	<string>Lass AckMail geöffnet und deinen Mac wach und online.</string>
+	<key>Keep AckMail open and your Mac awake and online. If unavailable at the scheduled time, sending may be delayed until it returns.</key>
+	<string>Lass AckMail geöffnet und deinen Mac wach und online. Ist dies zum geplanten Zeitpunkt nicht der Fall, kann sich der Versand verzögern.</string>
+	<key>Reminders unavailable</key>
+	<string>Erinnerungen nicht verfügbar</string>
+	<key>Send queue unavailable</key>
+	<string>Sendewarteschlange nicht verfügbar</string>
+	<key>Snoozes unavailable</key>
+	<string>Zurückgestellte Nachrichten nicht verfügbar</string>
 </dict>
 </plist>

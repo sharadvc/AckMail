@@ -33,7 +33,10 @@ struct FollowUpRemindersView: View {
 
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
-            if reminders.isEmpty {
+            if let error = model.followUpStoreError {
+                ContentUnavailableView("Reminders unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if reminders.isEmpty {
                 ContentUnavailableView("No follow-up reminders", systemImage: "bell.badge",
                                        description: Text("Open a sent message and choose a reminder from its toolbar."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -13,6 +13,7 @@ enum Detail: Equatable { case message(String), empty }
 final class Fixture {
  static var snoozeURL = URL(fileURLWithPath: "/unused")
  var snoozed: [String: SnoozedMail] = [:]
+ var snoozedStoreError: String?
  var actionError: String?
  var notices: [String] = []
  var inboxMessages: [MailMessage] = []

@@ -20,7 +20,7 @@ struct ScheduledView: View {
                             .background(Theme.accent.opacity(0.12), in: Capsule())
                     }
                 }
-                Text("Queued to send automatically while AckMail is running.")
+                Text("Keep AckMail open and your Mac awake and online. If unavailable at the scheduled time, sending may be delayed until it returns.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.secondary)
             }
@@ -30,7 +30,14 @@ struct ScheduledView: View {
 
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
-            if model.scheduled.isEmpty {
+            if let error = model.scheduledQueueError {
+                ContentUnavailableView {
+                    Label("Send queue unavailable", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.scheduled.isEmpty {
                 ContentUnavailableView {
                     Label("Nothing scheduled", systemImage: "clock")
                 } description: {

@@ -60,6 +60,9 @@ class Handler(socketserver.StreamRequestHandler):
                         self.wfile.flush()
                         return
                     if uid == getattr(self.server, 'drop_fetch_uid', None):
+                        self.server.did_drop_fetch_uid = True
+                        if getattr(self.server, 'drop_fetch_once', False):
+                            self.server.drop_fetch_uid = None
                         continue
                     headers = f'From: sender@example.com\r\nSubject: Message {uid}\r\nMessage-ID: <{uid}@example.com>\r\n\r\n'.encode()
                     if uid == 99:

@@ -14,10 +14,25 @@ for ackmail_target in "$ackmail_archive" "$ackmail_checksum" "$ackmail_app"; do
   if [[ -e "$ackmail_target" || -L "$ackmail_target" ]]; then echo "Choose a new output directory; existing artifacts are preserved." >&2; exit 2; fi
 done
 [[ -d "$ackmail_output" ]] || { echo "Create the output directory first." >&2; exit 2; }
+ackmail_require_clean_source() {
+  local status
+  status=$(git status --porcelain=v1 --untracked-files=all) || { echo "Cannot verify release source status." >&2; exit 2; }
+  if [[ -n "$status" ]]; then
+    echo "Release packaging requires a clean working tree, including untracked files." >&2; exit 2
+  fi
+  status=$(git ls-files --others --ignored --exclude-standard -- Sources/Boop Assets .cargo rust/boop-core/src rust/boop-core/.cargo rust/boop-core/build.rs Package.swift Package.resolved rust/boop-core/Cargo.toml rust/boop-core/Cargo.lock) || { echo "Cannot verify ignored release inputs." >&2; exit 2; }
+  if [[ -n "$status" ]]; then
+    echo "Release packaging requires clean source inputs; ignored files are present in build inputs." >&2; exit 2
+  fi
+}
+ackmail_require_clean_source
+ackmail_source_revision=$(git rev-parse HEAD)
 ackmail_stage=$(mktemp -d "$ackmail_output/.ackmail-release.XXXXXX")
 trap 'rm -rf -- "$ackmail_stage"' EXIT
 ACKMAIL_APP_PATH="$ackmail_stage/AckMail.app" bash build.sh
 python3 -B Tests/release_artifact_test.py "$ackmail_stage/AckMail.app"
+ackmail_require_clean_source
+[[ "$(git rev-parse HEAD)" == "$ackmail_source_revision" ]] || { echo "Release source revision changed during packaging." >&2; exit 2; }
 ditto -c -k --keepParent "$ackmail_stage/AckMail.app" "$ackmail_stage/AckMail.zip"
 # Check the actual archive payload, not just the pre-archive app.
 ditto -x -k "$ackmail_stage/AckMail.zip" "$ackmail_stage/extracted"
@@ -32,6 +47,8 @@ with archive.open('rb') as stream:
     checksum = digest.hexdigest()
 output.write_text(checksum + '  ' + str(name) + '\n')
 PY
+ackmail_require_clean_source
+[[ "$(git rev-parse HEAD)" == "$ackmail_source_revision" ]] || { echo "Release source revision changed during packaging." >&2; exit 2; }
 # Exclusive publication refuses any path created by another process meanwhile.
 python3 - "$ackmail_stage" "$ackmail_archive" "$ackmail_checksum" "$ackmail_app" <<'PY'
 import os, pathlib, sys

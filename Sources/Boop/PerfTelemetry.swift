@@ -336,6 +336,7 @@ final class PerfTelemetry: @unchecked Sendable {
                     try? handle.write(contentsOf: data)
                 } else {
                     try? data.write(to: logURL, options: .atomic)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logURL.path)
                 }
             }
         }

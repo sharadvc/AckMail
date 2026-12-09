@@ -292,6 +292,7 @@ struct SettingsView: View {
     @State private var section: Pane = .general
     @State private var contactsAccessStatus: String?
     @State private var backupStatus: String?
+    @State private var accountRemovalError: String?
     @State private var launchAtLoginEnabled = false
     @State private var accountSignaturesCache: [String: String] = [:]
     @AppStorage("appearanceTheme") private var appearanceTheme = "system"
@@ -660,12 +661,20 @@ struct SettingsView: View {
                             }
                             Spacer()
                             Button("Remove", role: .destructive) {
+                                model.actionError = nil
                                 model.removeAccount(account)
+                                accountRemovalError = model.actionError
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
                     }
+                }
+                if let accountRemovalError {
+                    Text(accountRemovalError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.warning)
+                        .textSelection(.enabled)
                 }
                 SettingsDivider()
                 HStack {
@@ -1019,7 +1028,7 @@ struct MCPSettingsView: View {
     @ObservedObject var model: AppModel
     @State private var allowedAccountIDs = Set(UserDefaults.standard.stringArray(forKey: "mcpAllowedAccountIDs") ?? [])
     @State private var enabled = UserDefaults.standard.bool(forKey: "mcpEnabled")
-    @State private var writeEnabled = UserDefaults.standard.bool(forKey: "mcpWriteEnabled")
+    @State private var writeEnabled = MCPWriteAccessPolicy.isEnabled()
     @State private var selectedAgent: MCPAgentClient = .claudeCode
     @State private var copiedConfig = false
     @State private var copiedPrompt = false
@@ -1230,13 +1239,27 @@ struct MCPSettingsView: View {
             }
 
             // 4. Write Permissions
-            SettingsCard(title: "Permissions", subtitle: "Read, search, and draft saving work immediately when MCP is enabled.") {
+            SettingsCard(title: "Permissions", subtitle: "Read and search work when MCP is enabled. Changes require this permission and native approval.") {
                 SettingsToggleRow(
-                    title: "Allow write actions (send replies, move mail, mark read)",
-                    subtitle: "Only enable for trusted agents. Write calls still require confirm: true and server-side Message-ID verification.",
+                    title: "Allow agent write requests",
+                    subtitle: "AckMail asks for native approval for each draft, send, move, or read-status change.",
                     isOn: Binding(
                         get: { writeEnabled },
-                        set: { value in writeEnabled = value; UserDefaults.standard.set(value, forKey: "mcpWriteEnabled") }
+                        set: { value in
+                            if value {
+                                let warning = NSAlert()
+                                warning.alertStyle = .critical
+                                warning.messageText = "Allow agents to request mail changes?"
+                                warning.informativeText = "Enabled MCP clients can request drafts, replies, moves, and read-status changes for selected accounts. AckMail will show a separate native approval for each action. A client-supplied confirmation flag does not approve an action."
+                                warning.addButton(withTitle: "Allow Requests")
+                                warning.addButton(withTitle: "Cancel")
+                                warning.buttons[0].keyEquivalent = ""
+                                warning.buttons[1].keyEquivalent = "\r"
+                                guard warning.runModal() == .alertFirstButtonReturn else { return }
+                            }
+                            writeEnabled = value
+                            UserDefaults.standard.set(value, forKey: MCPWriteAccessPolicy.key)
+                        }
                     ),
                     disabled: !enabled
                 )

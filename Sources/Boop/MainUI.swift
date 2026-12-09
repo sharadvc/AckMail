@@ -123,7 +123,7 @@ struct MainView: View {
     @AppStorage("ackmail.chatCollapseMailList") private var chatCollapseMailList = false
     @AppStorage("ackmail.listColumnWidth") private var listColumnWidth: Double = 320
     @State private var query = ""
-    @State private var tab: ListTab = .primary
+    @State private var tab: ListTab = .all
     @State private var showOnboarding = false
     @State private var dragStartListWidth: Double?
     @AppStorage("ackmail.contactPhotosDefaultV1") private var contactPhotosDefaultV1 = false
@@ -929,7 +929,7 @@ struct SidebarView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.warning)
                 .help(syncStatusText).accessibilityLabel(syncStatusText)
-        } else if model.loading {
+        } else if model.loading || !model.backfilling.isEmpty {
             ProgressView().controlSize(.mini).help(syncStatusText).accessibilityLabel(syncStatusText)
         } else {
             Circle().fill(model.hasVerifiedConnections ? Color.green.opacity(0.75) : Theme.secondary)
@@ -2403,8 +2403,9 @@ struct ListColumn: View {
             }
         } else {
             VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    tabButton("Important", .primary)
+                HStack(spacing: 10) {
+                    tabButton("All", .all)
+                    tabButton("Primary", .primary)
                     tabButton("Updates", .updates)
                     tabButton("Promotions", .promotions)
                     Spacer(minLength: 4)
@@ -2471,7 +2472,7 @@ struct ListColumn: View {
     }
 
     private func tabButton(_ title: String, _ t: ListTab) -> some View {
-        let selected = (tab == t) || (t == .primary && tab == .all)
+        let selected = tab == t
         return Button { selectTab(t) } label: {
             VStack(spacing: 7) {
                 Text(LocalizedStringKey(title))
@@ -4180,6 +4181,8 @@ struct ReaderPane: View {
                     Rectangle().fill(Theme.accentForeground.opacity(0.32)).frame(width: 1, height: 14)
 
                     Menu {
+                        Text("Keep AckMail open and your Mac awake and online.")
+                        Divider()
                         Button("In 1 hour") { scheduleReply(at: Date().addingTimeInterval(3600)) }
                         Button("Tomorrow at 9:00") { scheduleReply(at: ComposeView.tomorrowMorning()) }
                         Button("Monday at 9:00") { scheduleReply(at: ComposeView.nextMonday()) }
