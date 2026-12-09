@@ -6,7 +6,9 @@ import Foundation
 enum SecretRedactor {
     private static let patterns: [(name: String, regex: NSRegularExpression)] = {
         let defs: [(String, String)] = [
-            ("API_KEY", #"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z\-]{16,})\b"#),
+            ("PRIVATE_KEY", #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#),
+            ("JWT_TOKEN", #"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"#),
+            ("API_KEY", #"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_\-]{30,}|gh[pousr]_[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9\-]{16,})\b"#),
             ("BEARER_TOKEN", #"(?i)\b(Bearer)\s+([A-Za-z0-9._~+/\-]{20,}=*)"#),
             ("OTP_CODE", #"(?i)((?:verification|security|one[- ]time|login|sign[- ]in|auth(?:entication)?)\s+code|otp)\s*(?:is|:|#)?\s*([0-9]{4,8})\b"#),
             ("TEMP_PASSWORD", #"(?i)((?:temporary|one[- ]time|initial)\s+password|reset\s+token)\s*(?:is|:)\s*(\S{6,64})"#)
@@ -233,6 +235,28 @@ enum SecurityHardeningTests {
         guard protected.count == 2, !protected.redacted.contains("abcdefghijklmnopqrstu"),
               !protected.redacted.contains(stripe), !protected.redacted.contains("+/==") else {
             throw MailError("Bearer or Stripe token was not fully redacted")
+        }
+
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA12345\n-----END RSA PRIVATE KEY-----"
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        let keyAndJwt = SecretRedactor.redact(pem + "\n" + jwt)
+        guard keyAndJwt.count == 2,
+              !keyAndJwt.redacted.contains("MIIEpAIBAAKCAQEA"),
+              !keyAndJwt.redacted.contains("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"),
+              keyAndJwt.redacted.contains("[REDACTED_PRIVATE_KEY]"),
+              keyAndJwt.redacted.contains("[REDACTED_JWT_TOKEN]") else {
+            throw MailError("PEM private key or JWT was not redacted")
+        }
+
+        // Attachment filename RTLO/traversal sanitization & executable detection
+        let rtloName = "../../invoice_\u{202E}fdp.command"
+        let cleanName = AttachmentPolicy.sanitizedFilename(rtloName)
+        guard cleanName == "invoice_fdp.command",
+              AttachmentPolicy.isPotentiallyExecutable(rtloName),
+              !AttachmentPolicy.isPotentiallyExecutable("statement.pdf"),
+              AttachmentPolicy.sanitizedFilename("...hidden") == "hidden",
+              AttachmentPolicy.sanitizedFilename("///") == "attachment" else {
+            throw MailError("Attachment filename sanitization or executable policy failed: \(cleanName)")
         }
 
         // 2. AES-GCM encryption at rest + plaintext migration

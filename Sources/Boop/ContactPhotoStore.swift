@@ -179,7 +179,8 @@ final class ContactPhotoStore {
             ConnectionAudit.record(host: url.host ?? "www.gravatar.com", port: url.port ?? 443,
                                    purpose: "Sender photo lookup", succeeded: http?.statusCode == 200)
             let image: NSImage?
-            if let http, http.statusCode == 200, let data, let img = NSImage(data: data) {
+            if let http, http.statusCode == 200, let data, data.count <= 512 * 1024,
+               AttachmentPolicy.isImage(data), let img = NSImage(data: data) {
                 image = img
             } else {
                 image = nil
@@ -225,7 +226,7 @@ final class BrandLogoStore {
     }()
     private lazy var directory: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("AckMail/logos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try? PrivateFileStore.secureDirectory(base)
         return base
     }()
 
@@ -318,10 +319,10 @@ final class BrandLogoStore {
             ].compactMap(URL.init(string:))
             self.fetch(candidates[...], domain: domain) { image, data in
                 if let image, let data {
-                    try? data.write(to: file, options: .atomic)
+                    try? PrivateFileStore.writeAtomically(data, to: file)
                     self.finish(domain, image)
                 } else {
-                    try? Data().write(to: missFile, options: .atomic)
+                    try? PrivateFileStore.writeAtomically(Data(), to: missFile)
                     self.finish(domain, nil)
                 }
             }
@@ -334,7 +335,8 @@ final class BrandLogoStore {
             guard let self else { return }
             let http = response as? HTTPURLResponse
             ConnectionAudit.record(host: url.host ?? "", port: 443, purpose: "Sender logo lookup", succeeded: http?.statusCode == 200)
-            if let http, http.statusCode == 200, let data, data.count > 120, let image = NSImage(data: data),
+            if let http, http.statusCode == 200, let data, data.count > 120, data.count <= 512 * 1024,
+               AttachmentPolicy.isImage(data), let image = NSImage(data: data),
                image.size.width >= 16, image.size.height >= 16 {
                 done(image, data)
             } else {

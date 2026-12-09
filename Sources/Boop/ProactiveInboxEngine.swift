@@ -338,13 +338,24 @@ final class ProactiveInboxEngine {
         return brief
     }
 
+    private var loadFailed = false
+
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode(ProactiveStoreState.self, from: data) else { return }
-        lock.lock(); state = decoded; lock.unlock()
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoded = try JSONDecoder().decode(ProactiveStoreState.self, from: data)
+            lock.lock(); state = decoded; lock.unlock()
+        } catch {
+            lock.lock(); loadFailed = true; lock.unlock()
+        }
     }
 
     private func persist(_ snapshot: ProactiveStoreState) {
+        lock.lock()
+        let blocked = loadFailed
+        lock.unlock()
+        guard !blocked else { return }
         queue.async { [fileURL] in
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? PrivateFileStore.writeAtomically(data, to: fileURL)

@@ -3101,7 +3101,7 @@ struct ReaderPane: View {
     @State private var aiReplyPrompt = ""
     @AppStorage("ackmail.aiReplyTone") private var replyTone = AIWriteTone.friendly.rawValue
     @AppStorage("ackmail.aiReplyLanguage") private var replyLanguage = "English"
-    @State private var rsvpChoice = "Accepted"
+    @State private var copiedMeetLink = false
     @State private var completedTaskIDs: Set<String> = []
     @State private var cachedMeetURL: URL?
     private var replySignature: String { MailSignature.forAccount(m.accountID) }
@@ -3772,19 +3772,29 @@ struct ReaderPane: View {
         return root.isEmpty ? nil : root.capitalized
     }
 
+    private static func isVerifiedMeetingURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased() else { return false }
+        return host == "meet.google.com"
+            || host == "zoom.us" || host.hasSuffix(".zoom.us")
+            || host == "teams.microsoft.com" || host == "teams.live.com"
+    }
+
     private static func extractMeetURL(text: String, html: String) -> URL? {
         let haystack = text + "\n" + html
-        guard haystack.contains("meet.google.com") || haystack.contains("zoom.us") || haystack.contains("teams.microsoft.com") else {
+        guard haystack.contains("meet.google.com") || haystack.contains("zoom.us") || haystack.contains("teams.microsoft.com") || haystack.contains("teams.live.com") else {
             return nil
         }
         let patterns = [
             #"https://meet\.google\.com/[a-z0-9-]+"#,
-            #"https://[a-z0-9.-]*zoom\.us/j/[0-9A-Za-z?=&_-]+"#,
-            #"https://teams\.microsoft\.com/l/meetup-join/[^\s"'<>]+"#
+            #"https://(?:[a-z0-9-]+\.)*zoom\.us/j/[0-9A-Za-z?=&_-]+"#,
+            #"https://teams\.(?:microsoft|live)\.com/l/meetup-join/[^\s"'<>]+"#
         ]
         for pattern in patterns {
             if let range = haystack.range(of: pattern, options: .regularExpression),
-               let url = URL(string: String(haystack[range])) {
+               let url = URL(string: String(haystack[range])),
+               isVerifiedMeetingURL(url) {
                 return url
             }
         }
@@ -3904,10 +3914,6 @@ struct ReaderPane: View {
                         }
                     }
                     Spacer(minLength: 8)
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.accent.opacity(0.65))
-                        .padding(.top, 4)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 13)
@@ -3932,10 +3938,11 @@ struct ReaderPane: View {
     }
 
     private func meetingInviteCard(url: URL) -> some View {
-        let providerLabel = url.host?.contains("zoom") == true ? "Zoom Meeting"
-            : (url.host?.contains("teams") == true ? "Microsoft Teams" : "Google Calendar")
-        let joinLabel = url.host?.contains("zoom") == true ? "Join Zoom"
-            : (url.host?.contains("teams") == true ? "Join Teams" : "Join with Google Meet")
+        let host = url.host?.lowercased() ?? ""
+        let isZoom = host == "zoom.us" || host.hasSuffix(".zoom.us")
+        let isTeams = host == "teams.microsoft.com" || host == "teams.live.com"
+        let providerLabel = isZoom ? "Zoom Meeting" : (isTeams ? "Microsoft Teams" : "Google Meet")
+        let joinLabel = isZoom ? "Join Zoom" : (isTeams ? "Join Teams" : "Join Google Meet")
         let dayNum = m.date.map { String(Calendar.current.component(.day, from: $0)) } ?? "31"
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
@@ -3977,11 +3984,31 @@ struct ReaderPane: View {
             }
 
             HStack(spacing: 8) {
-                rsvpButton("Accepted", active: rsvpChoice == "Accepted") { rsvpChoice = "Accepted" }
-                rsvpButton("Maybe", active: rsvpChoice == "Maybe") { rsvpChoice = "Maybe" }
-                rsvpButton("No", active: rsvpChoice == "No") { rsvpChoice = "No" }
+                Text(host)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
                 Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                    copiedMeetLink = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.8))
+                        copiedMeetLink = false
+                    }
+                } label: {
+                    Text(copiedMeetLink ? "Copied" : "Copy link")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Theme.canvas, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                        .foregroundStyle(Color.primary)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    guard Self.isVerifiedMeetingURL(url) else { return }
                     NSWorkspace.shared.open(url)
                 } label: {
                     Text(joinLabel)
@@ -3998,19 +4025,6 @@ struct ReaderPane: View {
         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.035), radius: 8, y: 2)
-    }
-
-    private func rsvpButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: active ? .semibold : .medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(active ? Theme.accent.opacity(0.14) : Theme.canvas, in: Capsule())
-                .overlay(Capsule().strokeBorder(active ? Color.clear : Theme.hairline, lineWidth: 1))
-                .foregroundStyle(active ? Theme.accent : Color.primary)
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var bodyArea: some View {
@@ -4069,18 +4083,36 @@ struct ReaderPane: View {
                         ScrollView(.horizontal) {
                             HStack(spacing: 8) {
                                 ForEach(b.attachments) { attachment in
+                                    let safeName = AttachmentPolicy.sanitizedFilename(attachment.name)
+                                    let isExecutable = AttachmentPolicy.isPotentiallyExecutable(safeName)
                                     Button {
+                                        if isExecutable {
+                                            let warning = NSAlert()
+                                            warning.alertStyle = .critical
+                                            warning.messageText = "Save executable or script attachment?"
+                                            warning.informativeText = "“\(safeName)” can run code or install software if opened. Only save it if you trust the sender."
+                                            warning.addButton(withTitle: "Save Anyway")
+                                            warning.addButton(withTitle: "Cancel")
+                                            warning.buttons[0].keyEquivalent = ""
+                                            warning.buttons[1].keyEquivalent = "\r"
+                                            guard warning.runModal() == .alertFirstButtonReturn else { return }
+                                        }
                                         let panel = NSSavePanel()
-                                        panel.nameFieldStringValue = URL(fileURLWithPath: attachment.name).lastPathComponent
+                                        panel.nameFieldStringValue = safeName
                                         if panel.runModal() == .OK, let url = panel.url {
-                                            do { try attachment.data.write(to: url, options: .atomic) }
+                                            do {
+                                                try attachment.data.write(to: url, options: .atomic)
+                                                AttachmentPolicy.applyQuarantine(to: url)
+                                            }
                                             catch { model.actionError = "Could not save attachment: \(error.localizedDescription)" }
                                         }
                                     } label: {
                                         HStack(spacing: 10) {
-                                            Image(systemName: "doc.fill").font(.system(size: 18)).foregroundStyle(Theme.accent)
+                                            Image(systemName: isExecutable ? "exclamationmark.triangle.fill" : "doc.fill")
+                                                .font(.system(size: 18))
+                                                .foregroundStyle(isExecutable ? Theme.warning : Theme.accent)
                                             VStack(alignment: .leading, spacing: 3) {
-                                                Text(attachment.name).lineLimit(1).font(.system(size: 11, weight: .medium))
+                                                Text(safeName).lineLimit(1).font(.system(size: 11, weight: .medium))
                                                 Text("\(ByteCountFormatter.string(fromByteCount: Int64(attachment.data.count), countStyle: .file))  ·  Download")
                                                     .font(.system(size: 10)).foregroundStyle(Theme.secondary)
                                             }

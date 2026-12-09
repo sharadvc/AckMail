@@ -1313,15 +1313,19 @@ struct MCPSettingsView: View {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             var root: [String: Any] = [:]
-            if let existing = try? Data(contentsOf: url),
-               let parsed = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any] {
+            if FileManager.default.fileExists(atPath: url.path) {
+                let existing = try Data(contentsOf: url)
+                guard let parsed = try JSONSerialization.jsonObject(with: existing) as? [String: Any] else {
+                    installStatus = "Existing Claude Desktop config is not a JSON object; refusing to overwrite it."
+                    return
+                }
                 root = parsed
             }
             var servers = root["mcpServers"] as? [String: Any] ?? [:]
             servers["ackmail"] = ["command": command, "args": ["--mcp"]]
             root["mcpServers"] = servers
             let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-            try out.write(to: url, options: .atomic)
+            try PrivateFileStore.writeAtomically(out, to: url)
             installStatus = "Installed! Restart Claude Desktop to connect."
         } catch {
             installStatus = "Could not write config: \(error.localizedDescription)"
