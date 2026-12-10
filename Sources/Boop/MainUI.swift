@@ -3135,6 +3135,10 @@ struct ReaderPane: View {
     @State private var copiedMeetLink = false
     @State private var completedTaskIDs: Set<String> = []
     @State private var cachedMeetURL: URL?
+    @State private var cachedCalendarEvent: MailCalendarEvent?
+    @State private var readerCalendarAdded = false
+    @State private var readerCalendarRSVP: CalendarReplyStatus?
+    @State private var readerCalendarBusy = false
     private var replySignature: String { MailSignature.forAccount(m.accountID) }
 
     private var account: Account? { model.account(m.accountID) }
@@ -3212,8 +3216,8 @@ struct ReaderPane: View {
                             .padding(.horizontal, 26)
                             .padding(.bottom, 12)
                     }
-                    if let meetURL = cachedMeetURL {
-                        meetingInviteCard(url: meetURL)
+                    if cachedCalendarEvent != nil || cachedMeetURL != nil {
+                        meetingInviteCard(event: cachedCalendarEvent, url: cachedMeetURL)
                             .padding(.horizontal, 26)
                             .padding(.bottom, 12)
                     }
@@ -3263,17 +3267,31 @@ struct ReaderPane: View {
             translationText = ""
             translationHTML = nil
             cachedMeetURL = nil
+            cachedCalendarEvent = nil
+            readerCalendarAdded = false
+            readerCalendarRSVP = nil
+            readerCalendarBusy = false
             completedTaskIDs = []
             aiReplyPrompt = ""
         }
-        .task(id: "\(m.id)|\(model.body?.text?.utf8.count ?? 0)|\(model.body?.html?.utf8.count ?? 0)") {
-            let text = model.body?.text ?? ""
-            let html = model.body?.html ?? ""
-            guard !text.isEmpty || !html.isEmpty else { cachedMeetURL = nil; return }
-            let found = (try? await AppModel.background(qos: .utility) {
-                Self.extractMeetURL(text: text, html: html)
-            }) ?? nil
-            if !Task.isCancelled { cachedMeetURL = found }
+        .task(id: "\(m.id)|\(model.body?.text?.utf8.count ?? 0)|\(model.body?.html?.utf8.count ?? 0)|\(model.body?.calendars.count ?? 0)|\(model.body?.attachments.count ?? 0)") {
+            guard let parsed = model.body else {
+                cachedMeetURL = nil
+                cachedCalendarEvent = nil
+                return
+            }
+            let text = parsed.text ?? ""
+            let html = parsed.html ?? ""
+            let currentMessage = m
+            let extracted = (try? await AppModel.background(qos: .utility) { () -> (URL?, MailCalendarEvent?) in
+                let calEvent = MailCalendarIndex.events(inParsed: parsed, message: currentMessage).first
+                let url = (!text.isEmpty || !html.isEmpty) ? Self.extractMeetURL(text: text, html: html) : nil
+                return (url, calEvent)
+            }) ?? (nil, nil)
+            if !Task.isCancelled {
+                cachedMeetURL = extracted.0
+                cachedCalendarEvent = extracted.1
+            }
         }
     }
 
@@ -4004,13 +4022,23 @@ struct ReaderPane: View {
         .shadow(color: Theme.accent.opacity(0.11), radius: 10, y: 2)
     }
 
-    private func meetingInviteCard(url: URL) -> some View {
-        let host = url.host?.lowercased() ?? ""
+    private func meetingInviteCard(event: MailCalendarEvent?, url: URL?) -> some View {
+        let host = url?.host?.lowercased() ?? ""
         let isZoom = host == "zoom.us" || host.hasSuffix(".zoom.us")
         let isTeams = host == "teams.microsoft.com" || host == "teams.live.com"
-        let providerLabel = isZoom ? "Zoom Meeting" : (isTeams ? "Microsoft Teams" : "Google Meet")
+        let providerLabel: String = {
+            if url != nil { return isZoom ? "Zoom Meeting" : (isTeams ? "Microsoft Teams" : "Google Meet") }
+            return event?.recurring == true ? "Recurring Invitation" : "Calendar Invitation"
+        }()
         let joinLabel = isZoom ? "Join Zoom" : (isTeams ? "Join Teams" : "Join Google Meet")
-        let dayNum = m.date.map { String(Calendar.current.component(.day, from: $0)) } ?? "31"
+        let badgeDate = event?.start ?? m.date
+        let dayNum = badgeDate.map { String(Calendar.current.component(.day, from: $0)) } ?? "31"
+        let cardTitle = event.flatMap { $0.title.isEmpty ? nil : $0.title } ?? (m.subject.isEmpty ? "Meeting invitation" : m.subject)
+        let ownAddrs = Set(model.accounts.flatMap { acc in
+            MIME.emailAddresses(acc.email) + MailAliasStore.aliases(for: acc.id).flatMap { MIME.emailAddresses($0.address) }
+        }.map { $0.lowercased() })
+        let activeRSVP = readerCalendarRSVP ?? event?.myStatus(ownAddresses: ownAddrs)
+
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(spacing: 0) {
@@ -4026,72 +4054,160 @@ struct ReaderPane: View {
                 .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color(red: 0.24, green: 0.52, blue: 0.96).opacity(0.45), lineWidth: 1))
                 .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(providerLabel)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Theme.accent)
-                    Text(m.subject.isEmpty ? "Meeting invitation" : m.subject)
+                    HStack(spacing: 6) {
+                        Text(providerLabel)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                        if let activeRSVP {
+                            Text(activeRSVP.badgeLabel)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(activeRSVP == .accepted ? Color(red: 0.20, green: 0.65, blue: 0.42) : (activeRSVP == .tentative ? Theme.warning : Color.red))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Theme.surface, in: Capsule())
+                        }
+                    }
+                    Text(cardTitle)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                if let date = m.date {
+                if let event {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text("When").font(.system(size: 12)).foregroundStyle(Theme.secondary).frame(width: 64, alignment: .leading)
+                        if event.allDay {
+                            Text("\(event.start.formatted(date: .abbreviated, time: .omitted)) · All day")
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primary)
+                        } else if let end = event.end, end > event.start {
+                            Text("\(event.start.formatted(date: .abbreviated, time: .shortened)) – \(end.formatted(date: .omitted, time: .shortened))")
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primary)
+                        } else {
+                            Text(event.start.formatted(date: .abbreviated, time: .shortened))
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primary)
+                        }
+                    }
+                    if !event.location.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("Where").font(.system(size: 12)).foregroundStyle(Theme.secondary).frame(width: 64, alignment: .leading)
+                            Text(event.location).font(.system(size: 12)).foregroundStyle(Color.primary).lineLimit(1)
+                        }
+                    }
+                } else if let date = m.date {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text("Sent").font(.system(size: 12)).foregroundStyle(Theme.secondary).frame(width: 64, alignment: .leading)
                         Text(date.formatted(date: .abbreviated, time: .shortened)).font(.system(size: 12)).foregroundStyle(Color.primary)
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("Organizer").font(.system(size: 12)).foregroundStyle(Theme.secondary).frame(width: 64, alignment: .leading)
-                    Text("\(m.sender) · \(m.fromAddr)").font(.system(size: 12)).foregroundStyle(Color.primary).lineLimit(1)
+                    Text("\(event?.organizerDisplay ?? m.sender) · \(m.fromAddr)").font(.system(size: 12)).foregroundStyle(Color.primary).lineLimit(1)
                 }
             }
 
             HStack(spacing: 8) {
-                Text(host)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(url.absoluteString, forType: .string)
-                    copiedMeetLink = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.8))
-                        copiedMeetLink = false
+                if let event {
+                    Button {
+                        readerCalendarBusy = true
+                        Task {
+                            defer { readerCalendarBusy = false }
+                            do {
+                                try await CalendarIntegration.shared.add(event)
+                                readerCalendarAdded = true
+                                model.showActionNotice("Added to Calendar")
+                            } catch { model.actionError = error.localizedDescription }
+                        }
+                    } label: {
+                        Label(readerCalendarAdded ? "Added" : "Add to Calendar", systemImage: readerCalendarAdded ? "calendar.badge.checkmark" : "calendar.badge.plus")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Theme.canvas, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                            .foregroundStyle(Color.primary)
                     }
-                } label: {
-                    Text(copiedMeetLink ? "Copied" : "Copy link")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Theme.canvas, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
-                        .foregroundStyle(Color.primary)
+                    .buttonStyle(.plain)
+                    .disabled(readerCalendarBusy || readerCalendarAdded)
+
+                    if model.canRespondToInvitation(event) {
+                        Menu {
+                            Button("Accept") { sendReaderRSVP(event, status: .accepted) }
+                            Button("Maybe") { sendReaderRSVP(event, status: .tentative) }
+                            Button("Decline", role: .destructive) { sendReaderRSVP(event, status: .declined) }
+                        } label: {
+                            Label(activeRSVP?.badgeLabel ?? "RSVP", systemImage: "checkmark.circle")
+                                .font(.system(size: 12, weight: .medium))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(Theme.canvas, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                                .foregroundStyle(Color.primary)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .disabled(readerCalendarBusy)
+                    }
+                } else if !host.isEmpty {
+                    Text(host)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                Button {
-                    guard Self.isVerifiedMeetingURL(url) else { return }
-                    NSWorkspace.shared.open(url)
-                } label: {
-                    Text(joinLabel)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                Spacer(minLength: 8)
+                if let url {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                        copiedMeetLink = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.8))
+                            copiedMeetLink = false
+                        }
+                    } label: {
+                        Text(copiedMeetLink ? "Copied" : "Copy link")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Theme.canvas, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                            .foregroundStyle(Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        guard Self.isVerifiedMeetingURL(url) else { return }
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Text(joinLabel)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Theme.accent.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(16)
         .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
         .shadow(color: Color.black.opacity(0.035), radius: 8, y: 2)
+    }
+
+    private func sendReaderRSVP(_ event: MailCalendarEvent, status: CalendarReplyStatus) {
+        readerCalendarBusy = true
+        Task {
+            defer { readerCalendarBusy = false }
+            do {
+                try await model.respondToInvitation(event, status: status)
+                readerCalendarRSVP = status
+            } catch {
+                model.actionError = "Could not send RSVP: \(error.localizedDescription)"
+            }
+        }
     }
 
     @ViewBuilder private var bodyArea: some View {

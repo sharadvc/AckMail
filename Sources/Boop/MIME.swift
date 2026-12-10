@@ -231,7 +231,7 @@ enum MIME {
             for part in multipartParts(body, boundary: boundary) { walk(part, &p, depth: depth + 1) }
             return
         }
-        if ct.type == "text/calendar" {
+        if ct.type == "text/calendar" || ct.type == "application/ics" || ct.type == "text/x-vcalendar" {
             p.calendars.append(decodeTransfer(body, h["content-transfer-encoding"]))
             return
         }
@@ -330,7 +330,7 @@ enum MIME {
         return Data((lines.joined(separator: "\r\n") + "\r\n").utf8)
     }
 
-    static func buildCalendarReply(from: String, to: String, subject: String, body: String, calendar: String) -> Data {
+    static func buildCalendarReply(from: String, to: String, subject: String, body: String, calendar: String, inReplyTo: String? = nil) -> Data {
         let safeFrom = safeHeaderValue(from)
         let safeTo = safeHeaderValue(to)
         let safeSubject = safeHeaderValue(subject)
@@ -338,9 +338,15 @@ enum MIME {
         let messageID = UUID().uuidString.lowercased()
         let plain = Data(body.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
         let ical = Data(calendar.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
-        let lines = [
+        var headers = [
             "From: \(safeFrom)", "To: \(safeTo)", "Subject: \(encodeWord(safeSubject))",
-            "Date: \(formatRFC5322Date(Date(), utc: true))", "Message-ID: <\(messageID)@\(safeFrom.split(separator: "@").last.map(String.init) ?? "localhost")>",
+            "Date: \(formatRFC5322Date(Date(), utc: true))", "Message-ID: <\(messageID)@\(safeFrom.split(separator: "@").last.map(String.init) ?? "localhost")>"
+        ]
+        if let replyTo = inReplyTo.map(safeHeaderValue)?.trimmingCharacters(in: .whitespacesAndNewlines), !replyTo.isEmpty {
+            headers.append("In-Reply-To: \(replyTo)")
+            headers.append("References: \(replyTo)")
+        }
+        let lines = headers + [
             "MIME-Version: 1.0", "Content-Type: multipart/alternative; boundary=\"\(boundary)\"", "",
             "--\(boundary)", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: base64", "", plain,
             "--\(boundary)", "Content-Type: text/calendar; method=REPLY; charset=utf-8; component=VEVENT",

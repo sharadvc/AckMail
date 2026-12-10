@@ -878,6 +878,75 @@ enum SelfTest {
             guard MailCalendarIndex.events(in: [oldInvite, update, cancellation], suppliedBodies: bodies.merging([cancellation.id: cancelled]) { _, new in new }).isEmpty else {
                 print("Calendar cancellation handling failed"); exit(1)
             }
+            // Outlook Windows TZID, VALARM isolation, DURATION, ATTENDEE PARTSTAT, and RRULE + EXDATE + RECURRENCE-ID override
+            let outlookMsg = calendarMessage(10, Date(timeIntervalSince1970: 500))
+            let outlookICS = invitation(outlookMsg, """
+                UID:outlook-win-tz\r
+                SEQUENCE:0\r
+                DTSTART;TZID="India Standard Time":20261215T150000\r
+                DURATION:PT45M\r
+                BEGIN:VALARM\r
+                ACTION:DISPLAY\r
+                SUMMARY:Alarm Reminder\r
+                DURATION:PT15M\r
+                END:VALARM\r
+                SUMMARY:Design Review\r
+                ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r
+                ORGANIZER;CN="Alice Boss":mailto:alice@example.com
+                """)
+            let outlookEvents = MailCalendarIndex.events(in: [outlookMsg], suppliedBodies: [outlookMsg.id: outlookICS])
+            guard outlookEvents.count == 1,
+                  outlookEvents[0].title == "Design Review",
+                  outlookEvents[0].start == ISO8601DateFormatter().date(from: "2026-12-15T09:30:00Z"),
+                  outlookEvents[0].end == ISO8601DateFormatter().date(from: "2026-12-15T10:15:00Z"),
+                  outlookEvents[0].organizerDisplay == "Alice Boss",
+                  outlookEvents[0].myStatus(ownAddresses: ["me@example.com"]) == .accepted else {
+                print("Outlook TZID / VALARM / DURATION / PARTSTAT handling failed: \(outlookEvents)"); exit(1)
+            }
+            let recurringMsg = calendarMessage(11, Date(timeIntervalSince1970: 600))
+            let recurringICS = invitation(recurringMsg, """
+                UID:weekly-sync\r
+                SEQUENCE:0\r
+                DTSTART:20261201T100000Z\r
+                DTEND:20261201T103000Z\r
+                RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4\r
+                EXDATE:20261208T100000Z\r
+                SUMMARY:Weekly Sync
+                """)
+            let overrideMsg = calendarMessage(12, Date(timeIntervalSince1970: 700))
+            let overrideICS = invitation(overrideMsg, """
+                UID:weekly-sync\r
+                SEQUENCE:1\r
+                RECURRENCE-ID:20261215T100000Z\r
+                DTSTART:20261216T140000Z\r
+                DTEND:20261216T143000Z\r
+                SUMMARY:Weekly Sync (moved)
+                """)
+            let refDate = ISO8601DateFormatter().date(from: "2026-12-10T00:00:00Z")!
+            let expanded = MailCalendarIndex.events(in: [recurringMsg, overrideMsg],
+                                                    suppliedBodies: [recurringMsg.id: recurringICS, overrideMsg.id: overrideICS],
+                                                    referenceDate: refDate)
+            // 4 occurrences minus 1 EXDATE (Dec 8) minus 1 overridden (Dec 15) + 1 override (Dec 16) = 3 total
+            guard expanded.count == 3,
+                  expanded.contains(where: { $0.title == "Weekly Sync (moved)" && $0.start == ISO8601DateFormatter().date(from: "2026-12-16T14:00:00Z") }),
+                  !expanded.contains(where: { $0.start == ISO8601DateFormatter().date(from: "2026-12-08T10:00:00Z") }),
+                  !expanded.contains(where: { $0.start == ISO8601DateFormatter().date(from: "2026-12-15T10:00:00Z") }) else {
+                print("Calendar RRULE / EXDATE / RECURRENCE-ID expansion failed: \(expanded.map { ($0.title, $0.start) })"); exit(1)
+            }
+            // EventKit all-day end date conversion (RFC 5545 exclusive DTEND -> EventKit inclusive endDate)
+            let allDayStart = ISO8601DateFormatter().date(from: "2026-12-20T00:00:00Z")!
+            let allDayExclusiveEnd = ISO8601DateFormatter().date(from: "2026-12-21T00:00:00Z")!
+            let ekEnd = CalendarIntegration.eventKitEndDate(start: allDayStart, end: allDayExclusiveEnd, allDay: true)
+            guard ekEnd < allDayExclusiveEnd && ekEnd >= allDayStart else {
+                print("All-day EventKit endDate conversion failed"); exit(1)
+            }
+            // Trash invitations must be excluded
+            let trashedInvite = MailMessage(accountID: calendarID, uid: 13, mailbox: "Trash", role: .trash,
+                                            fromName: "Organizer", fromAddr: "organizer@example.com", subject: "Trash Invite",
+                                            date: Date(timeIntervalSince1970: 800), isRead: false, messageID: "<13@example.com>", preview: "")
+            guard MailCalendarIndex.events(in: [trashedInvite], suppliedBodies: [trashedInvite.id: invitation(trashedInvite, "UID:trash-1\r\nDTSTART:20261225T100000Z\r\nSUMMARY:Ghost")]).isEmpty else {
+                print("Trashed invitation leaked into Calendar"); exit(1)
+            }
             guard MailDeliveryPreferences.validatedUndoSeconds(nil) == 10,
                   MailDeliveryPreferences.validatedUndoSeconds(-1) == 10,
                   MailDeliveryPreferences.validatedUndoSeconds(0) == 0,

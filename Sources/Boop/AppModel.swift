@@ -4303,7 +4303,9 @@ extension AppModel {
         let selected = scope ?? AssistantAccountScope(accountID: filter)
         return cache.flatMap { accountID, folders in
             guard selected.allows(accountID) else { return [MailMessage]() }
-            return folders.values.flatMap { Array($0.values) }
+            return folders.values.flatMap { byUID in
+                byUID.values.filter { $0.role != .trash && $0.role != .junk && $0.role != .drafts }
+            }
         }
     }
 
@@ -4339,9 +4341,30 @@ extension AppModel {
         icalDate.locale = Locale(identifier: "en_US_POSIX")
         icalDate.timeZone = TimeZone(secondsFromGMT: 0)
         icalDate.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let icalAllDay = DateFormatter()
+        icalAllDay.locale = Locale(identifier: "en_US_POSIX")
+        icalAllDay.timeZone = .current
+        icalAllDay.dateFormat = "yyyyMMdd"
+        let safeSummary = String(event.title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(300))
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: ";", with: "\\;")
+            .replacingOccurrences(of: ",", with: "\\,")
         var calendarLines = [
             "BEGIN:VCALENDAR", "PRODID:-//AckMail//Calendar RSVP 1.0//EN", "VERSION:2.0", "CALSCALE:GREGORIAN", "METHOD:REPLY",
-            "BEGIN:VEVENT", "UID:\(safeUID)", "DTSTAMP:\(icalDate.string(from: Date()))", "ORGANIZER:mailto:\(organizer)",
+            "BEGIN:VEVENT",
+            "UID:\(safeUID)",
+            "SEQUENCE:\(event.sequence)",
+            "DTSTAMP:\(icalDate.string(from: Date()))",
+            event.allDay ? "DTSTART;VALUE=DATE:\(icalAllDay.string(from: event.start))" : "DTSTART:\(icalDate.string(from: event.start))"
+        ]
+        if let end = event.end, end > event.start {
+            calendarLines.append(event.allDay ? "DTEND;VALUE=DATE:\(icalAllDay.string(from: end))" : "DTEND:\(icalDate.string(from: end))")
+        }
+        if !safeSummary.isEmpty {
+            calendarLines.append("SUMMARY:\(safeSummary)")
+        }
+        calendarLines += [
+            "ORGANIZER:mailto:\(organizer)",
             "ATTENDEE;PARTSTAT=\(status.iCalendarValue);RSVP=FALSE:mailto:\(respondingAddress)"
         ]
         if let recurrenceLine = event.recurrenceIDLine {
@@ -4353,7 +4376,9 @@ extension AppModel {
         calendarLines += ["END:VEVENT", "END:VCALENDAR"]
         let raw = MIME.buildCalendarReply(from: respondingAddress, to: organizer,
                                           subject: "\(status.subjectPrefix): \(event.title)",
-                                          body: status.message, calendar: calendarLines.joined(separator: "\r\n") + "\r\n")
+                                          body: status.message,
+                                          calendar: calendarLines.joined(separator: "\r\n") + "\r\n",
+                                          inReplyTo: event.message.messageID)
         let password = pw(account)
         try await Self.background { try SMTP.send(account, password, from: accountAddress, to: [organizer], raw: raw) }
         if account.preset != .gmail, let sent = folders[account.id]?.first(where: { $0.role == .sent })?.name {
@@ -4390,7 +4415,16 @@ extension AppModel {
                     continue
                 }
             }
-            jobs += available.filter { $0.role != .junk && $0.role != .trash }.map { (account, password, $0) }
+            let eligibleFolders = available.filter { $0.role != .junk && $0.role != .trash && $0.role != .drafts }
+            // On Gmail, [Gmail]/All Mail already contains every label; scanning INBOX + All Mail avoids 10x duplicate IMAP searches.
+            if account.preset == .gmail,
+               let allMail = eligibleFolders.first(where: { $0.role == .archive && $0.name.localizedCaseInsensitiveContains("All Mail") }) {
+                let inbox = eligibleFolders.first(where: { $0.role == .inbox })
+                let compact = [inbox, allMail].compactMap { $0 }
+                jobs += compact.map { (account, password, $0) }
+            } else {
+                jobs += eligibleFolders.map { (account, password, $0) }
+            }
         }
         await withTaskGroup(of: (Int, [MailMessage], Int, String?).self) { group in
             func submit(_ index: Int) {
@@ -4400,14 +4434,14 @@ extension AppModel {
                         let found = try await Self.background {
                             try IMAPSession.searchHeaders(account, password, mailbox: folder.name,
                                 role: folder.role ?? .other,
-                                criteria: "OR OR OR OR OR TEXT \".ics\" HEADER CONTENT-TYPE \"text/calendar\" SUBJECT \"invitation\" SUBJECT \"invite\" SUBJECT \"meeting\" SUBJECT \"cancelled\"", limit: 60)
+                                criteria: "OR OR OR OR OR TEXT \"BEGIN:VCALENDAR\" TEXT \"text/calendar\" TEXT \".ics\" SUBJECT \"invitation\" SUBJECT \"invite\" SUBJECT \"cancelled\"", limit: 80)
                         }
                         return (index, found.messages, found.total, nil)
                     } catch { return (index, [], 0, "\(account.email) / \(folder.name): \(error.localizedDescription)") }
                 }
             }
             var next = 0, completed = 0
-            while next < min(3, jobs.count) { submit(next); next += 1 }
+            while next < min(4, jobs.count) { submit(next); next += 1 }
             while let (_, messages, total, error) = await group.next() {
                 result.messages += messages
                 if total > messages.count { result.limited = true }
@@ -4422,12 +4456,45 @@ extension AppModel {
 
     /// Shared by Calendar and AckAI so both discover and download the same invitations.
     func fetchCalendarEvents(scope: AssistantAccountScope? = nil, progress: ((String) -> Void)? = nil) async -> (events: [MailCalendarEvent], status: String, incomplete: Bool) {
-        let snapshot = calendarMessageSnapshot(scope: scope)
-        let discovery = await discoverCalendarMail(scope: scope) { done, total in
+        let selectedScope = scope ?? AssistantAccountScope(accountID: filter)
+        let snapshot = calendarMessageSnapshot(scope: selectedScope)
+        // Instant local FTS5 lookup for already-indexed .ics / VCALENDAR messages.
+        var localHits: [MailMessage] = []
+        let allowedIDs = Set(accounts.filter { selectedScope.allows($0.id) }.map(\.id))
+        for term in ["ics", "VCALENDAR"] {
+            let found = await LocalSearchIndex.shared.search(query: term, limit: 120)
+            for id in found.messageIDs {
+                if let msg = message(withID: id),
+                   allowedIDs.contains(msg.accountID),
+                   msg.role != .trash, msg.role != .junk, msg.role != .drafts {
+                    localHits.append(msg)
+                }
+            }
+        }
+        let localHitIDs = Set(localHits.map(\.id))
+        let discovery = await discoverCalendarMail(scope: selectedScope) { done, total in
             progress?("Searching invitation folders \(done) of \(total)…")
         }
-        let uniqueCandidates = Dictionary(discovery.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let candidates = Array(uniqueCandidates.values.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }.prefix(100))
+        var uniqueCandidates: [String: MailMessage] = [:]
+        for msg in localHits + discovery.messages where msg.role != .trash && msg.role != .junk && msg.role != .drafts {
+            if uniqueCandidates[msg.id] == nil { uniqueCandidates[msg.id] = msg }
+        }
+        func invitePriority(_ m: MailMessage) -> Int {
+            if localHitIDs.contains(m.id) { return 3 }
+            let subj = m.subject.lowercased()
+            if subj.hasPrefix("invitation:") || subj.hasPrefix("updated invitation:") || subj.hasPrefix("canceled event:") || subj.hasPrefix("cancelled event:") || subj.contains(".ics") {
+                return 2
+            }
+            if subj.contains("invitation") || subj.contains("invite") || subj.contains("calendar") || subj.contains("cancelled") || subj.contains("canceled") {
+                return 1
+            }
+            return 0
+        }
+        let candidates = Array(uniqueCandidates.values.sorted { lhs, rhs in
+            let lp = invitePriority(lhs), rp = invitePriority(rhs)
+            if lp != rp { return lp > rp }
+            return (lhs.date ?? .distantPast) > (rhs.date ?? .distantPast)
+        }.prefix(100))
         var bodies: [String: Data] = [:]
         var failures = discovery.errors.count
         await withTaskGroup(of: (String, Data?).self) { group in
@@ -4439,7 +4506,7 @@ extension AppModel {
                 }
             }
             var next = 0, completed = 0
-            while next < min(3, candidates.count) { submit(next); next += 1 }
+            while next < min(4, candidates.count) { submit(next); next += 1 }
             while let (id, data) = await group.next() {
                 if let data { bodies[id] = data } else { failures += 1 }
                 completed += 1
@@ -4452,7 +4519,7 @@ extension AppModel {
         let loaded = bodies
         let events = (try? await Self.background { MailCalendarIndex.events(in: combined, suppliedBodies: loaded) }) ?? []
         let limited = discovery.limited || uniqueCandidates.count > candidates.count
-        let status = failures > 0 ? "Search incomplete · \(failures) folder or message errors" : (limited ? "Recent invitations checked · search limited" : "Likely invitations checked")
+        let status = failures > 0 ? "Search incomplete · \(failures) folder or message errors" : (limited ? "Recent invitations checked · search limited" : "Invitations up to date")
         return (events, status, failures > 0 || limited || Task.isCancelled)
     }
 

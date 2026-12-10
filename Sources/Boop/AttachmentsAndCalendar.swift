@@ -239,15 +239,19 @@ enum CalendarKitBridge {
         }
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .utility).async {
+                guard let defaultCalendar = store.defaultCalendarForNewEvents else {
+                    cont.resume(throwing: MailError("Choose a default calendar in Apple Calendar before creating events."))
+                    return
+                }
                 let event = EKEvent(eventStore: store)
                 event.title = title
                 event.startDate = start
                 event.endDate = end > start ? end : start.addingTimeInterval(3600)
                 event.location = location
                 event.notes = notes
-                event.calendar = store.defaultCalendarForNewEvents
+                event.calendar = defaultCalendar
                 do {
-                    try store.save(event, span: .thisEvent)
+                    try store.save(event, span: .thisEvent, commit: true)
                     cont.resume(returning: "Created calendar event “\(title)” on \(start.formatted(date: .abbreviated, time: .shortened)).")
                 } catch {
                     cont.resume(throwing: error)

@@ -172,6 +172,8 @@ für deinen Posteingang.</string>
 	<string>Alle</string>
 	<key>All Accounts</key>
 	<string>Alle Konten</string>
+	<key>All Invitations</key>
+	<string>Alle Einladungen</string>
 	<key>All Mail</key>
 	<string>Alle Nachrichten</string>
 	<key>All Mails</key>
@@ -800,6 +802,8 @@ alles an einem Ort.</string>
 	<string>Die Übersetzung gilt für die gesamte AckMail-Oberfläche. Anbieternamen, E-Mail-Inhalte und externe Systemmeldungen können ihre ursprüngliche Sprache behalten.</string>
 	<key>Interrupted before a result was recorded.</key>
 	<string>Unterbrochen, bevor ein Ergebnis gespeichert wurde.</string>
+	<key>Invitations come from .ics and calendar invites in your mail. Recurring invitations expand across the next 12 months.</key>
+	<string>Einladungen stammen aus .ics-Dateien und Kalendereinladungen in deinen E-Mails. Wiederkehrende Einladungen werden für die nächsten 12 Monate angezeigt.</string>
 	<key>Invitations from your mail</key>
 	<string>Einladungen aus deinen E-Mails</string>
 	<key>Italic</key>
@@ -976,6 +980,8 @@ alles an einem Ort.</string>
 	<string>Nachrichten werden verschoben …</string>
 	<key>NEW MAIL</key>
 	<string>NEUE NACHRICHT</string>
+	<key>NEXT UP</key>
+	<string>ALS NÄCHSTES</string>
 	<key>Native API tools (experimental)</key>
 	<string>Native API-Werkzeuge (experimentell)</string>
 	<key>Nature</key>
@@ -1424,6 +1430,8 @@ alles an einem Ort.</string>
 	<string>Alle Nachrichten dieser Liste auswählen</string>
 	<key>Select message</key>
 	<string>Nachricht auswählen</string>
+	<key>Selected Day</key>
+	<string>Ausgewählter Tag</string>
 	<key>Send</key>
 	<string>Senden</string>
 	<key>Send Email</key>
@@ -1746,6 +1754,8 @@ alles an einem Ort.</string>
 	<string>E-Mail ohne Betreff</string>
 	<key>Up to date</key>
 	<string>Aktuell</string>
+	<key>Upcoming</key>
+	<string>Anstehend</string>
 	<key>Upcoming invitations</key>
 	<string>Anstehende Einladungen</string>
 	<key>Updated %@</key>
@@ -1788,6 +1798,8 @@ alles an einem Ort.</string>
 	<string>BESTÄTIGUNGSCODE</string>
 	<key>Version</key>
 	<string>Version</string>
+	<key>View</key>
+	<string>Ansicht</string>
 	<key>View all</key>
 	<string>Alle anzeigen</string>
 	<key>View unsubscribed</key>
@@ -1828,6 +1840,8 @@ alles an einem Ort.</string>
 	<string>Wenn aktiviert, können Clients in ausgewählten Konten Antworten senden, den Lesestatus ändern und Nachrichten verschieben. Aktiviere dies nur für vertrauenswürdige Clients; AckMail kann nicht prüfen, ob ein Client deine Bestätigung eingeholt hat.</string>
 	<key>When this is off, the assistant only sees sender, subject, date and preview.</key>
 	<string>Wenn deaktiviert, sieht der Assistent nur Absender, Betreff, Datum und Vorschau.</string>
+	<key>Where</key>
+	<string>Ort</string>
 	<key>Working…</key>
 	<string>In Bearbeitung …</string>
 	<key>Write a reply…</key>
