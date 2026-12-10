@@ -3855,12 +3855,12 @@ struct ReaderPane: View {
     }
 
     private func summaryCard(_ note: String) -> some View {
-        let lines = note
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return VStack(alignment: .leading, spacing: 9) {
+        let blocks = SummaryBudget.parseBlocks(note)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
                 Text("Summary")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Theme.accent)
@@ -3869,42 +3869,72 @@ struct ReaderPane: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Theme.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
             }
-            if lines.count > 1 {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, raw in
-                        let cleaned = raw.hasPrefix("•") || raw.hasPrefix("-") || raw.hasPrefix("*")
-                            ? String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
-                            : raw
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                    switch block.kind {
+                    case .heading:
+                        Text(summaryAttributedString(block.spans, isHeading: true))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, index == 0 ? 0 : 7)
+                    case .paragraph:
+                        Text(summaryAttributedString(block.spans, isHeading: false))
+                            .font(.system(size: 13))
+                            .lineSpacing(3.5)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    case .bullet:
                         HStack(alignment: .top, spacing: 8) {
                             Text("•")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color.primary.opacity(0.65))
-                            Text(cleaned)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(Theme.accent.opacity(0.75))
+                            Text(summaryAttributedString(block.spans, isHeading: false))
                                 .font(.system(size: 13))
                                 .lineSpacing(3.5)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .foregroundStyle(Color.primary.opacity(0.86))
                         }
                     }
                 }
-            } else {
-                Text(note)
-                    .font(.system(size: 13))
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .foregroundStyle(Color.primary.opacity(0.86))
             }
         }
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Theme.accent.opacity(0.105))
+                .fill(Theme.accent.opacity(0.095))
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Theme.accent.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private func summaryAttributedString(_ spans: [SummaryBudget.SummaryBlock.Span], isHeading: Bool) -> AttributedString {
+        var result = AttributedString()
+        for span in spans {
+            var part = AttributedString(span.text)
+            if isHeading {
+                part.font = .system(size: 13, weight: .bold)
+                part.foregroundColor = Color.primary
+            } else if span.bold {
+                part.font = .system(size: 13, weight: .semibold)
+                part.foregroundColor = Color.primary
+            } else {
+                part.font = .system(size: 13, weight: .regular)
+                part.foregroundColor = Color.primary.opacity(0.86)
+            }
+            result.append(part)
+        }
+        return result
     }
 
     private func tasksCard(_ tasks: [ReaderTaskItem]) -> some View {

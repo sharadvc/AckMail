@@ -88,4 +88,198 @@ enum SummaryBudget {
             return summary
         }
     }
+
+    struct SummaryBlock: Equatable, Sendable {
+        enum Kind: Equatable, Sendable { case heading, bullet, paragraph }
+        struct Span: Equatable, Sendable {
+            let text: String
+            let bold: Bool
+        }
+        let kind: Kind
+        let spans: [Span]
+    }
+
+    /// Parses plain-text or Markdown summary output into headings, bullets, and paragraphs
+    /// with bold lead-in labels, without enabling untrusted Markdown URL linkification.
+    static func parseBlocks(_ note: String) -> [SummaryBlock] {
+        let rawLines = note
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !rawLines.isEmpty else { return [] }
+
+        struct RawItem {
+            enum Tag { case heading, explicitBullet, plain }
+            let tag: Tag
+            let content: String
+        }
+
+        func stripWrappingBold(_ s: String) -> String? {
+            guard s.count >= 5, s.hasPrefix("**"), s.hasSuffix("**") else { return nil }
+            let inner = String(s.dropFirst(2).dropLast(2))
+            guard !inner.contains("**") else { return nil }
+            return inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func stripBulletPrefix(_ line: String) -> String? {
+            if line.hasPrefix("•") || line.hasPrefix("-") || line.hasPrefix("–") || line.hasPrefix("—") {
+                let rest = line.dropFirst()
+                if rest.isEmpty || rest.first?.isWhitespace == true {
+                    return rest.trimmingCharacters(in: .whitespaces)
+                }
+            }
+            if line.hasPrefix("*"), !line.hasPrefix("**") {
+                let rest = line.dropFirst()
+                if rest.first?.isWhitespace == true {
+                    return rest.trimmingCharacters(in: .whitespaces)
+                }
+            }
+            // Numbered list item like "1. " or "2) "
+            var idx = line.startIndex
+            var digits = 0
+            while idx < line.endIndex, line[idx].isNumber, digits < 3 {
+                idx = line.index(after: idx)
+                digits += 1
+            }
+            if digits > 0, idx < line.endIndex, (line[idx] == "." || line[idx] == ")") {
+                let next = line.index(after: idx)
+                if next < line.endIndex, line[next].isWhitespace {
+                    return String(line[next...]).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            return nil
+        }
+
+        func cleanHeadingTitle(_ s: String) -> String {
+            var title = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let unwrapped = stripWrappingBold(title) { title = unwrapped }
+            if title.hasSuffix(":") { title = String(title.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let unwrapped = stripWrappingBold(title) { title = unwrapped }
+            return title
+        }
+
+        func isPlainHeading(_ line: String, hasMoreLines: Bool) -> Bool {
+            guard hasMoreLines else { return false }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 60 else { return false }
+            if trimmed.hasSuffix(":") {
+                let lowered = trimmed.lowercased()
+                return !lowered.hasSuffix("http:") && !lowered.hasSuffix("https:") && !trimmed.dropLast().contains(":")
+            }
+            let words = trimmed.split(whereSeparator: \.isWhitespace)
+            guard (1...7).contains(words.count) else { return false }
+            guard let last = trimmed.last, !".!?".contains(last) else { return false }
+            guard !trimmed.contains(": "), !trimmed.contains(" — "), !trimmed.contains(" - ") else { return false }
+            guard let first = trimmed.first, first.isUppercase || !first.isASCII else { return false }
+            return true
+        }
+
+        var items: [RawItem] = []
+        items.reserveCapacity(rawLines.count)
+
+        for (i, line) in rawLines.enumerated() {
+            let hasMore = i + 1 < rawLines.count
+            // 1. Markdown heading (#, ##, ###)
+            if line.hasPrefix("#") {
+                let stripped = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                if !stripped.isEmpty {
+                    items.append(RawItem(tag: .heading, content: cleanHeadingTitle(stripped)))
+                    continue
+                }
+            }
+            // 2. Explicit bullet
+            if let bulletBody = stripBulletPrefix(line) {
+                if !bulletBody.isEmpty {
+                    // Promote standalone heading lines mistakenly prefixed with a bullet (e.g., "- **Key Details**")
+                    if let boldOnly = stripWrappingBold(bulletBody), boldOnly.count <= 55, hasMore {
+                        items.append(RawItem(tag: .heading, content: cleanHeadingTitle(boldOnly)))
+                    } else if bulletBody.hasSuffix(":"), bulletBody.count <= 55, !bulletBody.dropLast().contains(":"), hasMore {
+                        items.append(RawItem(tag: .heading, content: cleanHeadingTitle(bulletBody)))
+                    } else {
+                        items.append(RawItem(tag: .explicitBullet, content: bulletBody))
+                    }
+                    continue
+                }
+            }
+            // 3. Whole-line **Bold Heading**
+            if let boldOnly = stripWrappingBold(line), boldOnly.count <= 70 {
+                items.append(RawItem(tag: .heading, content: cleanHeadingTitle(boldOnly)))
+                continue
+            }
+            // 4. Plain-text section heading (e.g. "Purpose and Outcome", "Key Details")
+            if isPlainHeading(line, hasMoreLines: hasMore) {
+                items.append(RawItem(tag: .heading, content: cleanHeadingTitle(line)))
+                continue
+            }
+            items.append(RawItem(tag: .plain, content: line))
+        }
+
+        // Convert runs of 2+ consecutive plain lines into bullets; keep single plain prose lines as paragraphs.
+        var blocks: [SummaryBlock] = []
+        blocks.reserveCapacity(items.count)
+        var idx = 0
+        while idx < items.count {
+            let item = items[idx]
+            switch item.tag {
+            case .heading:
+                blocks.append(SummaryBlock(kind: .heading, spans: [SummaryBlock.Span(text: item.content, bold: true)]))
+                idx += 1
+            case .explicitBullet:
+                blocks.append(SummaryBlock(kind: .bullet, spans: parseInlineSpans(item.content)))
+                idx += 1
+            case .plain:
+                var runEnd = idx
+                while runEnd < items.count, items[runEnd].tag == .plain { runEnd += 1 }
+                let runCount = runEnd - idx
+                let hasHeadingNeighbor = blocks.last?.kind == .heading || (runEnd < items.count && items[runEnd].tag == .heading)
+                let kind: SummaryBlock.Kind = (runCount >= 2 || !hasHeadingNeighbor && rawLines.count > 1) ? .bullet : .paragraph
+                for k in idx..<runEnd {
+                    blocks.append(SummaryBlock(kind: kind, spans: parseInlineSpans(items[k].content)))
+                }
+                idx = runEnd
+            }
+        }
+        return blocks
+    }
+
+    static func parseInlineSpans(_ text: String) -> [SummaryBlock.Span] {
+        // Parse explicit **bold** spans safely without enabling Markdown URL links.
+        if text.contains("**") {
+            var spans: [SummaryBlock.Span] = []
+            var cursor = text.startIndex
+            var bold = false
+            var unmatchedStart: String.Index? = nil
+            while let range = text.range(of: "**", range: cursor..<text.endIndex) {
+                let chunk = String(text[cursor..<range.lowerBound])
+                if !chunk.isEmpty { spans.append(SummaryBlock.Span(text: chunk, bold: bold)) }
+                if !bold { unmatchedStart = range.lowerBound } else { unmatchedStart = nil }
+                bold.toggle()
+                cursor = range.upperBound
+            }
+            if bold, let start = unmatchedStart {
+                // Unclosed "**": keep tail as plain text instead of bolding everything.
+                let tail = String(text[start...])
+                if !tail.isEmpty { spans.append(SummaryBlock.Span(text: tail, bold: false)) }
+            } else if cursor < text.endIndex {
+                let tail = String(text[cursor...])
+                if !tail.isEmpty { spans.append(SummaryBlock.Span(text: tail, bold: false)) }
+            }
+            if spans.contains(where: \.bold) { return spans }
+        }
+        // Automatically bold concise lead-in labels like "Service consolidation: ..."
+        if let colonRange = text.range(of: ": ") {
+            let label = String(text[..<colonRange.lowerBound])
+            let rest = String(text[colonRange.upperBound...])
+            if (2...55).contains(label.count),
+               !rest.trimmingCharacters(in: .whitespaces).isEmpty,
+               !label.contains("."), !label.contains("!"), !label.contains("?"),
+               !label.contains("://") {
+                return [
+                    SummaryBlock.Span(text: label + ":", bold: true),
+                    SummaryBlock.Span(text: " " + rest, bold: false)
+                ]
+            }
+        }
+        return [SummaryBlock.Span(text: text, bold: false)]
+    }
 }

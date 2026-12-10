@@ -201,7 +201,34 @@ enum SelfTest {
             } catch {
                 guard !SummaryBudget.isContextFailure(error.localizedDescription) else { print("Raw context error leaked"); exit(1) }
             }
-            print("Summary Unicode chunking, context retries and failure handling OK")
+            let sample = """
+            Purpose and Outcome
+            SBI is discontinuing Yono Lite soon and moving users to Yono SBI.
+
+            Key Details
+            - Service consolidation: SBI is phasing out Yono Lite.
+            - **Transition steps:** Download Yono SBI from the official store.
+
+            ## Dates and Deadlines
+            No specific deadline is provided.
+
+            Required Next Steps
+            - Visit https://example.com for details.
+            """
+            let blocks = SummaryBudget.parseBlocks(sample)
+            guard blocks.count == 9,
+                  blocks[0].kind == .heading, blocks[0].spans == [.init(text: "Purpose and Outcome", bold: true)],
+                  blocks[1].kind == .paragraph,
+                  blocks[2].kind == .heading, blocks[2].spans == [.init(text: "Key Details", bold: true)],
+                  blocks[3].kind == .bullet, blocks[3].spans == [.init(text: "Service consolidation:", bold: true), .init(text: " SBI is phasing out Yono Lite.", bold: false)],
+                  blocks[4].kind == .bullet, blocks[4].spans == [.init(text: "Transition steps:", bold: true), .init(text: " Download Yono SBI from the official store.", bold: false)],
+                  blocks[5].kind == .heading, blocks[5].spans == [.init(text: "Dates and Deadlines", bold: true)],
+                  blocks[6].kind == .paragraph,
+                  blocks[7].kind == .heading, blocks[7].spans == [.init(text: "Required Next Steps", bold: true)],
+                  blocks[8].kind == .bullet, blocks[8].spans == [.init(text: "Visit https://example.com for details.", bold: false)] else {
+                print("Summary block parsing failed: \(blocks)"); exit(1)
+            }
+            print("Summary Unicode chunking, structured block parsing, context retries and failure handling OK")
         } catch { print("Summary test failed: \(PrivacySafeDiagnostic.error(error))"); exit(1) }
     }
 
