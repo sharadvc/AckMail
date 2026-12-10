@@ -1,6 +1,20 @@
 import SwiftUI
 
 struct MailCalendarEvent: Identifiable {
+    enum Kind: String, Equatable, Sendable {
+        case invitation
+        case billReminder
+        case event
+
+        var label: String {
+            switch self {
+            case .invitation: return "Invitation"
+            case .billReminder: return "Bill Reminder"
+            case .event: return "Event"
+            }
+        }
+    }
+
     let id: String
     let title: String
     let start: Date
@@ -11,6 +25,7 @@ struct MailCalendarEvent: Identifiable {
     let recurring: Bool
     let uid: String
     var sequence: Int = 0
+    var kind: Kind = .invitation
     let recurrenceIDLine: String?
     let organizerLine: String?
     let attendeeLines: [String]
@@ -159,6 +174,7 @@ enum MailCalendarIndex {
         let message: MailMessage
         let rrule: String?
         let exdates: [Date]
+        let kind: MailCalendarEvent.Kind
         let recurrenceIDLine: String?
         let organizerLine: String?
         let attendeeLines: [String]
@@ -259,18 +275,26 @@ enum MailCalendarIndex {
                         isOverride: recurrenceField != nil, recurrenceDate: recDate,
                         sequence: sequence, stamp: stamp, cancelled: true,
                         title: "", start: nil, end: nil, allDay: false, location: "",
-                        message: message, rrule: nil, exdates: [],
+                        message: message, rrule: nil, exdates: [], kind: .invitation,
                         recurrenceIDLine: recurrenceField.map { "\($0.0):\($0.1)" },
                         organizerLine: nil, attendeeLines: []
                     )
                     continue
                 }
                 guard let startField = fields["DTSTART"], let start = date(startField, vtimezones: vtimezones) else { continue }
-                let allDay = startField.0.uppercased().contains("VALUE=DATE") || startField.1.trimmingCharacters(in: .whitespacesAndNewlines).count == 8
                 var end = fields["DTEND"].flatMap { date($0, vtimezones: vtimezones) }
                 if end == nil, let durationStr = fields["DURATION"]?.1, let seconds = parseDuration(durationStr), seconds > 0 {
                     end = start.addingTimeInterval(seconds)
                 }
+                let explicitAllDay = startField.0.uppercased().contains("VALUE=DATE") || startField.1.trimmingCharacters(in: .whitespacesAndNewlines).count == 8
+                let fullDaySpan: Bool = {
+                    guard let end else { return false }
+                    let cal = Calendar.current
+                    let comps = cal.dateComponents([.hour, .minute], from: start)
+                    let span = end.timeIntervalSince(start)
+                    return comps.hour == 0 && comps.minute == 0 && span >= 86_000 && span <= 86_400
+                }()
+                let allDay = explicitAllDay || fullDaySpan
                 var exdates: [Date] = []
                 for exField in exdateFields {
                     for part in exField.1.split(separator: ",") {
@@ -278,6 +302,8 @@ enum MailCalendarIndex {
                     }
                 }
                 let title = unescape(fields["SUMMARY"]?.1 ?? message.subject)
+                let organizerLine = fields["ORGANIZER"].map { "\($0.0):\($0.1)" }
+                let kind = classifyEventKind(method: method, title: title, message: message, hasOrganizer: organizerLine != nil, hasAttendees: !attendees.isEmpty)
                 latest[id] = ParsedVEvent(
                     id: id, accountID: message.accountID, uid: uid, instance: instance,
                     isOverride: recurrenceField != nil, recurrenceDate: recDate,
@@ -287,8 +313,9 @@ enum MailCalendarIndex {
                     message: message,
                     rrule: fields["RRULE"]?.1,
                     exdates: exdates,
+                    kind: kind,
                     recurrenceIDLine: recurrenceField.map { "\($0.0):\($0.1)" },
-                    organizerLine: fields["ORGANIZER"].map { "\($0.0):\($0.1)" },
+                    organizerLine: organizerLine,
                     attendeeLines: attendees
                 )
             }
@@ -336,7 +363,7 @@ enum MailCalendarIndex {
                     result.append(MailCalendarEvent(
                         id: occID, title: item.title, start: occStart, end: occEnd, allDay: item.allDay,
                         location: item.location, message: item.message, recurring: true,
-                        uid: item.uid, sequence: item.sequence, recurrenceIDLine: item.recurrenceIDLine,
+                        uid: item.uid, sequence: item.sequence, kind: item.kind, recurrenceIDLine: item.recurrenceIDLine,
                         organizerLine: item.organizerLine, attendeeLines: item.attendeeLines
                     ))
                 }
@@ -344,7 +371,7 @@ enum MailCalendarIndex {
                     result.append(MailCalendarEvent(
                         id: item.id, title: item.title, start: start, end: item.end, allDay: item.allDay,
                         location: item.location, message: item.message, recurring: true,
-                        uid: item.uid, sequence: item.sequence, recurrenceIDLine: item.recurrenceIDLine,
+                        uid: item.uid, sequence: item.sequence, kind: item.kind, recurrenceIDLine: item.recurrenceIDLine,
                         organizerLine: item.organizerLine, attendeeLines: item.attendeeLines
                     ))
                 }
@@ -352,12 +379,37 @@ enum MailCalendarIndex {
                 result.append(MailCalendarEvent(
                     id: item.id, title: item.title, start: start, end: item.end, allDay: item.allDay,
                     location: item.location, message: item.message, recurring: item.rrule != nil,
-                    uid: item.uid, sequence: item.sequence, recurrenceIDLine: item.recurrenceIDLine,
+                    uid: item.uid, sequence: item.sequence, kind: item.kind, recurrenceIDLine: item.recurrenceIDLine,
                     organizerLine: item.organizerLine, attendeeLines: item.attendeeLines
                 ))
             }
         }
         return result.sorted { $0.start < $1.start }
+    }
+
+    private static func classifyEventKind(
+        method: String?,
+        title: String,
+        message: MailMessage,
+        hasOrganizer: Bool,
+        hasAttendees: Bool
+    ) -> MailCalendarEvent.Kind {
+        let haystack = "\(title) \(message.subject) \(message.sender) \(message.fromAddr)".lowercased()
+        let billSignals = [
+            "payment due", "bill pay", "billpay", "credit card", "statement due",
+            "emi due", "autopay", "invoice due", "payment reminder", "bill reminder",
+            "minimum due", "electricity bill", "broadband bill", "gas bill", "recharge due"
+        ]
+        if !hasAttendees, billSignals.contains(where: { haystack.contains($0) }) {
+            return .billReminder
+        }
+        if method == "REQUEST" || (hasOrganizer && hasAttendees) {
+            return .invitation
+        }
+        if billSignals.contains(where: { haystack.contains($0) }) {
+            return .billReminder
+        }
+        return .event
     }
 
     private static func isExcluded(_ date: Date, excluded: [Date], allDay: Bool) -> Bool {
@@ -612,12 +664,20 @@ struct MailCalendarView: View {
         var id: String { rawValue }
     }
 
+    enum CategoryFilter: String, CaseIterable, Identifiable {
+        case invitations = "Invitations"
+        case all = "All Events"
+        case bills = "Bills & Reminders"
+        var id: String { rawValue }
+    }
+
     @ObservedObject var model: AppModel
     @State private var selected = Date()
     @State private var scope: AgendaScope = .upcoming
+    @State private var categoryFilter: CategoryFilter = .all
     @State private var events: [MailCalendarEvent] = []
     @State private var loading = false
-    @State private var status = "Checking downloaded invitations"
+    @State private var status = "Checking calendar events"
     @State private var generation = UUID()
     @State private var scanTask: Task<Void, Never>?
     @State private var pendingNewMail = false
@@ -632,9 +692,20 @@ struct MailCalendarView: View {
         }.map { $0.lowercased() })
     }
 
+    private var filteredByCategory: [MailCalendarEvent] {
+        switch categoryFilter {
+        case .all: return events
+        case .invitations: return events.filter { $0.kind == .invitation }
+        case .bills: return events.filter { $0.kind == .billReminder || $0.kind == .event }
+        }
+    }
+
+    private var invitationCount: Int { events.filter { $0.kind == .invitation }.count }
+    private var billReminderCount: Int { events.filter { $0.kind == .billReminder || $0.kind == .event }.count }
+
     private var upcomingEvents: [MailCalendarEvent] {
         let startOfToday = Calendar.current.startOfDay(for: Date())
-        return events.filter { event in
+        return filteredByCategory.filter { event in
             if let end = event.end, end > event.start { return end > startOfToday }
             return event.start >= startOfToday
         }
@@ -644,7 +715,7 @@ struct MailCalendarView: View {
         let cal = Calendar.current
         let start = cal.startOfDay(for: selected)
         guard let end = cal.date(byAdding: .day, value: 1, to: start) else { return [] }
-        return events.filter { event in
+        return filteredByCategory.filter { event in
             if let eventEnd = event.end, eventEnd > event.start { return event.start < end && eventEnd > start }
             return event.start >= start && event.start < end
         }
@@ -654,7 +725,7 @@ struct MailCalendarView: View {
         switch scope {
         case .upcoming: return upcomingEvents
         case .day: return selectedDayEvents
-        case .all: return events.sorted { $0.start > $1.start }
+        case .all: return filteredByCategory.sorted { $0.start > $1.start }
         }
     }
 
@@ -699,10 +770,10 @@ struct MailCalendarView: View {
                 .frame(width: 44, height: 44).background(Theme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text("Calendar").font(.system(size: 23, weight: .bold))
-                Text("Invitations from your mail").font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                Text("Invitations and calendar reminders from your mail").font(.system(size: 12)).foregroundStyle(Theme.secondary)
             }
             Spacer()
-            if loading { ProgressView().controlSize(.small).help("Searching for invitations") }
+            if loading { ProgressView().controlSize(.small).help("Searching for calendar events") }
             Button(action: refresh) { Label("Refresh", systemImage: "arrow.clockwise") }
                 .buttonStyle(.bordered).disabled(loading).help("Search mail for invitations")
         }.padding(.horizontal, 28).padding(.vertical, 20)
@@ -733,7 +804,7 @@ struct MailCalendarView: View {
                             HStack(spacing: 8) {
                                 Text(event.start.formatted(.dateTime.month(.abbreviated).day()))
                                     .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(Theme.accent)
+                                    .foregroundStyle(kindAccent(event.kind))
                                     .frame(width: 44, alignment: .leading)
                                 Text(event.title)
                                     .font(.system(size: 11.5, weight: .medium))
@@ -765,7 +836,12 @@ struct MailCalendarView: View {
                     Group {
                         switch scope {
                         case .upcoming: Text("Upcoming")
-                        case .all: Text("All Invitations")
+                        case .all:
+                            switch categoryFilter {
+                            case .invitations: Text("All Invitations")
+                            case .bills: Text("Bills & Reminders")
+                            case .all: Text("All Events")
+                            }
                         case .day:
                             if Calendar.current.isDateInToday(selected) { Text("Today") }
                             else { Text(selected.formatted(.dateTime.weekday(.wide))) }
@@ -784,6 +860,14 @@ struct MailCalendarView: View {
                 .labelsHidden()
                 .frame(width: 240)
             }
+            if !events.isEmpty {
+                HStack(spacing: 8) {
+                    categoryChip(.all, count: events.count)
+                    categoryChip(.invitations, count: invitationCount)
+                    categoryChip(.bills, count: billReminderCount)
+                    Spacer()
+                }
+            }
             if visibleEvents.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "calendar.badge.clock").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.accent)
@@ -795,8 +879,12 @@ struct MailCalendarView: View {
                         Button("Show Upcoming (\(upcomingEvents.count))") { scope = .upcoming }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                    } else if scope == .upcoming, !events.isEmpty {
-                        Button("Show All Invitations (\(events.count))") { scope = .all }
+                    } else if scope == .upcoming, !filteredByCategory.isEmpty {
+                        Button("Show All (\(filteredByCategory.count))") { scope = .all }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else if categoryFilter != .all, !events.isEmpty {
+                        Button("Show All Events (\(events.count))") { categoryFilter = .all; scope = .all }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
@@ -821,36 +909,69 @@ struct MailCalendarView: View {
                     }
                 }
             }
-            Text("Invitations come from .ics and calendar invites in your mail. Recurring invitations expand across the next 12 months.")
+            Text("Calendar scans .ics attachments and calendar invites in your mail. Bill reminders attached as .ics files are labeled separately from meeting invitations.")
                 .font(.system(size: 11)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
         }.frame(minWidth: 340, maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func categoryChip(_ item: CategoryFilter, count: Int) -> some View {
+        let selected = categoryFilter == item
+        return Button {
+            categoryFilter = item
+        } label: {
+            HStack(spacing: 5) {
+                Text(LocalizedStringKey(item.rawValue))
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(selected ? Theme.accent : Theme.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background((selected ? Theme.accent.opacity(0.14) : Theme.canvas.opacity(0.7)), in: Capsule())
+            }
+            .foregroundStyle(selected ? Theme.accent : Color.primary.opacity(0.78))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background((selected ? Theme.accent.opacity(0.10) : Theme.surface.opacity(0.7)), in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private var agendaSubtitle: String {
         switch scope {
         case .upcoming:
-            return "\(upcomingEvents.count) upcoming · \(events.count) total in mail"
+            return "\(upcomingEvents.count) upcoming · \(invitationCount) invitations · \(billReminderCount) reminders"
         case .all:
-            return "\(events.count) \(events.count == 1 ? "invitation" : "invitations") found in mail"
+            let total = filteredByCategory.count
+            switch categoryFilter {
+            case .invitations: return "\(total) \(total == 1 ? "invitation" : "invitations") found in mail"
+            case .bills: return "\(total) \(total == 1 ? "reminder" : "reminders") found in mail"
+            case .all: return "\(total) \(total == 1 ? "event" : "events") found in mail"
+            }
         case .day:
             return "\(selected.formatted(.dateTime.month(.wide).day().year())) · \(selectedDayEvents.count) \(selectedDayEvents.count == 1 ? "event" : "events")"
         }
     }
 
     private var emptyTitle: String {
-        if loading { return "Looking for invitations" }
+        if loading { return "Looking for calendar events" }
+        if categoryFilter == .invitations { return "No meeting invitations" }
         switch scope {
-        case .upcoming: return "No upcoming invitations"
-        case .day: return "No invitations for this day"
-        case .all: return "No invitations found"
+        case .upcoming: return "No upcoming events"
+        case .day: return "No events for this day"
+        case .all: return "No calendar events found"
         }
     }
 
     private var emptyDescription: String {
+        if categoryFilter == .invitations && billReminderCount > 0 {
+            return "Only \(billReminderCount) bill or calendar \(billReminderCount == 1 ? "reminder was" : "reminders were") found in mail."
+        }
         switch scope {
-        case .upcoming: return events.isEmpty ? "Calendar events come from invitations found in your mail." : "You have \(events.count) past invitations in mail."
+        case .upcoming: return filteredByCategory.isEmpty ? "Calendar events come from .ics invites and reminders found in your mail." : "You have \(filteredByCategory.count) past events in mail."
         case .day: return "Pick another date or switch to Upcoming to see your schedule."
-        case .all: return "Calendar events come from invitations found in your mail."
+        case .all: return "Calendar events come from .ics invites and reminders found in your mail."
         }
     }
 
@@ -861,13 +982,22 @@ struct MailCalendarView: View {
         return day.formatted(.dateTime.weekday(.wide).month(.wide).day().year())
     }
 
+    private func kindAccent(_ kind: MailCalendarEvent.Kind) -> Color {
+        switch kind {
+        case .invitation: return Theme.accent
+        case .billReminder: return Theme.warning
+        case .event: return Color(red: 0.16, green: 0.62, blue: 0.65)
+        }
+    }
+
     private func eventRow(_ event: MailCalendarEvent) -> some View {
         let currentStatus = rsvpOverrides[event.id] ?? event.myStatus(ownAddresses: ownAddresses)
+        let accent = kindAccent(event.kind)
         return HStack(alignment: .top, spacing: 14) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(Theme.accent).frame(width: 4).frame(minHeight: 46)
+            RoundedRectangle(cornerRadius: 2, style: .continuous).fill(accent).frame(width: 4).frame(minHeight: 46)
             VStack(alignment: .leading, spacing: 4) {
                 Text(event.allDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened))
-                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(accent)
                 if let end = event.end, !event.allDay {
                     Text("until \(end.formatted(date: .omitted, time: .shortened))").font(.system(size: 11)).foregroundStyle(Theme.secondary)
                 }
@@ -875,6 +1005,14 @@ struct MailCalendarView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(event.title).font(.system(size: 14, weight: .semibold)).textSelection(.enabled)
+                    if event.kind != .invitation {
+                        Text(LocalizedStringKey(event.kind.label))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(0.14), in: Capsule())
+                    }
                     if let currentStatus {
                         Text(currentStatus.badgeLabel)
                             .font(.system(size: 10.5, weight: .semibold))
@@ -906,7 +1044,7 @@ struct MailCalendarView: View {
             .disabled(addingEvents.contains(event.id) || addedEvents.contains(event.id))
             .help(event.recurring ? "Add this occurrence to Calendar" : "Add to Calendar")
             .accessibilityLabel(event.recurring ? "Add this occurrence to Calendar" : "Add to Calendar")
-            if model.canRespondToInvitation(event) {
+            if event.kind == .invitation && model.canRespondToInvitation(event) {
                 Menu {
                     Button("Accept") { respond(event, status: .accepted) }
                     Button("Maybe") { respond(event, status: .tentative) }
@@ -920,7 +1058,7 @@ struct MailCalendarView: View {
             }
             Button { model.openCalendarMessage(event.message) } label: {
                 Image(systemName: "envelope.open").font(.system(size: 12, weight: .medium)).padding(8)
-            }.buttonStyle(.borderless).background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).help("Open invitation email").accessibilityLabel("Open invitation email")
+            }.buttonStyle(.borderless).background(Theme.selected, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).help("Open email").accessibilityLabel("Open email")
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

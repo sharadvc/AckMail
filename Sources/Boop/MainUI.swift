@@ -4028,6 +4028,8 @@ struct ReaderPane: View {
         let isTeams = host == "teams.microsoft.com" || host == "teams.live.com"
         let providerLabel: String = {
             if url != nil { return isZoom ? "Zoom Meeting" : (isTeams ? "Microsoft Teams" : "Google Meet") }
+            if event?.kind == .billReminder { return "Bill Reminder" }
+            if event?.kind == .event { return "Calendar Event" }
             return event?.recurring == true ? "Recurring Invitation" : "Calendar Invitation"
         }()
         let joinLabel = isZoom ? "Join Zoom" : (isTeams ? "Join Teams" : "Join Google Meet")

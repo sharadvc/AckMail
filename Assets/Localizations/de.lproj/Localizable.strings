@@ -172,6 +172,8 @@ für deinen Posteingang.</string>
 	<string>Alle</string>
 	<key>All Accounts</key>
 	<string>Alle Konten</string>
+	<key>All Events</key>
+	<string>Alle Termine</string>
 	<key>All Invitations</key>
 	<string>Alle Einladungen</string>
 	<key>All Mail</key>
@@ -294,6 +296,10 @@ für deinen Posteingang.</string>
 	<string>Hintergrundsynchronisierung wird erneut versucht</string>
 	<key>Backup and restore</key>
 	<string>Sichern und wiederherstellen</string>
+	<key>Bill Reminder</key>
+	<string>Zahlungserinnerung</string>
+	<key>Bills &amp; Reminders</key>
+	<string>Rechnungen &amp; Erinnerungen</string>
 	<key>Block Sender</key>
 	<string>Absender blockieren</string>
 	<key>Blocked senders</key>
@@ -312,6 +318,8 @@ für deinen Posteingang.</string>
 	<string>Kalender</string>
 	<key>Calendar events come from invitations found in your mail.</key>
 	<string>Kalendertermine stammen aus Einladungen in deinen E-Mails.</string>
+	<key>Calendar scans .ics attachments and calendar invites in your mail. Bill reminders attached as .ics files are labeled separately from meeting invitations.</key>
+	<string>Der Kalender durchsucht .ics-Anhänge und Kalendereinladungen in deinen E-Mails. Als .ics angehängte Zahlungserinnerungen werden getrennt von Besprechungseinladungen gekennzeichnet.</string>
 	<key>Cancel</key>
 	<string>Abbrechen</string>
 	<key>Cancel Scheduled</key>
@@ -644,6 +652,8 @@ alles an einem Ort.</string>
 	<string>Wechselt bei ungültigen Werkzeugausgaben oder ausdrücklich gemeldeter Unsicherheit zum gewählten großen Modell. Standardmäßig aus.</string>
 	<key>Español</key>
 	<string>Español</string>
+	<key>Event</key>
+	<string>Termin</string>
 	<key>Every 15 minutes</key>
 	<string>Alle 15 Minuten</string>
 	<key>Every 15 seconds</key>
@@ -802,6 +812,12 @@ alles an einem Ort.</string>
 	<string>Die Übersetzung gilt für die gesamte AckMail-Oberfläche. Anbieternamen, E-Mail-Inhalte und externe Systemmeldungen können ihre ursprüngliche Sprache behalten.</string>
 	<key>Interrupted before a result was recorded.</key>
 	<string>Unterbrochen, bevor ein Ergebnis gespeichert wurde.</string>
+	<key>Invitation</key>
+	<string>Einladung</string>
+	<key>Invitations</key>
+	<string>Einladungen</string>
+	<key>Invitations and calendar reminders from your mail</key>
+	<string>Einladungen und Kalendererinnerungen aus deinen E-Mails</string>
 	<key>Invitations come from .ics and calendar invites in your mail. Recurring invitations expand across the next 12 months.</key>
 	<string>Einladungen stammen aus .ics-Dateien und Kalendereinladungen in deinen E-Mails. Wiederkehrende Einladungen werden für die nächsten 12 Monate angezeigt.</string>
 	<key>Invitations from your mail</key>
@@ -1110,6 +1126,8 @@ alles an einem Ort.</string>
 	<string>Einrichtungsanleitung für Proton Bridge öffnen</string>
 	<key>Open a sent message and choose a reminder from its toolbar.</key>
 	<string>Öffne eine gesendete Nachricht und wähle in der Symbolleiste eine Erinnerung.</string>
+	<key>Open email</key>
+	<string>E-Mail öffnen</string>
 	<key>Open in AckMail</key>
 	<string>In AckMail öffnen</string>
 	<key>Open inbox</key>
@@ -1410,6 +1428,8 @@ alles an einem Ort.</string>
 	<string>%lld Ordner durchsucht</string>
 	<key>Searching folder %lld of %lld · %lld found…</key>
 	<string>Ordner %lld von %lld wird durchsucht · %lld gefunden …</string>
+	<key>Searching for calendar events</key>
+	<string>Suche nach Kalenderterminen</string>
 	<key>Searching for invitations</key>
 	<string>Einladungen werden gesucht</string>
 	<key>Searching mail</key>

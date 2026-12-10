@@ -4434,7 +4434,7 @@ extension AppModel {
                         let found = try await Self.background {
                             try IMAPSession.searchHeaders(account, password, mailbox: folder.name,
                                 role: folder.role ?? .other,
-                                criteria: "OR OR OR OR OR TEXT \"BEGIN:VCALENDAR\" TEXT \"text/calendar\" TEXT \".ics\" SUBJECT \"invitation\" SUBJECT \"invite\" SUBJECT \"cancelled\"", limit: 80)
+                                criteria: "OR OR TEXT \"BEGIN:VCALENDAR\" TEXT \"text/calendar\" TEXT \".ics\"", limit: 150)
                         }
                         return (index, found.messages, found.total, nil)
                     } catch { return (index, [], 0, "\(account.email) / \(folder.name): \(error.localizedDescription)") }
@@ -4494,7 +4494,7 @@ extension AppModel {
             let lp = invitePriority(lhs), rp = invitePriority(rhs)
             if lp != rp { return lp > rp }
             return (lhs.date ?? .distantPast) > (rhs.date ?? .distantPast)
-        }.prefix(100))
+        }.prefix(150))
         var bodies: [String: Data] = [:]
         var failures = discovery.errors.count
         await withTaskGroup(of: (String, Data?).self) { group in
@@ -4987,7 +4987,7 @@ extension AppModel {
             guard assistantReadsBodies else { return .refused("Reading invitation contents is turned off in Settings → AI Assistant.") }
             let fetched = await fetchCalendarEvents(scope: assistantScope, progress: progress)
             agentCalendarEvents = Dictionary(fetched.events.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            let rows = fetched.events.prefix(100).map { "event id:\($0.id) | \($0.start.formatted(date: .abbreviated, time: .shortened)) | \($0.title) | \($0.message.sender) | message id:\($0.message.id)" }.joined(separator: "\n")
+            let rows = fetched.events.prefix(100).map { "event id:\($0.id) | kind:\($0.kind.rawValue) | \($0.start.formatted(date: .abbreviated, time: .shortened)) | \($0.title) | \($0.message.sender) | message id:\($0.message.id)" }.joined(separator: "\n")
             return ToolOutcome(status: fetched.incomplete ? .partial : .success, evidence: fetched.events.map { .init(id: $0.message.id, kind: .metadata) }, coverage: .init(total: fetched.events.count, returned: min(100, fetched.events.count), bodiesRead: 0, truncated: fetched.incomplete || fetched.events.count > 100), affectedIDs: [], userMessage: "\(fetched.status). \(fetched.events.count) events found; recurring events show their first occurrence.\n\(rows)")
         case "list_subscriptions":
             if subscriptionScanning { return .success("A full subscription scan is already running. Try again when it finishes.") }

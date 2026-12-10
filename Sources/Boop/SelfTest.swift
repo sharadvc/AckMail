@@ -947,6 +947,24 @@ enum SelfTest {
             guard MailCalendarIndex.events(in: [trashedInvite], suppliedBodies: [trashedInvite.id: invitation(trashedInvite, "UID:trash-1\r\nDTSTART:20261225T100000Z\r\nSUMMARY:Ghost")]).isEmpty else {
                 print("Trashed invitation leaked into Calendar"); exit(1)
             }
+            // Bank bill-pay .ics reminders (00:00-23:59, METHOD:PUBLISH, no attendees) must be classified as billReminder + allDay, not invitation
+            let billMsg = MailMessage(accountID: calendarID, uid: 14, mailbox: "INBOX", role: .inbox,
+                                      fromName: "HDFC Bank Bill Pay", fromAddr: "billpay@hdfcbank.net",
+                                      subject: "Payment due: ICICI Credit card", date: Date(timeIntervalSince1970: 900),
+                                      isRead: true, messageID: "<14@example.com>", preview: "")
+            let billICS = invitation(billMsg, """
+                UID:bill-1\r
+                DTSTART:20260820T000000\r
+                DTEND:20260820T235900\r
+                SUMMARY:Payment due:7753845821 ICICI Credit card
+                """, method: "PUBLISH")
+            let billEvents = MailCalendarIndex.events(in: [billMsg], suppliedBodies: [billMsg.id: billICS])
+            guard billEvents.count == 1, billEvents[0].kind == .billReminder, billEvents[0].allDay else {
+                print("Bill-pay reminder classification or full-day normalization failed: \(billEvents)"); exit(1)
+            }
+            guard outlookEvents[0].kind == .invitation else {
+                print("Meeting invitation kind mismatch"); exit(1)
+            }
             guard MailDeliveryPreferences.validatedUndoSeconds(nil) == 10,
                   MailDeliveryPreferences.validatedUndoSeconds(-1) == 10,
                   MailDeliveryPreferences.validatedUndoSeconds(0) == 0,
